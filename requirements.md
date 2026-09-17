@@ -1,0 +1,431 @@
+# B.QS Requirements
+
+This document defines the minimum graphics contract for the B.QS compositor and the capability policy used to keep the renderer portable while targeting high performance on the Sun XVR-1200.
+
+The central rule is:
+
+> **B.QS requires OpenGL 1.3 for composition, not for buffer sharing or display presentation.**
+>
+> Buffer sharing and presentation are provided independently by EGL, Wayland and DRM/KMS facilities.
+
+B.QS should begin with standard OpenGL/EGL/Wayland/DRM interfaces. XVR-specific compositor code should only be introduced when profiling or a real hardware/API limitation demonstrates that the standard path cannot express or achieve the required behavior.
+
+---
+
+# B.QS minimum graphics contract
+
+## Required OpenGL functionality
+
+The compositor renderer requires an **OpenGL 1.3 compatibility/fixed-function implementation** with the following functionality:
+
+- `GL_TEXTURE_2D`
+- `glTexImage2D()`
+- `glTexSubImage2D()`
+- texture filtering and wrap state
+- fixed-function textured drawing
+- fixed-function color modulation
+- `glEnable(GL_BLEND)`
+- `glBlendFunc()`
+- `glScissor()` / `GL_SCISSOR_TEST`
+- viewport setup
+- standard packed pixel formats required by supported client buffers
+
+The normal alpha-compositing mode for Wayland surfaces is expected to be premultiplied alpha:
+
+```cpp
+glBlendFunc(GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
+```
+
+The renderer must not require shaders.
+
+---
+
+## Required for accelerated Wayland buffers
+
+Accelerated client buffers are conceptually independent of the OpenGL version used by the compositor.
+
+The preferred zero-copy path is:
+
+```text
+client EGL/OpenGL
+      │
+      ▼
+   GPU buffer
+      │
+   dma-buf
+      │
+      ▼
+EGLImage import
+      │
+      ▼
+GL texture/resource
+      │
+      ▼
+B.QS composition
+```
+
+For this path, B.QS should expect support equivalent to:
+
+- `EGL_KHR_image_base`
+- `EGL_EXT_image_dma_buf_import`
+- `GL_OES_EGL_image`
+
+The exact Mesa implementation may expose equivalent functionality through compatible extensions or integration mechanisms, but the compositor-facing abstraction should remain standard EGL/GL where possible.
+
+---
+
+## Strongly desired presentation extensions
+
+These are not required for correctness, but are highly desirable for minimizing memory bandwidth and unnecessary redraws:
+
+- `EGL_EXT_buffer_age`
+- `EGL_KHR_swap_buffers_with_damage`
+
+They allow B.QS to preserve previous framebuffer contents and redraw only accumulated damage when the platform supports it.
+
+A static desktop should ideally perform no composition work when there is no damage.
+
+---
+
+## Optional capabilities
+
+The renderer may use the following when available:
+
+- `GL_ARB_texture_rectangle`
+- `EGL_EXT_image_dma_buf_import_modifiers`
+- direct-scanout-compatible dma-buf feedback/capabilities
+- platform-specific partial-present facilities
+
+These must be capability-detected at runtime and must not become unconditional renderer requirements.
+
+---
+
+## Explicitly not required
+
+The base B.QS renderer must not require:
+
+- GLSL
+- OpenGL 2.x or newer
+- framebuffer objects (FBO)
+- vertex buffer objects (VBO)
+- pixel buffer objects (PBO)
+- shaders of any kind
+- multisampling
+- Vulkan
+- QRhi
+- QSG
+- native non-power-of-two `GL_TEXTURE_2D` support
+
+The renderer may use simple fixed-function vertex arrays or immediate-mode drawing according to measured performance, but neither should change the graphics contract.
+
+---
+
+# Non-power-of-two textures
+
+Native NPOT texture support is **not required**.
+
+If arbitrary NPOT `GL_TEXTURE_2D` textures are unavailable, B.QS must handle the limitation inside the renderer using one or more of:
+
+- padded power-of-two textures
+- adjusted texture coordinates
+- `GL_TEXTURE_RECTANGLE` when supported and beneficial
+- tiled textures for surfaces larger than practical texture allocations
+
+Example:
+
+```text
+client surface: 817 x 613
+
+without NPOT:
+texture:        1024 x 1024
+visible UV:     817/1024 x 613/1024
+```
+
+This is a renderer policy decision because the hardware limitation changes how the compositor represents a surface.
+
+---
+
+# Capability policy
+
+B.QS should distinguish between two classes of hardware differences.
+
+## Renderer-visible capabilities
+
+These change the compositor algorithm and therefore belong in B.QS capability detection:
+
+```cpp
+struct RendererCaps {
+    bool npotTextures;
+    bool textureRectangle;
+    int  maxTextureSize;
+
+    bool dmaBufImport;
+    bool bufferAge;
+    bool swapWithDamage;
+    bool dmaBufModifiers;
+    bool directScanout;
+    bool outputModeSwitching;
+};
+```
+
+The exact structure may evolve, but the principle should remain the same.
+
+## Driver implementation details
+
+These should normally remain inside Mesa/Gallium/kernel drivers:
+
+- BO placement
+- VRAM allocation strategy
+- CPU mapping strategy
+- DMA implementation
+- upload method used by `glTexSubImage2D()`
+- cache flushing
+- engine synchronization
+- command submission
+- tiling/swizzling details
+- dma-buf-to-native-BO translation
+
+Rule of thumb:
+
+> **If the difference changes what B.QS must draw, it belongs in B.QS. If it changes how the GPU executes the operation, it belongs in the driver.**
+
+---
+
+# XVR policy
+
+The XVR-1200 is the primary optimization target, but the initial compositor renderer should contain no XVR-specific path.
+
+The expected architecture is:
+
+```text
+                 B.QS
+                  │
+          OpenGL 1.3 renderer
+                  │
+       standard GL / EGL APIs
+                  │
+                Mesa
+       ┌──────────┴──────────┐
+       │                     │
+ development GPU        XVR driver
+                             │
+                    XVR-specific work
+```
+
+XVR-specific compositor code should be added only if all of the following are true:
+
+1. profiling identifies a meaningful bottleneck;
+2. the bottleneck cannot be solved correctly or efficiently in the Mesa/Gallium/kernel driver;
+3. standard GL/EGL/DRM interfaces cannot express the required fast path;
+4. the optimization can remain isolated from compositor, WM and shell policy.
+
+Because the XVR kernel, Mesa/Gallium and DDX drivers are under project control, optimizations should preferentially be implemented at the driver layer so that standard API calls become fast for all applications, not only B.QS.
+
+---
+
+# Application and game performance contract
+
+B.QS must support the complete desktop workload, not only compositor-owned UI. The target workload includes:
+
+- native Qt 6 Wayland applications
+- native GTK Wayland applications
+- SDL2/SDL3 applications and games
+- accelerated EGL/OpenGL clients
+- X11 applications through XWayland
+- GLX games through the XWayland/DRI3/Present compatibility path where available
+- games in both windowed and fullscreen modes
+
+The performance objective is to minimize compositor overhead relative to the client workload. B.QS should never introduce a GPU -> CPU -> GPU round trip for an accelerated client when the same buffer can be imported directly.
+
+Desired hot-path properties:
+
+```text
+window move:
+    no client repaint solely because the window moved
+    no texture re-upload solely because the window moved
+
+accelerated window frame:
+    no CPU pixel copy
+    no GPU readback
+    no re-upload of the rendered frame
+
+idle desktop:
+    no continuous full-screen redraw
+
+exclusive fullscreen, scanout-compatible buffer:
+    no compositor draw pass when direct scanout is possible
+```
+
+Quake II/III and similar legacy OpenGL games are first-class performance benchmarks. Windowed rendering should remain on the accelerated buffer-import path rather than degrading to CPU copies or software composition.
+
+---
+
+# Software-rendered client path
+
+`wl_shm` is a first-class path, not merely an emergency fallback.
+
+For Qt Widgets and other raster clients:
+
+```text
+client raster backing store
+        │
+      wl_shm
+        │
+  buffer damage
+        │
+        ▼
+B.QS texture cache
+        │
+partial glTexSubImage2D()
+        │
+        ▼
+compositor texture
+```
+
+B.QS should upload only damaged regions whenever practical.
+
+Occluded regions should not be drawn, and fully occluded surfaces should ideally produce no rendering work.
+
+---
+
+# Accelerated client path
+
+For EGL/OpenGL clients:
+
+```text
+application
+    │
+ EGL/OpenGL
+    │
+ Mesa/Gallium
+    │
+ GPU buffer
+    │
+ dma-buf
+    │
+    ▼
+   B.QS
+    │
+ EGLImage / native import
+    │
+ GL texture/resource
+```
+
+The compositor should avoid GPU → RAM → GPU round trips whenever direct buffer import is available.
+
+---
+
+# Fullscreen and direct scanout
+
+Fullscreen gaming is a first-class B.QS feature and must not be treated merely as a maximized window. B.QS distinguishes three presentation modes:
+
+```text
+windowed
+    client buffer -> compositor -> desktop output
+
+fullscreen at desktop mode
+    client occupies the output at the current desktop video mode
+    direct scanout is used when possible
+
+exclusive fullscreen
+    game requests a video mode/resolution
+    -> B.QS selects and applies a matching DRM/KMS mode
+    -> direct scanout is used when possible
+    -> the previous desktop mode is restored on exit
+```
+
+## Exclusive fullscreen requirements
+
+B.QS must provide a compositor-controlled mechanism for a game to request a real output mode change for exclusive fullscreen. This mechanism may require a B.QS-specific Wayland protocol and compatibility bridges for SDL/XWayland because normal desktop fullscreen semantics must not be assumed to imply a physical modeset.
+
+The exclusive-fullscreen path must:
+
+- enumerate output modes exposed by the DRM/KMS backend;
+- allow selection of an exact or policy-approved game mode such as `640x480`, `800x600`, or another supported mode;
+- perform a real DRM/KMS modeset when exclusive fullscreen is granted;
+- update compositor/output state consistently with the active hardware mode;
+- use direct scanout when the client buffer is scanout-compatible;
+- avoid scaling the game to the desktop mode when a suitable requested hardware mode exists;
+- restore the previous desktop mode, refresh rate, and output state when exclusive fullscreen ends;
+- recover the desktop mode after client disconnect/crash whenever the backend remains alive;
+- fall back safely to composited/scaled fullscreen when an exact hardware mode or direct scanout is unavailable.
+
+Mode switching is an output/backend responsibility, not an OpenGL 1.3 renderer feature.
+
+## Direct scanout
+
+Direct scanout is likewise not part of the OpenGL 1.3 requirement. It is a DRM/KMS/output optimization.
+
+When a surface is suitable for direct scanout, for example:
+
+- fullscreen or exclusive fullscreen;
+- opaque;
+- output-sized for the active hardware mode;
+- scanout-compatible buffer format/layout;
+- no compositor element must be placed above it;
+
+B.QS should bypass GL composition and present the client buffer directly when the backend supports it.
+
+This is particularly important for SDL/OpenGL and GLX games.
+
+---
+
+# Damage-driven rendering
+
+B.QS should be event- and damage-driven rather than continuously redrawing the entire desktop.
+
+Desired behavior:
+
+```text
+no damage
+    → no redraw
+    → no swap/present work unless required by the backend
+
+small damage
+    → redraw only required visible regions
+
+client buffer damage
+    → upload only affected texture regions when possible
+```
+
+This policy is important on memory-bandwidth-limited hardware.
+
+---
+
+# Development portability
+
+B.QS should be developable on a modern workstation while preserving the target rendering constraints.
+
+The compositor core and GL 1.3 renderer should be usable with a nested development backend such as:
+
+```text
+B.QS
+ │
+ ├── host Wayland/X11 window
+ │
+ └── OpenGL/EGL context
+```
+
+Client applications still connect to B.QS as a real Wayland server; only the final B.QS output is nested inside the host desktop.
+
+A headless backend may also be provided for automated tests.
+
+Development on a newer GPU must not silently introduce newer rendering requirements. Debug builds should validate the approved GL feature set, and Mesa version overrides or equivalent test configurations may be used as an additional guard.
+
+---
+
+# Performance principle
+
+B.QS optimizes for **latency, memory bandwidth and unnecessary work** before visual effects.
+
+The preferred order is:
+
+1. avoid work entirely;
+2. redraw only damaged visible regions;
+3. avoid CPU/GPU copies;
+4. avoid unnecessary synchronization;
+5. use real exclusive modesetting for games that request it;
+6. use direct scanout where appropriate;
+7. only then consider hardware-specific compositor paths.
+
+The target is a desktop that feels immediate on the XVR-1200 while retaining a renderer architecture that can be developed and tested on other Mesa-capable systems.

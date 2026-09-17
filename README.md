@@ -1,0 +1,1002 @@
+# B.QS
+
+**B.QS** is a BeOS-inspired Wayland shell/compositor designed for legacy-capable hardware, initially targeting a **Sun Blade 2500** with an **XVR-1200** GPU.
+
+The project aims to reproduce the **look & feel and interaction philosophy of BeOS**, while using a modern Wayland-based graphics stack and a deliberately simple rendering architecture compatible with **OpenGL 1.3 fixed-function hardware**.
+
+B.QS is intended to be both the **Wayland compositor/server** and the **desktop shell**. It does not run on top of Weston, Sway, Mutter, KWin, or another compositor.
+
+---
+
+## Project goals
+
+- Build a complete BeOS-inspired desktop environment on Wayland.
+- Keep the compositor compatible with **OpenGL 1.3** and fixed-function hardware.
+- Use **Qt 6 / C++** for the shell, window management, UI, and Wayland plumbing.
+- Avoid Qt Quick, QML, QRhi, QSG, and shader-based rendering.
+- Provide a custom **BeOS-style `QStyle`** that can be used by B.QS itself and by Qt 6 Widgets applications across the desktop session.
+- Support native Wayland applications first.
+- Support SDL2/SDL3 + OpenGL games natively through Wayland/EGL.
+- Treat windowed, fullscreen, and **exclusive fullscreen with real DRM/KMS mode switching** as first-class game modes.
+- Add X11 compatibility through **XWayland**.
+- Use Mesa/Gallium/DRI/EGL for accelerated rendering.
+- Prefer zero-copy GPU buffer sharing through dma-buf where supported.
+- Keep the renderer portable at the GL/EGL API level; add XVR-specific compositor paths only when profiling or a real hardware/API limitation justifies them.
+- Optimize first for latency, memory bandwidth, damage reduction, and avoiding unnecessary copies or synchronization.
+- Keep the code logically modular even though the first implementation is a single process.
+
+---
+
+# High-level architecture
+
+```text
+                Native Wayland clients
+            ┌──────────┬──────────┬──────────┐
+            │ Qt       │ GTK      │ SDL      │
+            │          │          │ + EGL/GL │
+            └─────┬────┴────┬─────┴────┬─────┘
+                  │         │          │
+                  └─────────┼──────────┘
+                            │ Wayland
+                            ▼
+                  ┌─────────────────────┐
+                  │        B.QS         │
+                  │                     │
+                  │ Wayland server      │
+                  │ Window manager      │
+                  │ BeOS-like shell     │
+                  │ BQSStyle/QPainter   │
+                  │ GL 1.3 compositor   │
+                  └──────────┬──────────┘
+                             │
+                    GL / EGL / dma-buf
+                             │
+                        Mesa/Gallium
+                             │
+                    target GPU / XVR-1200
+
+
+     Legacy X11
+         │
+         ▼
+      XWayland
+         │
+         └──────────────► B.QS
+```
+
+B.QS is a **single executable** containing the Wayland compositor, window manager, desktop shell, decorations, UI, and final renderer.
+
+The code should still be split into clearly defined modules so that components can be separated later if there is a concrete reason to do so.
+
+The graphics contract is defined separately in [`requirements.md`](requirements.md). The important distinction is that **OpenGL 1.3 is the composition contract**; accelerated buffer sharing and output presentation are provided independently through EGL, Wayland and DRM/KMS facilities.
+
+B.QS should be developable on a modern workstation through a nested backend while keeping the compositor renderer restricted to the target GL 1.3 feature set. The Sun/XVR-1200 remains the primary performance target.
+
+---
+
+# Core technology choices
+
+## Language
+
+- C++
+- Qt 6
+
+Qt 6 is already known to work reliably on the target `sparc64` system.
+
+---
+
+## Wayland compositor
+
+B.QS uses:
+
+- `QWaylandCompositor`
+- Qt Wayland Compositor
+- `xdg-shell`
+- `wl_shm`
+- `linux-dmabuf`
+- Wayland seats/input
+- Wayland outputs
+
+The B.QS process itself is the **Wayland server**.
+
+There is no separate equivalent of Xorg underneath it.
+
+```text
+Wayland client
+      │
+      ▼
+    B.QS
+      │
+      ▼
+GL / EGL / DRM-KMS
+      │
+      ▼
+Mesa / Gallium / target GPU
+```
+
+## Wayland protocol and surface responsibilities
+
+Beyond creating `xdg-shell` surfaces, B.QS owns the complete compositor-side lifecycle needed for a desktop environment, including:
+
+- `xdg_surface` / `xdg_toplevel` configure and `ack_configure` handling
+- surface commit state and buffer attach/detach
+- frame callbacks
+- surface/buffer damage
+- opaque and input regions
+- popups and transient relationships
+- subsurfaces where required
+- focus and activation policy
+- buffer release/lifetime tracking
+- cursor surfaces
+- clipboard and drag-and-drop through the Wayland data-device protocols
+
+Additional desktop protocols should be introduced as needed without dictating the renderer architecture. Likely candidates include server-side decoration negotiation, relative pointer / pointer constraints for games, idle inhibit, activation, and presentation timing.
+
+## Platform/backend responsibilities
+
+The platform layer is responsible for the facilities below the compositor scene:
+
+- creation of the final EGL/OpenGL context
+- nested host-window presentation during workstation development
+- direct DRM/KMS modesetting and page-flip/presentation on the target machine
+- game-requested exclusive fullscreen mode changes and reliable restoration of the previous desktop mode
+- output discovery, modes and refresh timing
+- physical keyboard/pointer input, normally through libinput or an equivalent backend
+- cursor presentation policy
+- session/device ownership required to access DRM and input devices
+- dma-buf/EGLImage import integration
+
+These responsibilities remain separate from WM, shell and renderer policy so that the same compositor core can run nested during development and directly on KMS on the Sun.
+
+---
+
+# Proposed source layout
+
+```text
+B.QS/
+├── compositor/
+│   ├── QWaylandCompositor integration
+│   ├── xdg-shell
+│   ├── wl_shm
+│   ├── linux-dmabuf
+│   ├── input / seat
+│   └── outputs
+│
+├── wm/
+│   ├── focus
+│   ├── stacking
+│   ├── workspaces
+│   ├── fullscreen / maximize
+│   ├── placement
+│   └── BeOS-like window management
+│
+├── shell/
+│   ├── desktop
+│   ├── Deskbar
+│   ├── launcher
+│   ├── menus
+│   └── notifications
+│
+├── style/
+│   └── BQSStyle : QCommonStyle
+│       ├── buttons
+│       ├── scrollbars
+│       ├── tabs
+│       ├── menus
+│       ├── checkboxes / radio buttons
+│       ├── metrics
+│       ├── palettes
+│       └── BeOS bevels / geometry
+│
+├── decorations/
+│   ├── BeOS-style yellow title tabs
+│   ├── borders
+│   ├── resize hit-testing
+│   └── server-side decorations
+│
+├── renderer/
+│   ├── OpenGL 1.3 fixed-function renderer
+│   ├── capability detection
+│   ├── texture cache
+│   ├── damage tracking
+│   ├── clipping
+│   ├── alpha blending
+│   ├── wl_shm partial upload
+│   └── imported-buffer texture path
+│
+└── platform/
+    ├── backend/
+    │   ├── nested Wayland/X11 development backend
+    │   ├── DRM/KMS target backend
+    │   ├── output modes / exclusive fullscreen
+    │   └── headless test backend
+    ├── EGL / EGLImage / dma-buf integration
+    ├── Mesa / Gallium / DRI
+    ├── input / libinput
+    └── XWayland integration
+```
+
+---
+
+# UI architecture
+
+The shell UI should use:
+
+- Qt Widgets
+- `QPainter`
+- `QImage` / raster backing stores
+- Qt font/text APIs
+- the same custom `QStyle` that is made available to Qt 6 Widgets applications in the desktop session
+
+The project deliberately avoids:
+
+```text
+Qt Quick
+QML
+QRhi
+QSG
+GLSL
+shader effects
+```
+
+The visual language of BeOS is particularly well suited to CPU-side raster rendering:
+
+- flat surfaces
+- 1 px lines
+- bevels
+- bitmap icons
+- simple text
+- minimal transparency
+- very little animation
+
+The shell UI therefore does not need a modern GPU rendering pipeline.
+
+B.QS shell widgets should be rendered into compositor-owned offscreen/raster backing stores rather than becoming ordinary top-level Wayland clients of B.QS itself:
+
+```text
+B.QS shell widget tree
+        │
+ QWidget / BQSStyle
+        │
+QPainter / raster backing store
+        │
+        ▼
+ compositor-owned texture
+        │
+        ▼
+ GL 1.3 final composition
+```
+
+This keeps Deskbar, desktop UI and compositor-owned decorations inside the compositor process while still reusing Qt Widgets, text, painting and style infrastructure.
+
+For the initial implementation, the visual shell should live in the same `bqs` process for direct access to compositor/WM state and minimal IPC overhead, but it must remain a clean source-level module with a narrow interface to the rest of the compositor. This preserves the option of moving Deskbar/Desktop into a separate process later if crash isolation or independent restart becomes more valuable than the single-process design. Window decorations remain compositor/WM-owned even if the visual shell is separated in the future.
+
+`BQSStyle` is deliberately different: it is a normal Qt style plugin/library shared by the shell and ordinary Qt 6 Widgets applications and is not private implementation detail of the shell.
+
+---
+
+# BQSStyle
+
+B.QS should provide a first-class custom Qt style:
+
+```cpp
+class BQSStyle : public QCommonStyle
+{
+public:
+    void drawPrimitive(...) const override;
+    void drawControl(...) const override;
+    void drawComplexControl(...) const override;
+
+    int pixelMetric(...) const override;
+    QSize sizeFromContents(...) const override;
+};
+```
+
+`BQSStyle` is responsible for reproducing BeOS-like widget visuals, metrics, geometry and style hints throughout the B.QS desktop. It should be built as a normal Qt style plugin so that ordinary Qt 6 Widgets applications can use the same BeOS look & feel without recompilation.
+
+It should define:
+
+- button bevels
+- scrollbar geometry
+- checkbox/radio appearance
+- menu appearance
+- tab geometry
+- widget spacing
+- palettes
+- control metrics
+- borders
+- highlight/focus appearance
+- BeOS-style visual hierarchy
+
+The goal is not merely to skin Qt widgets with stylesheets.
+
+The style should control geometry, metrics, painting, palettes and style hints at the `QStyle` level. Window-manager behavior and interaction policy remain responsibilities of the WM/shell rather than `QStyle`.
+
+B.QS session startup should make `BQSStyle` the preferred Qt Widgets style for applications launched inside the session, for example through the normal Qt style/plugin selection mechanism. Qt Quick/QML uses a different styling and rendering architecture and remains outside the initial B.QS UI requirement.
+
+---
+
+# Window decorations
+
+B.QS should use compositor-controlled, BeOS-inspired server-side window decorations.
+
+The characteristic title tab should be rendered by the compositor/shell rather than delegated to each client.
+
+Conceptually:
+
+```text
+        ┌──────── yellow title tab ────────┐
+        │                                  │
+┌───────┘                                  │
+│                                          │
+│              client surface              │
+│                                          │
+└──────────────────────────────────────────┘
+```
+
+B.QS owns:
+
+- title tab
+- frame
+- borders
+- resize regions
+- window placement
+- focus
+- stacking
+- maximize/fullscreen behavior
+
+The Wayland client supplies the application surface.
+
+---
+
+# Renderer
+
+The final compositor renderer is a custom **OpenGL 1.3 fixed-function renderer**.
+
+It should not depend on shaders.
+The renderer should use standard GL/EGL interfaces and remain independent of the GPU model. There is no XVR-specific renderer path initially. Hardware-specific compositor code is introduced only when profiling or a real hardware/API limitation proves it necessary; implementation details such as BO placement, DMA, cache management and upload mechanics should normally remain in Mesa/Gallium/kernel drivers.
+
+The detailed minimum graphics contract is documented in [`requirements.md`](requirements.md).
+
+
+The renderer should expose a deliberately small internal API, conceptually similar to:
+
+```cpp
+drawTexture(texture, srcRect, dstRect, opacity);
+drawSolidRect(rect, color);
+setClip(region);
+```
+
+Core responsibilities:
+
+- texture management
+- surface composition
+- clipping/scissoring
+- alpha blending
+- damage tracking
+- partial texture updates
+- window stacking
+- output composition
+
+Typical fixed-function operations include:
+
+```cpp
+glBindTexture(...);
+glTexSubImage2D(...);
+
+glEnable(GL_BLEND);
+glBlendFunc(GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
+
+glBegin(GL_QUADS);
+/* vertices / texture coordinates */
+glEnd();
+```
+
+Wayland buffers generally use premultiplied alpha, so the expected compositor blend mode is typically:
+
+```cpp
+glBlendFunc(GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
+```
+
+---
+
+# Shell rendering path
+
+The BeOS-like shell itself can be rendered using `QPainter`.
+
+```text
+QPainter
+   │
+   ▼
+QImage / backing store
+   │
+   ▼
+OpenGL texture
+   │
+   ▼
+B.QS GL 1.3 renderer
+   │
+   ▼
+GL / EGL backend
+   │
+   ▼
+Mesa / target GPU
+```
+
+This keeps complex 2D UI drawing out of the GL renderer.
+
+The GL renderer remains intentionally dumb and predictable.
+
+---
+
+# Native Wayland application path
+
+For ordinary software-rendered Wayland clients:
+
+```text
+application
+    │
+  wl_shm
+    │
+    ▼
+   B.QS
+    │
+texture upload
+    │
+    ▼
+GL 1.3 compositor
+```
+
+`wl_shm` should be supported from the beginning and provides the simplest compatibility path.
+
+---
+
+# Accelerated Wayland application path
+
+The target graphics stack already uses:
+
+- Mesa
+- Gallium
+- DRI
+- EGL
+
+The preferred accelerated path is:
+
+```text
+application
+      │
+ OpenGL / EGL
+      │
+ Mesa/Gallium
+      │
+  GPU buffer
+      │
+   dma-buf
+      │
+      ▼
+    B.QS
+      │
+ dma-buf import
+      │
+      ▼
+GL texture / GPU resource
+      │
+      ▼
+ final composition
+```
+
+The goal is to avoid:
+
+```text
+VRAM
+ ↓
+RAM
+ ↓
+VRAM
+```
+
+and instead share GPU buffers directly whenever the Mesa/EGL driver stack supports it. The compositor should use standard dma-buf/EGLImage-style import interfaces; translation to XVR-native BOs is a driver responsibility. OpenGL 1.3 defines the composition operations, while dma-buf import is a separate EGL/driver capability.
+
+---
+
+# Interactive performance policy
+
+B.QS should prioritize perceived latency and avoiding unnecessary work.
+
+Interactive move/resize should not block window geometry on the client producing a newly repainted buffer. During resize, B.QS may immediately update compositor geometry using the most recent committed client buffer, while coalescing `xdg_toplevel.configure` events to a sensible frame cadence. When the client commits a buffer matching the new size, it replaces the temporary scaled/cropped presentation.
+
+The renderer should be damage-driven:
+
+```text
+no damage
+    → no redraw
+
+small visible damage
+    → redraw only required regions
+
+wl_shm damage
+    → upload only affected texture regions when practical
+```
+
+Fully occluded surfaces should not be drawn. Static desktop frames should not be continuously recomposed without a reason. Avoiding unnecessary synchronization is preferred over forcing the driver idle.
+
+For suitable fullscreen opaque accelerated surfaces, the DRM/KMS backend should support direct scanout so that games can bypass composition when no shell element must be drawn above them.
+
+For accelerated games running in a window, B.QS should preserve the GPU-buffer path end-to-end: the client renders into a GPU buffer, the compositor imports that buffer, and composition consists of sampling it as a texture. A windowed game must not fall back to GPU -> RAM -> GPU copies merely because it is not fullscreen.
+
+---
+
+# Game presentation modes
+
+B.QS treats game presentation as three distinct first-class modes:
+
+```text
+Windowed
+    GPU buffer -> import -> one composited surface in the desktop scene
+
+Fullscreen at desktop mode
+    current desktop KMS mode
+    -> direct scanout when possible
+    -> otherwise normal fullscreen composition
+
+Exclusive fullscreen
+    requested game resolution/refresh
+    -> real DRM/KMS mode switch
+    -> direct scanout when possible
+    -> restore previous desktop mode on exit
+```
+
+**Exclusive fullscreen is a first-class B.QS feature.** If a game requests `640x480`, `800x600`, or another supported hardware mode, B.QS should be able to switch the output to that real KMS mode instead of always scaling the game into the desktop resolution. Scaling/composited fullscreen remains a fallback when the requested mode cannot be used.
+
+Because normal Wayland fullscreen semantics do not by themselves define physical output modesetting, B.QS may expose a small compositor-specific exclusive-fullscreen protocol and provide integration/compatibility bridges for SDL and XWayland as needed. Output mode selection, modesetting, rollback, and restore are responsibilities of the DRM/KMS platform backend rather than the GL 1.3 renderer.
+
+If the fullscreen client exits or disconnects unexpectedly while B.QS is still running, the compositor should restore the previously active desktop mode automatically.
+
+---
+
+# SDL2 / SDL3 games
+
+SDL2 and SDL3 support native Wayland backends.
+
+This means compatible games do not need XWayland.
+
+Preferred path:
+
+```text
+Quake / SDL game
+       │
+     SDL2/3
+       │
+ Wayland backend
+       │
+      EGL
+       │
+ Mesa/Gallium
+       │
+    XVR-1200
+```
+
+The application's window is simultaneously represented as a native Wayland surface:
+
+```text
+SDL application
+      │
+   Wayland
+      │
+      ▼
+    B.QS
+```
+
+Games such as Quake-derived engines using SDL and legacy OpenGL are therefore natural test cases for B.QS.
+
+The compositor's own OpenGL context and the application's OpenGL context are independent, even though both use the same Mesa/Gallium/XVR stack.
+
+SDL integration should eventually expose B.QS exclusive-fullscreen mode requests so native Wayland games can request a real output resolution change rather than relying only on compositor scaling.
+
+---
+
+# X11 compatibility
+
+X11 compatibility should be added through **XWayland**.
+
+XWayland is not part of the core rendering architecture and is not required for native Wayland applications.
+
+```text
+legacy X11 application
+          │
+          ▼
+       XWayland
+          │
+      Wayland
+          │
+          ▼
+         B.QS
+```
+
+For accelerated GLX applications, the intended path is conceptually:
+
+```text
+legacy GLX game
+      │
+      ▼
+ Mesa / DRI3
+      │
+      ▼
+ XVR GPU buffer
+      │
+      ▼
+   XWayland
+      │
+      ▼
+     B.QS
+```
+
+XWayland should be treated purely as a compatibility layer.
+
+B.QS must also provide the compositor-side XWM bridge required to manage XWayland windows: map/unmap, focus, transients, fullscreen/maximize state, titles and the relevant EWMH/ICCCM state, plus clipboard integration where appropriate. XWayland itself should not dictate native Wayland window-management policy.
+
+For legacy games, the XWayland compatibility layer should preserve accelerated GLX/DRI3/Present buffer transport and bridge supported legacy fullscreen/mode-change intent into the B.QS exclusive-fullscreen policy where practical. The compatibility path must not require a CPU readback/re-upload of each game frame.
+
+Native Qt, GTK, SDL2, SDL3, and other Wayland-aware applications should connect directly to B.QS.
+
+---
+
+# Buffer types
+
+B.QS should initially understand two major classes of client buffers.
+
+## `wl_shm`
+
+For software-rendered clients:
+
+```text
+wl_shm buffer
+     │
+     ▼
+CPU memory
+     │
+     ▼
+glTexSubImage2D()
+     │
+     ▼
+compositor texture
+```
+
+This is the simplest path and should be implemented first. It is also a first-class performance path for Qt Widgets and other raster applications: B.QS should honor buffer damage and use partial texture uploads rather than re-uploading the complete surface whenever possible.
+
+## dma-buf
+
+For accelerated clients:
+
+```text
+GPU buffer
+    │
+ dma-buf
+    │
+    ▼
+ B.QS import
+    │
+    ▼
+GPU resource / texture
+```
+
+This is the preferred high-performance path.
+
+---
+
+# GPU compatibility considerations
+
+The renderer targets an **OpenGL 1.3 fixed-function composition contract**. Buffer sharing and presentation capabilities are treated separately through EGL/Wayland/DRM. See [`requirements.md`](requirements.md) for the authoritative minimum graphics contract.
+
+The base renderer assumes:
+
+- fixed-function pipeline
+- no GLSL requirement
+- textured quads / simple fixed-function geometry
+- scissoring and alpha blending
+- damage-driven partial updates
+- no requirement for modern FBO-centric rendering
+
+Important capabilities to probe at runtime include:
+
+- native non-power-of-two texture support
+- `GL_TEXTURE_RECTANGLE` availability
+- maximum texture size
+- supported upload pixel formats
+- EGLImage / dma-buf import
+- buffer-age / swap-with-damage support
+- dma-buf modifiers where available
+- direct-scanout compatibility in the DRM/KMS backend
+- real DRM/KMS output mode switching and mode restoration
+
+If arbitrary NPOT textures are unavailable, the renderer must hide that limitation using padded power-of-two textures, adjusted texture coordinates, rectangle textures when beneficial, or tiled surfaces.
+
+The initial B.QS compositor contains no XVR-specific rendering path. The XVR-1200 is the primary optimization target, but XVR-specific compositor code should be added only if profiling demonstrates a bottleneck that cannot be solved efficiently in the Mesa/Gallium/kernel driver or expressed through standard GL/EGL/DRM interfaces.
+
+Rule of thumb:
+
+> If a hardware difference changes what B.QS must draw, it belongs in B.QS capability/policy code. If it changes how the GPU executes the operation, it belongs in the driver.
+
+---
+
+# Design principles
+
+## 1. B.QS is the compositor
+
+B.QS is not a shell running on Weston or another compositor.
+
+B.QS itself is the Wayland server.
+
+---
+
+## 2. One process first
+
+The initial implementation should be a single executable:
+
+```text
+bqs
+```
+
+containing:
+
+- compositor
+- window manager
+- shell
+- decorations
+- UI
+- renderer
+
+Modules should still be cleanly separated in the source tree.
+
+---
+
+## 3. Qt for UI, GL for composition
+
+Use Qt for what Qt is good at:
+
+- widgets
+- text
+- input
+- event loop
+- image handling
+- 2D painting
+- styles
+
+Use OpenGL 1.3 for the deliberately small composition workload:
+
+- texture composition
+- clipping/scissoring
+- blending
+- final scene rendering
+
+Use EGL/Wayland/DRM independently for imported GPU buffers, presentation and direct scanout.
+
+---
+
+## 4. Avoid unnecessary modern GPU abstractions
+
+B.QS deliberately avoids requiring:
+
+- OpenGL 2.x/3.x
+- GLES2 shaders
+- GLSL
+- Vulkan
+- QRhi
+- QSG
+
+The renderer should remain compatible with fixed-function OpenGL hardware.
+
+---
+
+## 5. Native Wayland first
+
+Priority order:
+
+```text
+1. Native Wayland
+2. wl_shm
+3. EGL / dma-buf accelerated clients
+4. SDL2/SDL3 games
+5. XWayland compatibility
+```
+
+XWayland should not dictate the architecture.
+
+---
+
+## 6. BeOS-inspired interaction, not merely appearance
+
+B.QS should reproduce more than colors and icons.
+
+Important areas include:
+
+- window tab geometry
+- Deskbar behavior
+- desktop interaction
+- menus
+- focus behavior
+- workspaces
+- consistent widget metrics
+- restrained visual effects
+- predictable and immediate UI behavior
+
+---
+
+## 7. Games are first-class desktop workloads
+
+B.QS must keep accelerated games fast both fullscreen and windowed. Windowed rendering should remain zero-copy/import-based whenever possible, and exclusive fullscreen must support real output mode changes rather than being limited to scaling into the desktop mode.
+
+Direct scanout and exclusive KMS modesetting are output/backend facilities; they do not increase the OpenGL requirement of the compositor renderer.
+
+---
+
+## 8. Generic API surface, target-specific optimization only when justified
+
+Development should be possible on a modern Mesa-capable workstation using the same GL 1.3 renderer and a nested backend. The target GPU must not leak into compositor/WM/shell policy.
+
+The XVR-1200 remains the primary optimization target. Because its kernel and Mesa/Gallium drivers are under project control, hardware-specific upload, BO, DMA and synchronization optimizations should preferentially live in those drivers. B.QS-specific XVR paths are a last resort for optimizations that standard interfaces cannot express.
+
+---
+
+# Initial implementation milestones
+
+A practical development order could be:
+
+```text
+Phase 0
+├── validate the B.QS minimum graphics contract
+├── create nested development output on a modern workstation
+├── create GL 1.3 compatibility context
+├── capability probe / diagnostics
+└── basic headless or smoke-test path
+
+Phase 1
+├── start QWaylandCompositor
+├── create one B.QS output
+├── accept wl_shm clients
+├── display xdg-shell surfaces
+└── basic keyboard/mouse input
+
+Phase 2
+├── stacking
+├── focus
+├── move/resize
+├── immediate compositor-side interactive resize
+├── basic BeOS window frame
+└── yellow title tab
+
+Phase 3
+├── BQSStyle Qt plugin
+├── make BQSStyle available to Qt 6 Widgets applications
+├── Deskbar
+├── desktop
+├── launcher
+└── basic menus
+
+Phase 4
+├── custom GL 1.3 renderer
+├── texture cache
+├── damage regions
+├── clipping / occlusion
+├── wl_shm partial uploads
+└── damage-driven presentation
+
+Phase 5
+├── EGLImage / dma-buf import
+├── accelerated Wayland clients
+├── buffer-age / swap-with-damage where supported
+├── SDL2/SDL3 OpenGL windowed testing
+└── verify zero-copy/import path for windowed games
+
+Phase 6
+├── DRM/KMS target backend
+├── output mode enumeration / selection
+├── exclusive fullscreen protocol/policy
+├── real game-requested KMS mode switching
+├── restore desktop mode on fullscreen exit/disconnect
+├── fullscreen direct scanout
+├── XVR-1200 validation and profiling
+├── optimize Mesa/XVR driver paths where needed
+└── add B.QS-specific XVR paths only if measurements require them
+
+Phase 7
+├── XWayland
+├── legacy X11 applications
+├── accelerated GLX/DRI3/Present testing
+├── windowed Quake II/III performance benchmark
+└── legacy fullscreen/mode-change compatibility bridge
+
+Phase 8
+├── polish
+├── workspaces
+├── notifications
+├── session management
+└── deeper BeOS look & feel
+```
+
+---
+
+# Session and application environment
+
+The `bqs` process should define the desktop session environment for applications it launches. This includes the B.QS Wayland display, Qt platform/style selection, theme resources and any compatibility variables required by native Qt/GTK/SDL clients.
+
+The initial implementation may keep session management deliberately simple, but startup/autostart behavior and environment ownership should be explicit rather than delegated to an underlying X11 desktop.
+
+---
+
+# Non-goals for the first version
+
+The first B.QS implementation does not need to solve everything.
+
+Initially out of scope:
+
+- shader effects
+- fancy animations
+- HDR
+- Vulkan
+- modern compositing effects
+- advanced color management
+- fractional scaling
+- full X11 compatibility on day one
+- Qt Quick/QML UI
+
+The goal is a fast, coherent, BeOS-inspired desktop that works well on the target hardware.
+
+---
+
+# Target platform
+
+Primary target platform:
+
+```text
+Sun Blade 2500
+SPARC64
+XVR-1200
+Mesa / Gallium / DRI
+OpenGL 1.3
+EGL
+Qt 6
+Wayland
+```
+
+Qt 6 is already confirmed to work well on the target `sparc64` environment.
+
+Day-to-day development should also be possible on a modern Mesa-capable workstation through a nested output backend. The development GPU may expose newer OpenGL versions, but B.QS must remain within the renderer feature contract defined in [`requirements.md`](requirements.md).
+
+---
+
+# Project identity
+
+**Name:** B.QS
+
+Working interpretation:
+
+> **BeOS Qt Shell**
+
+The name also deliberately looks slightly odd and technical, which is appropriate for a project combining a late-1990s desktop philosophy with a modern Wayland stack on SPARC hardware.
+
+---
+
+# Summary
+
+B.QS is:
+
+```text
+Wayland server
++
+compositor
++
+window manager
++
+BeOS-inspired desktop shell
++
+custom BeOS Qt style
++
+OpenGL 1.3 renderer
++
+XWayland compatibility layer
+```
+
+all centered around a simple principle:
+
+> Use modern Linux/Wayland infrastructure without forcing modern GPU assumptions onto hardware that does not need them. Keep the compositor API-level design generic, then optimize the XVR-1200 at the driver layer or through isolated target-specific paths only when measurements prove they are needed.

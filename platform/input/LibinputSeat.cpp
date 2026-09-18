@@ -217,6 +217,12 @@ void LibinputSeat::handleEvent(libinput_event *event)
         const bool pressed =
             libinput_event_keyboard_get_key_state(keyboard) == LIBINPUT_KEY_STATE_PRESSED;
 
+        if (m_debug) {
+            qInfo("B.QS key: %s evdev %u -> scan %u (shell key 0x%x) from %s",
+                  pressed ? "press  " : "release", code, code + 8, shellKey(code),
+                  libinput_device_get_name(libinput_event_get_device(event)));
+        }
+
         // Qt's Wayland seat wants the scan code in the X11 convention, which is
         // the evdev code plus eight.
         QKeyEvent key(pressed ? QEvent::KeyPress : QEvent::KeyRelease, shellKey(code),

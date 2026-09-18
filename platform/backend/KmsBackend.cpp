@@ -1,12 +1,15 @@
 #include "platform/backend/KmsBackend.hpp"
 
 #include "compositor/Compositor.hpp"
+#include "platform/CursorTheme.hpp"
+#include "platform/input/LibinputSeat.hpp"
 
 #include <QDebug>
 #include <QTimer>
 
 #include <EGL/eglext.h>
 #include <gbm.h>
+#include <sys/mman.h>
 #include <xf86drm.h>
 
 #include <cerrno>
@@ -19,6 +22,9 @@ namespace {
 
 //! The one format the Wildcat scanout planes take, and the only one B.QS needs.
 constexpr uint32_t kFormat = GBM_FORMAT_XRGB8888;
+
+//! What a driver without DRM_CAP_CURSOR_* is entitled to assume.
+constexpr uint64_t kDefaultCursorSize = 64;
 
 } // namespace
 
@@ -45,6 +51,7 @@ KmsBackend::~KmsBackend()
     if (m_gbm)
         gbm_device_destroy(m_gbm);
 
+    destroyCursor();
     restoreMode();
 
     if (m_fd >= 0) {
@@ -68,6 +75,7 @@ bool KmsBackend::start(const QString &devicePath, const QSize &requestedMode)
     connect(m_compositor, &Compositor::renderRequested, this, &KmsBackend::scheduleFrame);
     m_running = true;
     scheduleFrame();
+    startInput();
 
     qInfo().noquote() << "B.QS output:" << outputSize().width() << "x" << outputSize().height() << "@"
                       << m_mode.vrefresh << "Hz on connector" << m_connectorId;
@@ -301,6 +309,137 @@ void KmsBackend::restoreMode()
         drmIoctl(m_fd, DRM_IOCTL_MODE_DESTROY_DUMB, &destroy);
         m_dumbHandle = 0;
     }
+}
+
+/*!
+ * Read the evdev devices and show a pointer.
+ *
+ * The pointer is the card's own cursor plane: a 32x32 RAMDAC sprite that costs
+ * no framebuffer pixels at all, so moving it neither repaints nor waits for a
+ * frame. Input is optional in the sense that the output is still correct
+ * without it - B.QS says so and carries on rather than refusing to start.
+ */
+bool KmsBackend::startInput()
+{
+    m_seat = new platform::LibinputSeat(m_compositor, this);
+    if (!m_seat->start(QRect(QPoint(0, 0), outputSize())))
+        return false;
+
+    uint64_t width = 0;
+    uint64_t height = 0;
+    if (drmGetCap(m_fd, DRM_CAP_CURSOR_WIDTH, &width) != 0 || width == 0)
+        width = kDefaultCursorSize;
+    if (drmGetCap(m_fd, DRM_CAP_CURSOR_HEIGHT, &height) != 0 || height == 0)
+        height = kDefaultCursorSize;
+    m_cursorSize = QSize(int(width), int(height));
+
+    connect(m_seat, &platform::LibinputSeat::pointerMoved, this, &KmsBackend::updateCursor);
+    updateCursor(m_seat->pointerPosition());
+    return true;
+}
+
+/*!
+ * The dumb buffer holding one cursor shape, created on first use.
+ *
+ * One buffer per shape rather than one rewritten in place: the sprite that is
+ * live is the one the RAMDAC is reading, and a shape is a few kilobytes.
+ */
+const KmsBackend::CursorBuffer *KmsBackend::cursorBuffer(Qt::CursorShape shape)
+{
+    if (const auto it = m_cursorBuffers.constFind(shape); it != m_cursorBuffers.constEnd())
+        return &*it;
+
+    const platform::CursorSprite &sprite = platform::cursorSprite(shape);
+    if (sprite.image.isNull())
+        return nullptr;
+
+    struct drm_mode_create_dumb create = {};
+    create.width = quint32(m_cursorSize.width());
+    create.height = quint32(m_cursorSize.height());
+    create.bpp = 32;
+    if (drmIoctl(m_fd, DRM_IOCTL_MODE_CREATE_DUMB, &create) != 0) {
+        qWarning("B.QS could not allocate a cursor buffer: %s", std::strerror(errno));
+        return nullptr;
+    }
+
+    struct drm_mode_map_dumb map = {};
+    map.handle = create.handle;
+    void *pixels = MAP_FAILED;
+    if (drmIoctl(m_fd, DRM_IOCTL_MODE_MAP_DUMB, &map) == 0) {
+        pixels = mmap(nullptr, create.size, PROT_READ | PROT_WRITE, MAP_SHARED, m_fd,
+                      off_t(map.offset));
+    }
+    if (pixels == MAP_FAILED) {
+        qWarning("B.QS could not map a cursor buffer: %s", std::strerror(errno));
+        struct drm_mode_destroy_dumb destroy = {};
+        destroy.handle = create.handle;
+        drmIoctl(m_fd, DRM_IOCTL_MODE_DESTROY_DUMB, &destroy);
+        return nullptr;
+    }
+
+    /*
+     * The sprite is smaller than the plane, so clear first and copy what there
+     * is: the rest stays transparent. A row of QImage::Format_ARGB32 is already
+     * the host-order 0xAARRGGBB the driver reads, on this big-endian machine as
+     * much as on a little-endian one.
+     */
+    std::memset(pixels, 0, create.size);
+    const int rows = qMin(sprite.image.height(), m_cursorSize.height());
+    const int bytes = qMin(sprite.image.width(), m_cursorSize.width()) * 4;
+    for (int y = 0; y < rows; ++y) {
+        std::memcpy(static_cast<uchar *>(pixels) + size_t(y) * create.pitch,
+                    sprite.image.constScanLine(y), size_t(bytes));
+    }
+
+    CursorBuffer buffer;
+    buffer.handle = create.handle;
+    buffer.size = create.size;
+    buffer.map = pixels;
+    return &*m_cursorBuffers.insert(shape, buffer);
+}
+
+//! Keep the sprite under the pointer, and in the shape that position calls for.
+void KmsBackend::updateCursor(const QPoint &position)
+{
+    if (m_cursorSize.isEmpty())
+        return;
+
+    const Qt::CursorShape shape = m_compositor->cursorShape(position);
+    if (shape != m_cursorShape) {
+        if (const CursorBuffer *buffer = cursorBuffer(shape)) {
+            if (drmModeSetCursor(m_fd, m_crtcId, buffer->handle, quint32(m_cursorSize.width()),
+                                 quint32(m_cursorSize.height()))
+                == 0) {
+                m_cursorShape = shape;
+                m_cursorHotspot = platform::cursorSprite(shape).hotspot;
+            } else {
+                qWarning("B.QS could not set the cursor sprite: %s", std::strerror(errno));
+            }
+        }
+    }
+
+    // The plane is placed by its top left corner, so the hotspot is ours to
+    // subtract; the driver clips a sprite that lands partly off the left or top.
+    drmModeMoveCursor(m_fd, m_crtcId, position.x() - m_cursorHotspot.x(),
+                      position.y() - m_cursorHotspot.y());
+}
+
+void KmsBackend::destroyCursor()
+{
+    if (m_fd < 0)
+        return;
+
+    if (m_crtcId != 0 && !m_cursorBuffers.isEmpty())
+        drmModeSetCursor(m_fd, m_crtcId, 0, 0, 0);
+
+    for (const CursorBuffer &buffer : std::as_const(m_cursorBuffers)) {
+        if (buffer.map)
+            munmap(buffer.map, buffer.size);
+        struct drm_mode_destroy_dumb destroy = {};
+        destroy.handle = buffer.handle;
+        drmIoctl(m_fd, DRM_IOCTL_MODE_DESTROY_DUMB, &destroy);
+    }
+    m_cursorBuffers.clear();
 }
 
 void KmsBackend::scheduleFrame()

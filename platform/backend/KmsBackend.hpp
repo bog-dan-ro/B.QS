@@ -2,7 +2,9 @@
 
 #include "renderer/Gl13Renderer.hpp"
 
+#include <QHash>
 #include <QObject>
+#include <QPoint>
 #include <QSize>
 #include <QString>
 
@@ -15,6 +17,10 @@ struct gbm_surface;
 namespace bqs {
 
 class Compositor;
+
+namespace platform {
+class LibinputSeat;
+}
 
 /*!
  * The DRM/KMS output backend: B.QS on the bare card, with no X and no host
@@ -51,10 +57,22 @@ public:
     int refreshRate() const;
 
 private:
+    //! A cursor image in a dumb buffer, ready for the DRM cursor plane.
+    struct CursorBuffer
+    {
+        quint32 handle = 0;
+        quint64 size = 0;
+        void *map = nullptr;
+    };
+
     bool openDevice(const QString &devicePath);
     bool selectMode(const QSize &requested);
     bool setMode();
     bool createGraphics();
+    bool startInput();
+    const CursorBuffer *cursorBuffer(Qt::CursorShape shape);
+    void updateCursor(const QPoint &position);
+    void destroyCursor();
     void restoreMode();
     void scheduleFrame();
     void renderFrame();
@@ -76,6 +94,12 @@ private:
     EGLDisplay m_display = EGL_NO_DISPLAY;
     EGLSurface m_surface = EGL_NO_SURFACE;
     EGLContext m_context = EGL_NO_CONTEXT;
+
+    platform::LibinputSeat *m_seat = nullptr;
+    QHash<int, CursorBuffer> m_cursorBuffers;
+    QSize m_cursorSize;
+    QPoint m_cursorHotspot;
+    Qt::CursorShape m_cursorShape = Qt::CustomCursor;
 
     bool m_frameScheduled = false;
     bool m_running = false;

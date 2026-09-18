@@ -31,6 +31,8 @@ find_package(OpenGL REQUIRED COMPONENTS OpenGL)
 pkg_check_modules(Libdrm REQUIRED IMPORTED_TARGET libdrm)
 # The DRM/KMS backend renders into a GBM surface; see platform/backend/KmsBackend.
 pkg_check_modules(Gbm REQUIRED IMPORTED_TARGET gbm)
+# ... and reads the input devices itself, since there is no X server to do it.
+pkg_check_modules(Libinput REQUIRED IMPORTED_TARGET libinput libudev)
 # XWayland support: B.QS is the X window manager inside it.
 pkg_check_modules(Xcb REQUIRED IMPORTED_TARGET xcb xcb-composite xcb-icccm)
 pkg_get_variable(WAYLAND_PROTOCOLS_DIR wayland-protocols pkgdatadir)
@@ -59,6 +61,8 @@ qt_add_executable(bqs
     decorations/BeLook.hpp
     platform/BufferAge.cpp
     platform/BufferAge.hpp
+    platform/CursorTheme.cpp
+    platform/CursorTheme.hpp
     platform/DmabufImport.cpp
     platform/DmabufImport.hpp
     platform/XWaylandServer.cpp
@@ -67,6 +71,8 @@ qt_add_executable(bqs
     platform/backend/KmsBackend.hpp
     platform/backend/NestedWindow.cpp
     platform/backend/NestedWindow.hpp
+    platform/input/LibinputSeat.cpp
+    platform/input/LibinputSeat.hpp
     renderer/Gl13Renderer.cpp
     renderer/Gl13Renderer.hpp
     renderer/RendererCaps.hpp
@@ -94,7 +100,14 @@ qt_generate_wayland_protocol_server_sources(bqs
 qt_add_resources(bqs "bqsshell"
     PREFIX "/bqs"
     BASE shell/resources
-    FILES shell/resources/bqs-logo.png
+    FILES
+        shell/resources/bqs-logo.png
+        # Haiku's own cursors; see shell/resources/cursors/README.md.
+        shell/resources/cursors/Pointer.png
+        shell/resources/cursors/ResizeEastWest.png
+        shell/resources/cursors/ResizeNorthSouth.png
+        shell/resources/cursors/ResizeNorthEastSouthWest.png
+        shell/resources/cursors/ResizeNorthWestSouthEast.png
 )
 
 target_include_directories(bqs
@@ -118,6 +131,7 @@ target_link_libraries(bqs
         OpenGL::GL
         PkgConfig::Egl
         PkgConfig::Gbm
+        PkgConfig::Libinput
         PkgConfig::Libdrm
         PkgConfig::WaylandServer
         PkgConfig::Xcb

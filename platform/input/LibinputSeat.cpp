@@ -1,0 +1,227 @@
+#include "platform/input/LibinputSeat.hpp"
+
+#include "compositor/Compositor.hpp"
+
+#include <QDebug>
+#include <QKeyEvent>
+#include <QSocketNotifier>
+
+#include <libinput.h>
+#include <libudev.h>
+#include <linux/input-event-codes.h>
+
+#include <cerrno>
+#include <fcntl.h>
+#include <unistd.h>
+
+namespace bqs::platform {
+namespace {
+
+int openRestricted(const char *path, int flags, void *)
+{
+    const int fd = ::open(path, flags | O_CLOEXEC);
+    return fd < 0 ? -errno : fd;
+}
+
+void closeRestricted(int fd, void *)
+{
+    ::close(fd);
+}
+
+constexpr libinput_interface kInterface = { openRestricted, closeRestricted };
+
+Qt::MouseButton mouseButton(quint32 code)
+{
+    switch (code) {
+    case BTN_LEFT:
+        return Qt::LeftButton;
+    case BTN_RIGHT:
+        return Qt::RightButton;
+    case BTN_MIDDLE:
+        return Qt::MiddleButton;
+    default:
+        return Qt::NoButton;
+    }
+}
+
+/*!
+ * The Qt key for the codes the shell navigates with.
+ *
+ * Everything else stays Qt::Key_unknown: the shell will not claim it, and the
+ * compositor forwards the scan code to the focused client, which runs its own
+ * keymap. Translating the whole keyboard here would duplicate the xkb state the
+ * Wayland seat already keeps.
+ */
+int shellKey(quint32 code)
+{
+    switch (code) {
+    case KEY_ESC:
+        return Qt::Key_Escape;
+    case KEY_ENTER:
+    case KEY_KPENTER:
+        return Qt::Key_Return;
+    case KEY_SPACE:
+        return Qt::Key_Space;
+    case KEY_UP:
+        return Qt::Key_Up;
+    case KEY_DOWN:
+        return Qt::Key_Down;
+    case KEY_LEFT:
+        return Qt::Key_Left;
+    case KEY_RIGHT:
+        return Qt::Key_Right;
+    default:
+        return Qt::Key_unknown;
+    }
+}
+
+} // namespace
+
+LibinputSeat::LibinputSeat(Compositor *compositor, QObject *parent)
+    : QObject(parent), m_compositor(compositor)
+{
+    Q_ASSERT(m_compositor);
+}
+
+LibinputSeat::~LibinputSeat()
+{
+    if (m_libinput)
+        libinput_unref(m_libinput);
+    if (m_udev)
+        udev_unref(m_udev);
+}
+
+bool LibinputSeat::start(const QRect &outputGeometry)
+{
+    m_bounds = outputGeometry;
+    m_pointer = QPointF(m_bounds.center());
+
+    m_udev = udev_new();
+    if (!m_udev) {
+        qWarning("B.QS could not create a udev context; there will be no input");
+        return false;
+    }
+
+    m_libinput = libinput_udev_create_context(&kInterface, nullptr, m_udev);
+    if (!m_libinput) {
+        qWarning("B.QS could not create a libinput context; there will be no input");
+        return false;
+    }
+    if (libinput_udev_assign_seat(m_libinput, "seat0") != 0) {
+        qWarning("B.QS could not assign libinput to seat0; there will be no input");
+        return false;
+    }
+
+    auto *notifier = new QSocketNotifier(libinput_get_fd(m_libinput), QSocketNotifier::Read, this);
+    connect(notifier, &QSocketNotifier::activated, this, &LibinputSeat::dispatch);
+
+    // The devices found while assigning the seat are already queued as events.
+    dispatch();
+    return true;
+}
+
+QPoint LibinputSeat::pointerPosition() const
+{
+    return m_pointer.toPoint();
+}
+
+void LibinputSeat::dispatch()
+{
+    if (libinput_dispatch(m_libinput) != 0)
+        return;
+
+    while (libinput_event *event = libinput_get_event(m_libinput)) {
+        handleEvent(event);
+        libinput_event_destroy(event);
+    }
+}
+
+void LibinputSeat::handleEvent(libinput_event *event)
+{
+    switch (libinput_event_get_type(event)) {
+    case LIBINPUT_EVENT_DEVICE_ADDED: {
+        libinput_device *device = libinput_event_get_device(event);
+        qInfo().noquote() << "B.QS input:" << libinput_device_get_name(device);
+        break;
+    }
+    case LIBINPUT_EVENT_POINTER_MOTION: {
+        libinput_event_pointer *pointer = libinput_event_get_pointer_event(event);
+        movePointerTo(m_pointer
+                      + QPointF(libinput_event_pointer_get_dx(pointer),
+                                libinput_event_pointer_get_dy(pointer)));
+        break;
+    }
+    case LIBINPUT_EVENT_POINTER_MOTION_ABSOLUTE: {
+        libinput_event_pointer *pointer = libinput_event_get_pointer_event(event);
+        movePointerTo(QPointF(
+            libinput_event_pointer_get_absolute_x_transformed(pointer, m_bounds.width()),
+            libinput_event_pointer_get_absolute_y_transformed(pointer, m_bounds.height())));
+        break;
+    }
+    case LIBINPUT_EVENT_POINTER_BUTTON: {
+        libinput_event_pointer *pointer = libinput_event_get_pointer_event(event);
+        const Qt::MouseButton button = mouseButton(libinput_event_pointer_get_button(pointer));
+        if (button == Qt::NoButton)
+            break;
+
+        const QPoint position = m_pointer.toPoint();
+        if (libinput_event_pointer_get_button_state(pointer) == LIBINPUT_BUTTON_STATE_PRESSED) {
+            m_buttons |= button;
+            m_compositor->handleMousePress(position, button);
+        } else {
+            m_buttons &= ~button;
+            // Qt reports what is still held after the release, and so do we.
+            m_compositor->handleMouseRelease(position, button, m_buttons);
+        }
+        emit pointerMoved(position);
+        break;
+    }
+    case LIBINPUT_EVENT_POINTER_SCROLL_WHEEL:
+    case LIBINPUT_EVENT_POINTER_SCROLL_FINGER:
+    case LIBINPUT_EVENT_POINTER_SCROLL_CONTINUOUS: {
+        libinput_event_pointer *pointer = libinput_event_get_pointer_event(event);
+        const auto axis = [pointer](libinput_pointer_axis which) {
+            return libinput_event_pointer_has_axis(pointer, which)
+                    ? libinput_event_pointer_get_scroll_value_v120(pointer, which)
+                    : 0.0;
+        };
+        // Both count a detent as 120, but libinput measures where the content
+        // goes and Qt where the wheel turns, so the sign flips.
+        const QPoint delta(qRound(-axis(LIBINPUT_POINTER_AXIS_SCROLL_HORIZONTAL)),
+                           qRound(-axis(LIBINPUT_POINTER_AXIS_SCROLL_VERTICAL)));
+        if (!delta.isNull())
+            m_compositor->handleMouseWheel(delta);
+        break;
+    }
+    case LIBINPUT_EVENT_KEYBOARD_KEY: {
+        libinput_event_keyboard *keyboard = libinput_event_get_keyboard_event(event);
+        const quint32 code = libinput_event_keyboard_get_key(keyboard);
+        const bool pressed =
+            libinput_event_keyboard_get_key_state(keyboard) == LIBINPUT_KEY_STATE_PRESSED;
+
+        // Qt's Wayland seat wants the scan code in the X11 convention, which is
+        // the evdev code plus eight.
+        QKeyEvent key(pressed ? QEvent::KeyPress : QEvent::KeyRelease, shellKey(code),
+                      Qt::NoModifier, code + 8, code, 0);
+        if (pressed)
+            m_compositor->handleKeyPress(&key);
+        else
+            m_compositor->handleKeyRelease(&key);
+        break;
+    }
+    default:
+        break;
+    }
+}
+
+void LibinputSeat::movePointerTo(const QPointF &position)
+{
+    m_pointer.setX(qBound(qreal(m_bounds.left()), position.x(), qreal(m_bounds.right())));
+    m_pointer.setY(qBound(qreal(m_bounds.top()), position.y(), qreal(m_bounds.bottom())));
+
+    const QPoint rounded = m_pointer.toPoint();
+    m_compositor->handleMouseMove(rounded);
+    emit pointerMoved(rounded);
+}
+
+} // namespace bqs::platform

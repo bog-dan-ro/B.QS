@@ -1,8 +1,10 @@
 #include "platform/backend/NestedWindow.hpp"
 
 #include "compositor/Compositor.hpp"
+#include "platform/CursorTheme.hpp"
 
 #include <QCursor>
+#include <QPixmap>
 #include <QEvent>
 #include <QKeyEvent>
 #include <QMouseEvent>
@@ -104,8 +106,9 @@ void NestedWindow::keyReleaseEvent(QKeyEvent *event)
 }
 
 /*!
- * The nested backend shows the resize cursors itself. On the DRM/KMS backend
- * this becomes a compositor-drawn cursor plane instead.
+ * The nested backend has the host draw the pointer, from B.QS's own theme so
+ * that it looks the same here as it does on the hardware cursor plane the
+ * DRM/KMS backend drives.
  */
 void NestedWindow::updateCursor(const QPoint &position)
 {
@@ -114,7 +117,11 @@ void NestedWindow::updateCursor(const QPoint &position)
         return;
 
     m_cursorShape = shape;
-    setCursor(QCursor(shape));
+    const platform::CursorSprite &sprite = platform::cursorSprite(shape);
+    if (sprite.image.isNull())
+        setCursor(QCursor(shape));
+    else
+        setCursor(QCursor(QPixmap::fromImage(sprite.image), sprite.hotspot.x(), sprite.hotspot.y()));
 }
 
 } // namespace bqs

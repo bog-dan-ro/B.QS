@@ -8,7 +8,9 @@ Maintainer: BogDan Vatra <bogdan@kde.org>
 #    the Qt Quick one is beside it.
 #  - the -private-dev packages, because the dma-buf client buffer integration
 #    uses Qt private API; see compositor/DmabufClientBuffer.hpp for why there is
-#    no public way to do it.
+#    no public way to do it. The QML ones come along for the same reason the
+#    Quick package does: Qt6WaylandCompositorPrivate names their private headers
+#    in its include directories whether B.QS wants them or not.
 Build-Depends: debhelper-compat (= 13),
                cmake,
                ninja-build,
@@ -17,6 +19,7 @@ Build-Depends: debhelper-compat (= 13),
                qt6-base-dev-tools,
                qt6-base-private-dev,
                qt6-declarative-dev,
+               qt6-declarative-private-dev,
                qt6-wayland-dev,
                qt6-wayland-private-dev,
                libegl-dev,

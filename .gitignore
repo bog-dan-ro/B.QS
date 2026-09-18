@@ -10,3 +10,8 @@ compile_commands.json
 
 # Third-party reference screenshots, fetched on demand
 /reference/haiku/*.png
+/debian/.debhelper/
+/debian/bqs/
+/debian/files
+/debian/*.debhelper.log
+/debian/*.substvars

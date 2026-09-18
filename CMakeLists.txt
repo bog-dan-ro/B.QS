@@ -7,6 +7,8 @@ project(BQS
     LANGUAGES C CXX
 )
 
+include(GNUInstallDirs)
+
 set(CMAKE_CXX_STANDARD 23)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
@@ -113,8 +115,12 @@ target_link_libraries(bqs
         PkgConfig::Xcb
 )
 
+install(TARGETS bqs
+    RUNTIME DESTINATION "${CMAKE_INSTALL_BINDIR}"
+)
+
 option(BQS_BUILD_STYLE "Build the BQSStyle library and Qt Widgets style plugin" ON)
-option(BQS_BUILD_STYLE_GALLERY "Build the BQSStyle visual test application" ON)
+option(BQS_BUILD_STYLE_GALLERY "Build the BQSStyle visual test application" OFF)
 
 if(BQS_BUILD_STYLE OR BQS_BUILD_STYLE_GALLERY)
     set(BQS_QT_PLUGIN_INSTALL_DIR "${CMAKE_INSTALL_LIBDIR}/qt6/plugins"

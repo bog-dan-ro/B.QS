@@ -34,6 +34,9 @@ public:
 
     void launch(const Application &application);
 
+    //! Tell launched clients about the X display, once XWayland has one.
+    void setX11Display(const QString &display);
+
 private:
     void discoverApplications();
 

@@ -43,8 +43,8 @@ Session::Session(const QString &waylandSocket, QObject *parent)
     // B.QS draws every frame itself and says so through xdg-decoration; this is
     // the belt and braces for Qt clients that predate the protocol.
     m_environment.insert(QStringLiteral("QT_WAYLAND_DISABLE_WINDOWDECORATION"), QStringLiteral("1"));
-    // Until XWayland is wired up there is no X display in a B.QS session, and
-    // inheriting the host's would send clients to the wrong server.
+    // The host's X display is never inherited: a B.QS session has its own, from
+    // XWayland, and it is set once XWayland reports it.
     m_environment.remove(QStringLiteral("DISPLAY"));
 
     discoverApplications();
@@ -75,6 +75,18 @@ void Session::launch(const Application &application)
 
     process->start();
     qInfo().noquote() << "B.QS launched" << application.executable;
+}
+
+void Session::setX11Display(const QString &display)
+{
+    if (display.isEmpty())
+        m_environment.remove(QStringLiteral("DISPLAY"));
+    else
+        m_environment.insert(QStringLiteral("DISPLAY"), display);
+
+    // An X11 application may now be launchable where none was before.
+    m_applications.clear();
+    discoverApplications();
 }
 
 void Session::discoverApplications()

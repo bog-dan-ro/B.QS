@@ -25,6 +25,8 @@ find_package(PkgConfig REQUIRED)
 pkg_check_modules(WaylandServer REQUIRED IMPORTED_TARGET wayland-server)
 pkg_check_modules(Egl REQUIRED IMPORTED_TARGET egl)
 pkg_check_modules(Libdrm REQUIRED IMPORTED_TARGET libdrm)
+# XWayland support: B.QS is the X window manager inside it.
+pkg_check_modules(Xcb REQUIRED IMPORTED_TARGET xcb xcb-composite xcb-icccm)
 pkg_get_variable(WAYLAND_PROTOCOLS_DIR wayland-protocols pkgdatadir)
 qt_standard_project_setup(REQUIRES 6.10)
 
@@ -41,6 +43,10 @@ qt_add_executable(bqs
     compositor/LinuxDmabuf.hpp
     compositor/SurfaceView.cpp
     compositor/SurfaceView.hpp
+    compositor/XWaylandManager.cpp
+    compositor/XWaylandManager.hpp
+    compositor/XdgShellSurface.cpp
+    compositor/XdgShellSurface.hpp
     decorations/BeDecoration.cpp
     decorations/BeDecoration.hpp
     decorations/BeLook.cpp
@@ -49,6 +55,8 @@ qt_add_executable(bqs
     platform/BufferAge.hpp
     platform/DmabufImport.cpp
     platform/DmabufImport.hpp
+    platform/XWaylandServer.cpp
+    platform/XWaylandServer.hpp
     platform/backend/NestedWindow.cpp
     platform/backend/NestedWindow.hpp
     renderer/Gl13Renderer.cpp
@@ -64,6 +72,7 @@ qt_add_executable(bqs
     shell/Shell.hpp
     shell/ShellWidget.cpp
     shell/ShellWidget.hpp
+    wm/ShellSurface.hpp
     wm/Window.cpp
     wm/Window.hpp
     wm/WindowManager.cpp
@@ -101,6 +110,7 @@ target_link_libraries(bqs
         PkgConfig::Egl
         PkgConfig::Libdrm
         PkgConfig::WaylandServer
+        PkgConfig::Xcb
 )
 
 option(BQS_BUILD_STYLE "Build the experimental BQSStyle plugin" OFF)

@@ -1,13 +1,13 @@
 #pragma once
 
 #include "decorations/BeDecoration.hpp"
+#include "wm/ShellSurface.hpp"
 
 #include <QImage>
 #include <QObject>
-#include <QRegion>
 #include <QPointer>
 #include <QRect>
-#include <QWaylandXdgShell>
+#include <QRegion>
 
 namespace bqs {
 
@@ -16,8 +16,11 @@ class SurfaceView;
 namespace wm {
 
 /*!
- * A managed xdg-shell toplevel: its placement, its decoration state and the
- * configure bookkeeping needed to keep the client in step with the frame.
+ * A managed window: its placement, its decoration state and the configure
+ * bookkeeping needed to keep the client in step with the frame.
+ *
+ * Whether the client speaks xdg-shell or X11 through XWayland is the
+ * ShellSurface's business, not this class's.
  *
  * The window manager owns the window's size while the user drags a border, and
  * the client owns it the rest of the time. That is the whole reason a window
@@ -29,10 +32,10 @@ class Window final : public QObject
     Q_OBJECT
 
 public:
-    Window(QWaylandXdgToplevel *toplevel, const deco::Decoration *decoration, QObject *parent = nullptr);
+    Window(ShellSurface *shellSurface, const deco::Decoration *decoration, QObject *parent = nullptr);
 
     SurfaceView *view() const;
-    QWaylandXdgToplevel *toplevel() const;
+    ShellSurface *shellSurface() const;
     QString title() const;
 
     QPoint position() const;
@@ -106,7 +109,7 @@ private:
     void adoptCommittedSize();
     void invalidateTab();
 
-    QPointer<QWaylandXdgToplevel> m_toplevel;
+    ShellSurface *m_shellSurface = nullptr;
     const deco::Decoration *m_decoration = nullptr;
     SurfaceView *m_view = nullptr;
 
@@ -121,10 +124,6 @@ private:
     Qt::Edges m_resizeEdges;
 
     deco::Region m_pressedRegion = deco::Region::None;
-
-    QSize m_configuredSize;
-    QList<QWaylandXdgToplevel::State> m_configuredStates;
-    bool m_configureSent = false;
 
     QRegion m_frameDamage;
     QRegion m_contentDamage;

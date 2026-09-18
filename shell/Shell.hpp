@@ -51,6 +51,8 @@ public:
 
     void setOutputSize(const QSize &size);
     QColor desktopColor() const;
+    //! Pass the XWayland display on to the applications the shell launches.
+    void setX11Display(const QString &display);
 
     //! Bottom to top; only the layers that are currently on screen.
     QList<Layer> layers() const;

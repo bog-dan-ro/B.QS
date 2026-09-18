@@ -2,6 +2,7 @@
 
 #include "decorations/BeDecoration.hpp"
 
+#include <QHash>
 #include <QList>
 #include <QObject>
 #include <QPoint>
@@ -9,9 +10,10 @@
 #include <QRegion>
 #include <QSize>
 
+class QWaylandOutput;
+class QWaylandSurface;
 class QWaylandXdgPopup;
 class QWaylandXdgSurface;
-class QWaylandXdgToplevel;
 
 namespace bqs {
 
@@ -19,6 +21,7 @@ class SurfaceView;
 
 namespace wm {
 
+class ShellSurface;
 class Window;
 
 /*!
@@ -44,15 +47,31 @@ public:
 
     explicit WindowManager(const deco::Decoration *decoration, QObject *parent = nullptr);
 
+    /*!
+     * The output every managed view belongs to.
+     *
+     * A view without an output receives no frame callbacks, and a client that
+     * waits for one - Xwayland does - commits a single buffer and then stops.
+     */
+    void setOutput(QWaylandOutput *output);
     void setOutputSize(const QSize &size);
     QSize outputSize() const;
     //! The area windows may be placed and zoomed into, i.e. minus the Deskbar.
     void setAvailableFrameRect(const QRect &rect);
     QRect availableFrameRect() const;
 
-    Window *addToplevel(QWaylandXdgToplevel *toplevel);
+    //! Take ownership of \a shellSurface and manage it as a window.
+    Window *addWindow(ShellSurface *shellSurface);
     void removeWindow(Window *window);
     SurfaceView *addPopup(QWaylandXdgPopup *popup);
+    /*!
+     * A surface that places itself and carries no frame.
+     *
+     * X11 override-redirect windows - menus, tooltips, drag icons - work this
+     * way: the client has already decided where they go.
+     */
+    SurfaceView *addUnmanagedSurface(QWaylandSurface *surface, const QPoint &position);
+    void setUnmanagedPosition(SurfaceView *view, const QPoint &position);
     void removePopup(SurfaceView *view);
 
     //! Bottom to top: the stacking order.
@@ -99,11 +118,13 @@ private:
     QPoint constrainFramePosition(Window *window, const QPoint &clientTopLeft) const;
 
     const deco::Decoration *m_decoration = nullptr;
+    QWaylandOutput *m_output = nullptr;
     QSize m_outputSize;
     QRect m_availableFrameRect;
     QRegion m_damage;
     QList<Window *> m_windows;
     QList<Window *> m_creationOrder;
+    QHash<SurfaceView *, QWaylandXdgPopup *> m_popupShells;
     QList<SurfaceView *> m_popups;
     QPointer<Window> m_activeWindow;
 

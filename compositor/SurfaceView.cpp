@@ -2,49 +2,32 @@
 
 #include <QWaylandBufferRef>
 #include <QWaylandSurface>
-#include <QWaylandXdgShell>
 
 namespace bqs {
 
-SurfaceView::SurfaceView(QWaylandXdgToplevel *toplevel, QObject *parent)
-    : QWaylandView(nullptr, parent), m_xdgSurface(toplevel->xdgSurface())
+SurfaceView::SurfaceView(QWaylandSurface *surface, QObject *parent) : QWaylandView(nullptr, parent)
 {
-    setSurface(m_xdgSurface->surface());
+    setSurface(surface);
     setPrimary();
+    if (surface)
+        m_windowGeometry = QRect(QPoint(0, 0), surface->destinationSize());
 }
 
-SurfaceView::SurfaceView(QWaylandXdgPopup *popup, QObject *parent)
-    : QWaylandView(nullptr, parent), m_xdgSurface(popup->xdgSurface()), m_popup(popup)
+void SurfaceView::setWindowGeometry(const QRect &geometry)
 {
-    setSurface(m_xdgSurface->surface());
-    setPrimary();
-}
-
-QWaylandXdgSurface *SurfaceView::xdgSurface() const
-{
-    return m_xdgSurface;
-}
-
-QWaylandXdgPopup *SurfaceView::popup() const
-{
-    return m_popup;
-}
-
-bool SurfaceView::isPopup() const
-{
-    return !m_popup.isNull();
+    m_windowGeometry = geometry;
 }
 
 QSize SurfaceView::windowSize() const
 {
-    if (m_xdgSurface)
-        return m_xdgSurface->windowGeometry().size();
+    if (m_windowGeometry.isValid())
+        return m_windowGeometry.size();
     return surface() ? surface()->destinationSize() : QSize();
 }
 
 QPoint SurfaceView::windowOffset() const
 {
-    return m_xdgSurface ? m_xdgSurface->windowGeometry().topLeft() : QPoint();
+    return m_windowGeometry.isValid() ? m_windowGeometry.topLeft() : QPoint();
 }
 
 void SurfaceView::setWindowPosition(const QPoint &position)
@@ -82,8 +65,13 @@ bool SurfaceView::hasContent() const
 bool SurfaceView::isOpaque()
 {
     const QWaylandBufferRef buffer = currentBuffer();
-    if (!buffer.hasContent() || !buffer.isSharedMemory())
+    if (!buffer.hasContent())
         return false;
+    if (!buffer.isSharedMemory()) {
+        // An imported GPU buffer's format is not exposed here; claiming nothing
+        // only costs a little fill.
+        return false;
+    }
 
     const QImage image = buffer.image();
     return !image.isNull() && !image.hasAlphaChannel();

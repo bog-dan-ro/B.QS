@@ -23,6 +23,11 @@ namespace bqs {
 class Gl13Renderer;
 class LinuxDmabuf;
 class SurfaceView;
+class XWaylandManager;
+
+namespace platform {
+class XWaylandServer;
+}
 
 namespace shell {
 class Shell;
@@ -72,6 +77,7 @@ protected:
 
 private:
     void enableAcceleratedClients();
+    void startXWayland();
     void handleToplevelCreated(QWaylandXdgToplevel *toplevel, QWaylandXdgSurface *xdgSurface);
     void handlePopupCreated(QWaylandXdgPopup *popup, QWaylandXdgSurface *xdgSurface);
     void forwardPointerMove(const QPoint &position);
@@ -81,6 +87,8 @@ private:
     QWaylandXdgShell *m_xdgShell = nullptr;
     QWaylandXdgDecorationManagerV1 *m_xdgDecoration = nullptr;
     LinuxDmabuf *m_linuxDmabuf = nullptr;
+    platform::XWaylandServer *m_xwaylandServer = nullptr;
+    XWaylandManager *m_xwaylandManager = nullptr;
     std::unique_ptr<deco::Decoration> m_decoration;
     wm::WindowManager *m_windowManager = nullptr;
     shell::Shell *m_shell = nullptr;

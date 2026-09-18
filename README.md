@@ -51,6 +51,18 @@ The current implementation covers Phases 1 to 3: the Wayland server itself, a wi
 
 Tested with `weston-simple-egl` and with an SDL2 client drawing through legacy fixed-function OpenGL, both windowed, both zero-copy, on an AMD GPU through a nested weston host.
 
+**Phase 7** adds X11 compatibility, which means being the window manager inside XWayland:
+
+- `platform/XWaylandServer` starts Xwayland on a socket pair of its own and learns the display number it picked; the shell then hands that display to everything it launches;
+- `compositor/XWaylandManager` is the XWM: it composite-redirects the root, associates each X window with the Wayland surface Xwayland made for it, reads the title, the size hints, the protocols and the window type, and answers configure requests, `_NET_WM_STATE`, focus and close;
+- an X11 window reaches the window manager as an `XShellSurface`, so it is stacked, focused, placed, decorated and resized by exactly the same code as a Wayland one. That is what `wm/ShellSurface` is for: the window manager no longer knows which protocol a window came from;
+- override-redirect windows - menus, tooltips, drag icons - are drawn where the client put them and never decorated;
+- accelerated GLX goes through DRI3 and `zwp_linux_dmabuf_v1` into the same zero-copy import as a native client, with no extra work in the compositor.
+
+Verified with `xterm` (title, keyboard input, move, resize, close through `WM_DELETE_WINDOW`) and with `glxgears` on an AMD GPU: 60 fps windowed, vsync-limited by the host rather than by fill. The four XWayland requirements that are easy to miss - and that each fail silently - are written down in [`requirements.md`](requirements.md).
+
+`BQS_XWM_DEBUG=1` traces the X window manager, and `BQS_NO_XWAYLAND=1` leaves X11 out entirely.
+
 `BQS_DAMAGE_DEBUG=1` logs the damage and repaint region of every frame, and `BQS_FULL_REPAINT=1` turns the whole optimisation off.
 
 The colours and metrics of all of this are measured rather than invented; see [`reference/README.md`](reference/README.md) for the sampled values and the files they came from.
@@ -71,11 +83,14 @@ WAYLAND_DISPLAY=bqs-0 weston-simple-shm
 
 Use `QT_QPA_PLATFORM=xcb` instead when nesting the compositor in an X11 session. Applications started from the Be menu need no environment of their own: B.QS sets one for them.
 
-Known gaps at the end of Phase 5, all of them deliberately left to a later phase:
+Known gaps at the end of Phase 7, all of them deliberately left to a later phase:
 
 - a surface larger than one texture is clamped rather than tiled;
 - the dma-buf client buffer integration uses Qt private API, which ties B.QS to a Qt patch version; the DRM/KMS backend will not need it;
 - `wp_viewporter` and surface scaling are not implemented;
+- Phase 6 is not done: there is no DRM/KMS backend, so no real output mode switching, no direct scanout and no exclusive fullscreen. `_NET_WM_STATE_FULLSCREEN` and `xdg_toplevel.set_fullscreen` are declined with a configure rather than honoured, and the legacy mode-change bridge waits on that policy;
+- the XWM has no clipboard, no drag and drop between X11 and Wayland, and does not restack X windows (it does not need to: input goes to the Wayland surface);
+- the windowed Quake II/III benchmark could not be run here: those builds are sparc64, for the blade. `glxgears` stands in on this machine;
 - subsurfaces are not composited, and popups are always drawn above every window rather than above their own parent;
 - a client that does not implement `xdg-decoration` (weston-terminal, for instance) still draws its own frame inside the B.QS one;
 - dragging the tab of a maximized window moves it without unmaximizing it;

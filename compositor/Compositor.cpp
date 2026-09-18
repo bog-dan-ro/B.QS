@@ -1,9 +1,12 @@
 #include "compositor/Compositor.hpp"
 
 #include "compositor/DmabufClientBuffer.hpp"
+#include "compositor/XWaylandManager.hpp"
+#include "compositor/XdgShellSurface.hpp"
 #include "compositor/LinuxDmabuf.hpp"
 #include "compositor/SurfaceView.hpp"
 #include "platform/BufferAge.hpp"
+#include "platform/XWaylandServer.hpp"
 #include "renderer/Gl13Renderer.hpp"
 #include "shell/Shell.hpp"
 #include "shell/ShellWidget.hpp"
@@ -85,6 +88,7 @@ void Compositor::initialize()
     // Qt looks up the client buffer integration by this key while it creates
     // the display, and B.QS registers itself as the plugin behind it.
     qputenv("QT_WAYLAND_CLIENT_BUFFER_INTEGRATION", "bqs-dmabuf");
+    m_windowManager->setOutput(m_output);
     QWaylandCompositor::create();
 
     m_xdgShell = new QWaylandXdgShell(this);
@@ -113,6 +117,8 @@ void Compositor::initialize()
     m_shell = new shell::Shell(m_windowManager, socketName(), this);
     connect(m_shell, &shell::Shell::damaged, this, &Compositor::renderRequested);
     connect(m_shell, &shell::Shell::quitRequested, this, &Compositor::quitRequested);
+
+    startXWayland();
 
     m_initialized = true;
     qInfo().noquote() << "B.QS Wayland socket:" << socketName();
@@ -376,14 +382,41 @@ void Compositor::enableAcceleratedClients()
     m_linuxDmabuf->initialize();
 }
 
+/*!
+ * Bring up XWayland, so legacy X11 applications have somewhere to connect.
+ *
+ * XWayland is a compatibility layer and nothing more: its windows are handed to
+ * the same window manager as native ones, and its absence changes nothing about
+ * how B.QS behaves.
+ */
+void Compositor::startXWayland()
+{
+    if (qEnvironmentVariableIsSet("BQS_NO_XWAYLAND"))
+        return;
+
+    m_xwaylandServer = new platform::XWaylandServer(this, this);
+    connect(m_xwaylandServer, &platform::XWaylandServer::ready, this, [this] {
+        m_xwaylandManager = new XWaylandManager(this, m_windowManager, m_xwaylandServer, this);
+        if (!m_xwaylandManager->start()) {
+            delete m_xwaylandManager;
+            m_xwaylandManager = nullptr;
+            return;
+        }
+        if (m_shell)
+            m_shell->setX11Display(m_xwaylandServer->display());
+    });
+
+    if (!m_xwaylandServer->start()) {
+        delete m_xwaylandServer;
+        m_xwaylandServer = nullptr;
+    }
+}
+
 void Compositor::handleToplevelCreated(QWaylandXdgToplevel *toplevel, QWaylandXdgSurface *xdgSurface)
 {
     Q_UNUSED(xdgSurface);
 
-    wm::Window *window = m_windowManager->addToplevel(toplevel);
-    window->view()->setOutput(m_output);
-    connect(window->view(), &QWaylandView::surfaceDestroyed, this,
-            [this, window] { m_windowManager->removeWindow(window); });
+    m_windowManager->addWindow(new XdgShellSurface(toplevel));
     emit renderRequested();
 }
 
@@ -391,9 +424,7 @@ void Compositor::handlePopupCreated(QWaylandXdgPopup *popup, QWaylandXdgSurface 
 {
     Q_UNUSED(xdgSurface);
 
-    SurfaceView *view = m_windowManager->addPopup(popup);
-    view->setOutput(m_output);
-    connect(view, &QWaylandView::surfaceDestroyed, this, [this, view] { m_windowManager->removePopup(view); });
+    m_windowManager->addPopup(popup);
     emit renderRequested();
 }
 

@@ -68,6 +68,11 @@ QColor Shell::desktopColor() const
     return look::desktop();
 }
 
+void Shell::setX11Display(const QString &display)
+{
+    m_session->setX11Display(display);
+}
+
 QList<Shell::Layer> Shell::layers() const
 {
     QList<Layer> result;

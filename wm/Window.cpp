@@ -6,21 +6,23 @@
 
 namespace bqs::wm {
 
-Window::Window(QWaylandXdgToplevel *toplevel, const deco::Decoration *decoration, QObject *parent)
-    : QObject(parent), m_toplevel(toplevel), m_decoration(decoration), m_view(new SurfaceView(toplevel, this))
+Window::Window(ShellSurface *shellSurface, const deco::Decoration *decoration, QObject *parent)
+    : QObject(parent), m_shellSurface(shellSurface), m_decoration(decoration),
+      m_view(new SurfaceView(shellSurface->surface(), this))
 {
+    m_shellSurface->setParent(this);
+    m_view->setWindowGeometry(m_shellSurface->windowGeometry());
     m_size = m_view->windowSize();
     m_view->setWindowPosition(m_position);
 
-    connect(m_toplevel, &QWaylandXdgToplevel::titleChanged, this, [this] {
+    connect(m_shellSurface, &ShellSurface::titleChanged, this, [this] {
         const QRect previousTab = tabRect();
         invalidateTab();
         m_frameDamage |= QRegion(previousTab) | QRegion(tabRect());
         emit titleChanged();
         emit damaged();
     });
-    connect(m_view->xdgSurface(), &QWaylandXdgSurface::windowGeometryChanged, this,
-            &Window::adoptCommittedSize);
+    connect(m_shellSurface, &ShellSurface::windowGeometryChanged, this, &Window::adoptCommittedSize);
     if (QWaylandSurface *surface = m_view->surface()) {
         connect(surface, &QWaylandSurface::destinationSizeChanged, this, &Window::adoptCommittedSize);
         connect(surface, &QWaylandSurface::damaged, this,
@@ -37,14 +39,14 @@ SurfaceView *Window::view() const
     return m_view;
 }
 
-QWaylandXdgToplevel *Window::toplevel() const
+ShellSurface *Window::shellSurface() const
 {
-    return m_toplevel;
+    return m_shellSurface;
 }
 
 QString Window::title() const
 {
-    return m_toplevel ? m_toplevel->title() : QString();
+    return m_shellSurface->title();
 }
 
 QPoint Window::position() const
@@ -60,6 +62,7 @@ void Window::setPosition(const QPoint &position)
     const QRect previousFrame = frameRect();
     m_position = position;
     m_view->setWindowPosition(position);
+    m_shellSurface->setWindowPosition(position);
     m_frameDamage |= QRegion(previousFrame) | QRegion(frameRect());
     emit damaged();
 }
@@ -173,18 +176,16 @@ QPoint Window::surfaceOrigin() const
 QSize Window::constrainClientSize(const QSize &size) const
 {
     QSize constrained = size;
-    if (m_toplevel) {
-        const QSize minimum = m_toplevel->minSize();
-        const QSize maximum = m_toplevel->maxSize();
-        if (minimum.width() > 0)
-            constrained.setWidth(qMax(constrained.width(), minimum.width()));
-        if (minimum.height() > 0)
-            constrained.setHeight(qMax(constrained.height(), minimum.height()));
-        if (maximum.width() > 0)
-            constrained.setWidth(qMin(constrained.width(), maximum.width()));
-        if (maximum.height() > 0)
-            constrained.setHeight(qMin(constrained.height(), maximum.height()));
-    }
+    const QSize minimum = m_shellSurface->minimumSize();
+    const QSize maximum = m_shellSurface->maximumSize();
+    if (minimum.width() > 0)
+        constrained.setWidth(qMax(constrained.width(), minimum.width()));
+    if (minimum.height() > 0)
+        constrained.setHeight(qMax(constrained.height(), minimum.height()));
+    if (maximum.width() > 0)
+        constrained.setWidth(qMin(constrained.width(), maximum.width()));
+    if (maximum.height() > 0)
+        constrained.setHeight(qMin(constrained.height(), maximum.height()));
     return QSize(qMax(1, constrained.width()), qMax(1, constrained.height()));
 }
 
@@ -203,24 +204,10 @@ void Window::setTargetSize(const QSize &size)
 
 void Window::flushConfigure()
 {
-    if (!m_toplevel || m_size.isEmpty())
+    if (m_size.isEmpty())
         return;
 
-    QList<QWaylandXdgToplevel::State> states;
-    if (m_active)
-        states.append(QWaylandXdgToplevel::ActivatedState);
-    if (m_maximized)
-        states.append(QWaylandXdgToplevel::MaximizedState);
-    if (m_interactive)
-        states.append(QWaylandXdgToplevel::ResizingState);
-
-    if (m_configureSent && m_configuredSize == m_size && m_configuredStates == states)
-        return;
-
-    m_configuredSize = m_size;
-    m_configuredStates = states;
-    m_configureSent = true;
-    m_toplevel->sendConfigure(m_size, states);
+    m_shellSurface->configure(m_size, m_active, m_maximized, m_interactive);
 }
 
 bool Window::isPlaced() const
@@ -235,7 +222,8 @@ void Window::markPlaced()
 
 void Window::requestConfigure()
 {
-    m_configureSent = false;
+    m_shellSurface->forceNextConfigure();
+    emit damaged();
 }
 
 deco::Region Window::pressedRegion() const
@@ -281,12 +269,13 @@ quint64 Window::tabRevision() const
 
 void Window::sendClose()
 {
-    if (m_toplevel)
-        m_toplevel->sendClose();
+    m_shellSurface->requestClose();
 }
 
 void Window::adoptCommittedSize()
 {
+    m_view->setWindowGeometry(m_shellSurface->windowGeometry());
+
     const QSize committed = committedSize();
     if (!m_interactive && !committed.isEmpty() && committed != m_size) {
         const QRect previousFrame = frameRect();

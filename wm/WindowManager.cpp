@@ -1,9 +1,11 @@
 #include "wm/WindowManager.hpp"
 
 #include "compositor/SurfaceView.hpp"
+#include "wm/ShellSurface.hpp"
 #include "wm/Window.hpp"
 
 #include <QDebug>
+#include <QWaylandOutput>
 #include <QWaylandSurface>
 #include <QWaylandXdgShell>
 
@@ -21,6 +23,11 @@ constexpr int kMinimumVisible = 64;
 WindowManager::WindowManager(const deco::Decoration *decoration, QObject *parent)
     : QObject(parent), m_decoration(decoration)
 {
+}
+
+void WindowManager::setOutput(QWaylandOutput *output)
+{
+    m_output = output;
 }
 
 void WindowManager::setOutputSize(const QSize &size)
@@ -49,29 +56,28 @@ QRect WindowManager::availableFrameRect() const
     return QRect(QPoint(0, 0), m_outputSize);
 }
 
-Window *WindowManager::addToplevel(QWaylandXdgToplevel *toplevel)
+Window *WindowManager::addWindow(ShellSurface *shellSurface)
 {
-    auto *window = new Window(toplevel, m_decoration, this);
+    auto *window = new Window(shellSurface, m_decoration, this);
+    window->view()->setOutput(m_output);
     m_windows.append(window);
     m_creationOrder.append(window);
 
     connect(window, &Window::damaged, this, &WindowManager::damaged);
     connect(window, &Window::titleChanged, this, &WindowManager::windowListChanged);
-    connect(toplevel, &QWaylandXdgToplevel::startMove, this,
+    // A client that goes away takes its window with it, whichever protocol it
+    // spoke; XWayland destroys a surface without unmapping the X window first.
+    connect(window->view(), &QWaylandView::surfaceDestroyed, this,
+            [this, window] { removeWindow(window); });
+    connect(shellSurface, &ShellSurface::moveRequested, this,
             [this, window] { beginMove(window, m_pointerPosition); });
-    connect(toplevel, &QWaylandXdgToplevel::startResize, this,
-            [this, window](QWaylandSeat *, Qt::Edges edges) { beginResize(window, m_pointerPosition, edges); });
-    connect(toplevel, &QWaylandXdgToplevel::setMaximized, this,
-            [this, window] { window->setMaximized(true, availableFrameRect()); });
-    connect(toplevel, &QWaylandXdgToplevel::unsetMaximized, this,
-            [this, window] { window->setMaximized(false, availableFrameRect()); });
-    // Fullscreen is a Phase 6 output/backend feature. Answering the request with
-    // a plain configure is the protocol-correct way to decline it for now.
-    connect(toplevel, &QWaylandXdgToplevel::setFullscreen, this,
-            [window] { window->requestConfigure(); });
-    connect(toplevel, &QWaylandXdgToplevel::unsetFullscreen, this,
-            [window] { window->requestConfigure(); });
-    connect(toplevel, &QWaylandXdgToplevel::setMinimized, this,
+    connect(shellSurface, &ShellSurface::resizeRequested, this,
+            [this, window](Qt::Edges edges) { beginResize(window, m_pointerPosition, edges); });
+    connect(shellSurface, &ShellSurface::maximizeRequested, this,
+            [this, window](bool maximized) { window->setMaximized(maximized, availableFrameRect()); });
+    // Fullscreen and minimise are Phase 6 and Phase 8 features. Answering the
+    // request with a plain configure is the protocol-correct way to decline.
+    connect(shellSurface, &ShellSurface::stateRequestUnhandled, this,
             [window] { window->requestConfigure(); });
 
     activate(window);
@@ -103,8 +109,18 @@ void WindowManager::removeWindow(Window *window)
 
 SurfaceView *WindowManager::addPopup(QWaylandXdgPopup *popup)
 {
-    auto *view = new SurfaceView(popup, this);
+    auto *view = new SurfaceView(popup->xdgSurface()->surface(), this);
+    view->setOutput(m_output);
+    view->setWindowGeometry(popup->xdgSurface()->windowGeometry());
     m_popups.append(view);
+    m_popupShells.insert(view, popup);
+    connect(view, &QWaylandView::surfaceDestroyed, this, [this, view] { removePopup(view); });
+    connect(popup->xdgSurface(), &QWaylandXdgSurface::windowGeometryChanged, this, [this, view, popup] {
+        m_damage |= QRegion(view->surfaceRect());
+        view->setWindowGeometry(popup->xdgSurface()->windowGeometry());
+        m_damage |= QRegion(view->surfaceRect());
+        emit damaged();
+    });
     if (QWaylandSurface *surface = view->surface()) {
         connect(surface, &QWaylandSurface::redraw, this, [this, view] {
             m_damage |= QRegion(view->surfaceRect());
@@ -115,12 +131,41 @@ SurfaceView *WindowManager::addPopup(QWaylandXdgPopup *popup)
     return view;
 }
 
+SurfaceView *WindowManager::addUnmanagedSurface(QWaylandSurface *surface, const QPoint &position)
+{
+    auto *view = new SurfaceView(surface, this);
+    view->setOutput(m_output);
+    view->setWindowPosition(position);
+    m_popups.append(view);
+    connect(view, &QWaylandView::surfaceDestroyed, this, [this, view] { removePopup(view); });
+    if (surface) {
+        connect(surface, &QWaylandSurface::redraw, this, [this, view] {
+            m_damage |= QRegion(view->surfaceRect());
+            emit damaged();
+        });
+    }
+    emit damaged();
+    return view;
+}
+
+void WindowManager::setUnmanagedPosition(SurfaceView *view, const QPoint &position)
+{
+    if (!view || view->windowPosition() == position)
+        return;
+
+    m_damage |= QRegion(view->surfaceRect());
+    view->setWindowPosition(position);
+    m_damage |= QRegion(view->surfaceRect());
+    emit damaged();
+}
+
 void WindowManager::removePopup(SurfaceView *view)
 {
     if (!m_popups.removeOne(view))
         return;
 
     m_damage |= QRegion(view->surfaceRect());
+    m_popupShells.remove(view);
     view->deleteLater();
     emit damaged();
 }
@@ -428,7 +473,7 @@ void WindowManager::placePendingWindows()
 void WindowManager::updatePopupPositions()
 {
     for (SurfaceView *view : std::as_const(m_popups)) {
-        QWaylandXdgPopup *popup = view->popup();
+        QWaylandXdgPopup *popup = m_popupShells.value(view);
         if (!popup || !popup->parentXdgSurface())
             continue;
 
@@ -445,13 +490,16 @@ void WindowManager::updatePopupPositions()
 
 SurfaceView *WindowManager::viewForXdgSurface(QWaylandXdgSurface *xdgSurface) const
 {
+    if (!xdgSurface)
+        return nullptr;
+
     for (Window *window : m_windows) {
-        if (window->view()->xdgSurface() == xdgSurface)
+        if (window->view()->surface() == xdgSurface->surface())
             return window->view();
     }
-    for (SurfaceView *view : m_popups) {
-        if (view->xdgSurface() == xdgSurface)
-            return view;
+    for (auto it = m_popupShells.cbegin(); it != m_popupShells.cend(); ++it) {
+        if (it.value()->xdgSurface() == xdgSurface)
+            return it.key();
     }
     return nullptr;
 }

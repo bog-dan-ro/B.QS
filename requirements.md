@@ -162,6 +162,38 @@ The renderer may use simple fixed-function vertex arrays or immediate-mode drawi
 
 ---
 
+# XWayland
+
+X11 compatibility needs nothing from the renderer, but it does need four things
+from the compositor that are easy to miss. All four were found the hard way and
+are worth writing down.
+
+- **The window manager must composite-redirect the root's subwindows.**
+  `xcb_composite_redirect_subwindows(root, XCB_COMPOSITE_REDIRECT_MANUAL)` is
+  what tells rootless Xwayland that presentation belongs to the compositor.
+  Without it Xwayland starts, serves X clients, answers `xwininfo` - and creates
+  no Wayland surface at all, so nothing is ever composited and nothing says why.
+- **The window manager must clear the X border width.** Xwayland's surface for a
+  redirected window covers the border too, so a client with a one-pixel border
+  commits a surface two pixels larger than its window. A window manager that
+  configures the window to the surface size then grows it by two pixels per
+  round trip, for ever. xterm has such a border.
+- **Every view needs an output.** Frame callbacks are sent per output, and
+  Xwayland waits for one before drawing again, so a view with no output shows a
+  single buffer and then freezes. This is not XWayland-specific, but XWayland is
+  where it shows up first, because nothing else commits so rarely.
+- **Surface association is still `WL_SURFACE_ID`.** Xwayland 24 sends the newer
+  `WL_SURFACE_SERIAL` only when the compositor offers `xwayland_shell_v1`;
+  otherwise it sends the client message the older protocol defines, to the root,
+  with `SubstructureRedirect`. The message can arrive before the surface does,
+  so the lookup has to be retried when a new surface appears.
+
+An X11 client's buffers arrive by the same `zwp_linux_dmabuf_v1` path as a
+native client's, so accelerated GLX through DRI3 is zero-copy without any extra
+work in the compositor.
+
+---
+
 # Non-power-of-two textures
 
 Native NPOT texture support is **not required**.

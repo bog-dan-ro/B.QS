@@ -1,0 +1,86 @@
+#include "compositor/XdgShellSurface.hpp"
+
+#include <QWaylandSurface>
+
+namespace bqs {
+
+XdgShellSurface::XdgShellSurface(QWaylandXdgToplevel *toplevel, QObject *parent)
+    : wm::ShellSurface(parent), m_toplevel(toplevel)
+{
+    connect(m_toplevel, &QWaylandXdgToplevel::titleChanged, this, &ShellSurface::titleChanged);
+    connect(m_toplevel->xdgSurface(), &QWaylandXdgSurface::windowGeometryChanged, this,
+            &ShellSurface::windowGeometryChanged);
+    connect(m_toplevel, &QWaylandXdgToplevel::startMove, this, [this] { emit moveRequested(); });
+    connect(m_toplevel, &QWaylandXdgToplevel::startResize, this,
+            [this](QWaylandSeat *, Qt::Edges edges) { emit resizeRequested(edges); });
+    connect(m_toplevel, &QWaylandXdgToplevel::setMaximized, this, [this] { emit maximizeRequested(true); });
+    connect(m_toplevel, &QWaylandXdgToplevel::unsetMaximized, this,
+            [this] { emit maximizeRequested(false); });
+    connect(m_toplevel, &QWaylandXdgToplevel::setFullscreen, this,
+            [this] { emit stateRequestUnhandled(); });
+    connect(m_toplevel, &QWaylandXdgToplevel::unsetFullscreen, this,
+            [this] { emit stateRequestUnhandled(); });
+    connect(m_toplevel, &QWaylandXdgToplevel::setMinimized, this, [this] { emit stateRequestUnhandled(); });
+}
+
+QWaylandSurface *XdgShellSurface::surface() const
+{
+    return m_toplevel ? m_toplevel->xdgSurface()->surface() : nullptr;
+}
+
+QString XdgShellSurface::title() const
+{
+    return m_toplevel ? m_toplevel->title() : QString();
+}
+
+QRect XdgShellSurface::windowGeometry() const
+{
+    if (m_toplevel)
+        return m_toplevel->xdgSurface()->windowGeometry();
+    return {};
+}
+
+QSize XdgShellSurface::minimumSize() const
+{
+    return m_toplevel ? m_toplevel->minSize() : QSize();
+}
+
+QSize XdgShellSurface::maximumSize() const
+{
+    return m_toplevel ? m_toplevel->maxSize() : QSize();
+}
+
+void XdgShellSurface::configure(const QSize &size, bool active, bool maximized, bool resizing)
+{
+    if (!m_toplevel || size.isEmpty())
+        return;
+
+    QList<QWaylandXdgToplevel::State> states;
+    if (active)
+        states.append(QWaylandXdgToplevel::ActivatedState);
+    if (maximized)
+        states.append(QWaylandXdgToplevel::MaximizedState);
+    if (resizing)
+        states.append(QWaylandXdgToplevel::ResizingState);
+
+    if (m_configureSent && m_configuredSize == size && m_configuredStates == states)
+        return;
+
+    m_configuredSize = size;
+    m_configuredStates = states;
+    m_configureSent = true;
+    m_toplevel->sendConfigure(size, states);
+}
+
+void XdgShellSurface::forceNextConfigure()
+{
+    m_configureSent = false;
+}
+
+void XdgShellSurface::requestClose()
+{
+    if (m_toplevel)
+        m_toplevel->sendClose();
+}
+
+} // namespace bqs

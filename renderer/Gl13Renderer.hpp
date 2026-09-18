@@ -134,7 +134,6 @@ private:
     quint64 m_frameIndex = 0;
     bool m_initialized = false;
     bool m_clearWithQuad = false;
-    bool m_uploadPacked = false;
     bool m_texturingEnabled = false;
     bool m_scissorEnabled = false;
     bool m_bufferAgeNoted = false;

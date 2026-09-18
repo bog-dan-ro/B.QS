@@ -1,5 +1,7 @@
 #include "decorations/BeDecoration.hpp"
 
+#include "decorations/BeLook.hpp"
+
 #include <QFontMetrics>
 #include <QPainter>
 
@@ -12,55 +14,6 @@ constexpr int kTabMargin = 5;
 constexpr int kTabGap = 5;
 //! Slack so a title that just fits is not elided by a rounding hair.
 constexpr int kTitleSlack = 2;
-
-const QColor kPanel{ 216, 216, 216 };
-const QColor kActiveTab{ 255, 203, 0 };
-const QColor kInactiveTab{ 232, 232, 232 };
-const QColor kActiveText{ 0, 0, 0 };
-const QColor kInactiveText{ 80, 80, 80 };
-
-/*!
- * BeOS tint_color(): a factor below 1.0 blends towards white, a factor above
- * 1.0 scales towards black, so 2.0 is black and 0.0 is white.
- */
-QColor tint(const QColor &color, qreal factor)
-{
-    const auto shade = [factor](int channel) {
-        const qreal value = factor < 1.0 ? 255.0 - (255.0 - channel) * factor : channel * (2.0 - factor);
-        return qBound(0, qRound(value), 255);
-    };
-    return QColor(shade(color.red()), shade(color.green()), shade(color.blue()), color.alpha());
-}
-
-QColor lightOf(const QColor &color)
-{
-    return tint(color, 0.25);
-}
-
-QColor shadowOf(const QColor &color)
-{
-    return tint(color, 1.3);
-}
-
-QColor outlineOf(const QColor &color)
-{
-    return tint(color, 1.65);
-}
-
-void paintBevel(QPainter *painter, const QRect &rect, const QColor &fill, bool sunken)
-{
-    if (rect.isEmpty())
-        return;
-
-    painter->fillRect(rect, fill);
-
-    const QColor topLeft = sunken ? shadowOf(fill) : lightOf(fill);
-    const QColor bottomRight = sunken ? lightOf(fill) : shadowOf(fill);
-    painter->fillRect(QRect(rect.left(), rect.top(), rect.width(), 1), topLeft);
-    painter->fillRect(QRect(rect.left(), rect.top(), 1, rect.height()), topLeft);
-    painter->fillRect(QRect(rect.left(), rect.bottom(), rect.width(), 1), bottomRight);
-    painter->fillRect(QRect(rect.right(), rect.top(), 1, rect.height()), bottomRight);
-}
 
 int buttonSizeFor(int tabHeight)
 {
@@ -258,33 +211,30 @@ QImage Decoration::renderTab(const QSize &size, const QString &title, bool activ
     image.setDevicePixelRatio(devicePixelRatio);
     image.fill(Qt::transparent);
 
-    const QColor tabColor = active ? kActiveTab : kInactiveTab;
-    const QColor outline = outlineOf(tabColor);
+    const QColor tabColor = active ? look::activeTab() : look::inactiveTab();
+    const QColor tabHighlight = look::tint(tabColor, look::tabHighlightTint());
     const QRect rect(QPoint(0, 0), size);
 
     QPainter painter(&image);
     painter.setRenderHint(QPainter::Antialiasing, false);
-    painter.fillRect(rect, tabColor);
 
-    painter.fillRect(QRect(rect.left(), rect.top(), rect.width(), 1), outline);
-    painter.fillRect(QRect(rect.left(), rect.top(), 1, rect.height()), outline);
-    painter.fillRect(QRect(rect.right(), rect.top(), 1, rect.height()), outline);
-    // No bottom outline: the border's own top line already separates the tab
-    // from the frame, and two adjacent dark rows read as a gap.
-
-    painter.fillRect(QRect(rect.left() + 1, rect.top() + 1, rect.width() - 2, 1), lightOf(tabColor));
-    painter.fillRect(QRect(rect.left() + 1, rect.top() + 1, 1, rect.height() - 2), lightOf(tabColor));
-    painter.fillRect(QRect(rect.right() - 1, rect.top() + 1, 1, rect.height() - 2), shadowOf(tabColor));
+    // The reference tab is a vertical gradient that reaches its base colour at
+    // the bottom, inside a frame-coloured outline.
+    look::paintVerticalGradient(&painter, rect.adjusted(1, 1, -1, 0), tabHighlight, tabColor);
+    const QColor line = look::frameLine();
+    painter.fillRect(QRect(rect.left(), rect.top(), rect.width(), 1), line);
+    painter.fillRect(QRect(rect.left(), rect.top(), 1, rect.height()), line);
+    painter.fillRect(QRect(rect.right(), rect.top(), 1, rect.height()), line);
 
     const QRect close = closeButtonRect(rect);
     const QRect zoom = zoomButtonRect(rect);
 
-    paintBevel(&painter, close, tabColor, closePressed);
+    look::paintBevel(&painter, close, tabColor, closePressed);
 
     // The BeOS zoom widget is two overlapping squares: a large one towards the
     // bottom right and a small one in the top left corner.
-    paintBevel(&painter, zoom.adjusted(3, 3, 0, 0), tabColor, zoomPressed);
-    paintBevel(&painter, zoom.adjusted(0, 0, -5, -5), tabColor, zoomPressed);
+    look::paintBevel(&painter, zoom.adjusted(3, 3, 0, 0), tabColor, zoomPressed);
+    look::paintBevel(&painter, zoom.adjusted(0, 0, -5, -5), tabColor, zoomPressed);
 
     const int textLeft = close.right() + 1 + kTabGap;
     const int textRight = zoom.left() - 1 - kTabGap;
@@ -292,7 +242,7 @@ QImage Decoration::renderTab(const QSize &size, const QString &title, bool activ
         const QRect textRect(textLeft, rect.top() + 1, textRight - textLeft + 1, rect.height() - 2);
         const QFontMetrics metrics(m_titleFont);
         painter.setFont(m_titleFont);
-        painter.setPen(active ? kActiveText : kInactiveText);
+        painter.setPen(active ? look::text() : look::dimmedText());
         painter.drawText(textRect, Qt::AlignVCenter | Qt::AlignLeft,
                          metrics.elidedText(title, Qt::ElideRight, textRect.width()));
     }
@@ -308,51 +258,42 @@ RectList Decoration::borderRects(const QRect &clientRect) const
 
     const QRect frame = frameRect(clientRect);
     const QRect body(QPoint(frame.left(), frame.top() + m_tabHeight), frame.bottomRight());
-    const int left = body.left();
-    const int right = body.right();
-    const int top = body.top();
-    const int bottom = body.bottom();
 
-    const QColor base = kPanel;
-    const QColor outline = outlineOf(base);
-    const QColor light = lightOf(base);
-    const QColor shadow = shadowOf(base);
+    /*
+     * A border is five one-pixel rings. In the reference every border strip is
+     * shaded identically in screen space, as if lit from the top left: read left
+     * to right, or top to bottom, the colours are always frame line, bright, mid,
+     * dim, and then the far end - the frame line again where the strip meets the
+     * client, the darker outer edge where it meets the desktop.
+     */
+    const QColor towardsClient[kBorderWidth] = { look::frameLine(), look::panelBright(), look::panelMid(),
+                                                 look::panelDim(), look::frameLine() };
+    const QColor towardsDesktop[kBorderWidth] = { look::frameLine(), look::panelBright(), look::panelMid(),
+                                                  look::panelDim(), look::frameEdge() };
 
-    // Flat border fill: four strips around the client area.
-    rects.append({ QRect(left, top, body.width(), kBorderWidth), base });
-    rects.append({ QRect(left, clientRect.top(), kBorderWidth, clientRect.height()), base });
-    rects.append({ QRect(clientRect.right() + 1, clientRect.top(), kBorderWidth, clientRect.height()), base });
-    rects.append({ QRect(left, clientRect.bottom() + 1, body.width(), kBorderWidth), base });
-
-    // Dark outline. Its top run also separates the tab from the border.
-    rects.append({ QRect(left, top, body.width(), 1), outline });
-    rects.append({ QRect(left, top, 1, body.height()), outline });
-    rects.append({ QRect(right, top, 1, body.height()), outline });
-    rects.append({ QRect(left, bottom, body.width(), 1), outline });
-
-    // Raised outer bevel.
-    rects.append({ QRect(left + 1, top + 1, body.width() - 2, 1), light });
-    rects.append({ QRect(left + 1, top + 1, 1, body.height() - 2), light });
-    rects.append({ QRect(left + 1, bottom - 1, body.width() - 2, 1), shadow });
-    rects.append({ QRect(right - 1, top + 1, 1, body.height() - 2), shadow });
-
-    // Sunken bevel around the client area.
-    rects.append({ QRect(clientRect.left() - 1, clientRect.top() - 1, clientRect.width() + 2, 1), shadow });
-    rects.append({ QRect(clientRect.left() - 1, clientRect.top() - 1, 1, clientRect.height() + 2), shadow });
-    rects.append({ QRect(clientRect.right() + 1, clientRect.top() - 1, 1, clientRect.height() + 2), light });
-    rects.append({ QRect(clientRect.left() - 1, clientRect.bottom() + 1, clientRect.width() + 2, 1), light });
+    for (int ring = 0; ring < kBorderWidth; ++ring) {
+        rects.append({ QRect(body.left(), body.top() + ring, body.width(), 1), towardsClient[ring] });
+        rects.append({ QRect(body.left(), clientRect.bottom() + 1 + ring, body.width(), 1),
+                       towardsDesktop[ring] });
+        rects.append({ QRect(body.left() + ring, clientRect.top(), 1, clientRect.height()),
+                       towardsClient[ring] });
+        rects.append({ QRect(clientRect.right() + 1 + ring, clientRect.top(), 1, clientRect.height()),
+                       towardsDesktop[ring] });
+    }
 
     // BeOS marks the resize corner with two lines rather than a grip pattern.
     const int corner = qMax(kBorderWidth, qMin(kCornerSize, qMin(body.width(), body.height()) / 2));
-    rects.append({ QRect(right - corner, bottom - kBorderWidth + 1, 1, kBorderWidth), outline });
-    rects.append({ QRect(right - kBorderWidth + 1, bottom - corner, kBorderWidth, 1), outline });
+    rects.append({ QRect(body.right() - corner, body.bottom() - kBorderWidth + 1, 1, kBorderWidth),
+                   look::frameLine() });
+    rects.append({ QRect(body.right() - kBorderWidth + 1, body.bottom() - corner, kBorderWidth, 1),
+                   look::frameLine() });
 
     return rects;
 }
 
 QColor Decoration::baseColor()
 {
-    return kPanel;
+    return look::panel();
 }
 
 } // namespace bqs::deco

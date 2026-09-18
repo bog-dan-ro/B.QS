@@ -15,6 +15,7 @@ find_package(Qt6 6.10 REQUIRED COMPONENTS
     Gui
     OpenGL
     WaylandCompositor
+    Widgets
 )
 qt_standard_project_setup(REQUIRES 6.10)
 
@@ -26,14 +27,32 @@ qt_add_executable(bqs
     compositor/SurfaceView.hpp
     decorations/BeDecoration.cpp
     decorations/BeDecoration.hpp
+    decorations/BeLook.cpp
+    decorations/BeLook.hpp
     platform/backend/NestedWindow.cpp
     platform/backend/NestedWindow.hpp
     renderer/Gl13Renderer.cpp
     renderer/Gl13Renderer.hpp
+    shell/Deskbar.cpp
+    shell/Deskbar.hpp
+    shell/MenuView.cpp
+    shell/MenuView.hpp
+    shell/Session.cpp
+    shell/Session.hpp
+    shell/Shell.cpp
+    shell/Shell.hpp
+    shell/ShellWidget.cpp
+    shell/ShellWidget.hpp
     wm/Window.cpp
     wm/Window.hpp
     wm/WindowManager.cpp
     wm/WindowManager.hpp
+)
+
+qt_add_resources(bqs "bqsshell"
+    PREFIX "/bqs"
+    BASE shell/resources
+    FILES shell/resources/bqs-logo.png
 )
 
 target_include_directories(bqs
@@ -47,13 +66,13 @@ target_link_libraries(bqs
         Qt6::Gui
         Qt6::OpenGL
         Qt6::WaylandCompositor
+        Qt6::Widgets
 )
 
 option(BQS_BUILD_STYLE "Build the experimental BQSStyle plugin" OFF)
 option(BQS_BUILD_STYLE_GALLERY "Build the BQSStyle visual test application" OFF)
 
 if(BQS_BUILD_STYLE OR BQS_BUILD_STYLE_GALLERY)
-    find_package(Qt6 6.10 REQUIRED COMPONENTS Widgets)
     set(BQS_QT_PLUGIN_INSTALL_DIR "${CMAKE_INSTALL_LIBDIR}/qt6/plugins"
         CACHE STRING "Install directory for B.QS Qt plugins, relative to CMAKE_INSTALL_PREFIX")
     add_subdirectory(style)

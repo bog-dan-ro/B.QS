@@ -7,3 +7,6 @@ compile_commands.json
 *~
 .qtcreator
 /style/qt6-haikuplugins/
+
+# Third-party reference screenshots, fetched on demand
+/reference/haiku/*.png

@@ -32,8 +32,19 @@ QSize WindowManager::outputSize() const
     return m_outputSize;
 }
 
+void WindowManager::setAvailableFrameRect(const QRect &rect)
+{
+    if (m_availableFrameRect == rect)
+        return;
+
+    m_availableFrameRect = rect;
+    emit damaged();
+}
+
 QRect WindowManager::availableFrameRect() const
 {
+    if (m_availableFrameRect.isValid())
+        return m_availableFrameRect;
     return QRect(QPoint(0, 0), m_outputSize);
 }
 
@@ -41,8 +52,10 @@ Window *WindowManager::addToplevel(QWaylandXdgToplevel *toplevel)
 {
     auto *window = new Window(toplevel, m_decoration, this);
     m_windows.append(window);
+    m_creationOrder.append(window);
 
     connect(window, &Window::damaged, this, &WindowManager::damaged);
+    connect(window, &Window::titleChanged, this, &WindowManager::windowListChanged);
     connect(toplevel, &QWaylandXdgToplevel::startMove, this,
             [this, window] { beginMove(window, m_pointerPosition); });
     connect(toplevel, &QWaylandXdgToplevel::startResize, this,
@@ -61,6 +74,7 @@ Window *WindowManager::addToplevel(QWaylandXdgToplevel *toplevel)
             [window] { window->requestConfigure(); });
 
     activate(window);
+    emit windowListChanged();
     return window;
 }
 
@@ -68,6 +82,8 @@ void WindowManager::removeWindow(Window *window)
 {
     if (!m_windows.removeOne(window))
         return;
+
+    m_creationOrder.removeOne(window);
 
     if (m_grabWindow == window)
         cancelInteraction();
@@ -78,6 +94,7 @@ void WindowManager::removeWindow(Window *window)
     }
 
     window->deleteLater();
+    emit windowListChanged();
     emit damaged();
 }
 
@@ -101,6 +118,11 @@ void WindowManager::removePopup(SurfaceView *view)
 const QList<Window *> &WindowManager::windows() const
 {
     return m_windows;
+}
+
+const QList<Window *> &WindowManager::windowsInCreationOrder() const
+{
+    return m_creationOrder;
 }
 
 const QList<SurfaceView *> &WindowManager::popups() const
@@ -129,6 +151,7 @@ void WindowManager::activate(Window *window)
 
     emit keyboardFocusRequested(window ? window->view() : nullptr);
     emit activeWindowChanged(window);
+    emit windowListChanged();
     emit damaged();
 }
 
@@ -367,11 +390,12 @@ void WindowManager::placePendingWindows()
             continue;
 
         const QSize frameSize = m_decoration->frameSizeFor(committed);
+        const QRect available = availableFrameRect();
         const int cascade = static_cast<int>(m_placementIndex++ % kCascadeCount) * kCascadeStep;
-        const int maximumX = qMax(kCascadeMargin, m_outputSize.width() - frameSize.width() - kCascadeMargin);
-        const int maximumY = qMax(kCascadeMargin, m_outputSize.height() - frameSize.height() - kCascadeMargin);
-        const QPoint frameTopLeft(qMin(kCascadeMargin + cascade, maximumX),
-                                  qMin(kCascadeMargin + cascade, maximumY));
+        const int maximumX = qMax(kCascadeMargin, available.width() - frameSize.width() - kCascadeMargin);
+        const int maximumY = qMax(kCascadeMargin, available.height() - frameSize.height() - kCascadeMargin);
+        const QPoint frameTopLeft(available.left() + qMin(kCascadeMargin + cascade, maximumX),
+                                  available.top() + qMin(kCascadeMargin + cascade, maximumY));
         const QMargins margins = m_decoration->margins();
         window->setPosition(frameTopLeft + QPoint(margins.left(), margins.top()));
         window->markPlaced();

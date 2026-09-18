@@ -45,6 +45,8 @@ public:
 
     void setOutputSize(const QSize &size);
     QSize outputSize() const;
+    //! The area windows may be placed and zoomed into, i.e. minus the Deskbar.
+    void setAvailableFrameRect(const QRect &rect);
     QRect availableFrameRect() const;
 
     Window *addToplevel(QWaylandXdgToplevel *toplevel);
@@ -52,7 +54,10 @@ public:
     SurfaceView *addPopup(QWaylandXdgPopup *popup);
     void removePopup(SurfaceView *view);
 
+    //! Bottom to top: the stacking order.
     const QList<Window *> &windows() const;
+    //! Stable across raises, which is what a window list in the Deskbar needs.
+    const QList<Window *> &windowsInCreationOrder() const;
     const QList<SurfaceView *> &popups() const;
 
     Window *activeWindow() const;
@@ -74,6 +79,7 @@ public:
 Q_SIGNALS:
     void damaged();
     void activeWindowChanged(Window *window);
+    void windowListChanged();
     void keyboardFocusRequested(SurfaceView *view);
 
 private:
@@ -91,7 +97,9 @@ private:
 
     const deco::Decoration *m_decoration = nullptr;
     QSize m_outputSize;
+    QRect m_availableFrameRect;
     QList<Window *> m_windows;
+    QList<Window *> m_creationOrder;
     QList<SurfaceView *> m_popups;
     QPointer<Window> m_activeWindow;
 

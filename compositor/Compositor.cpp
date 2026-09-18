@@ -2,11 +2,14 @@
 
 #include "compositor/SurfaceView.hpp"
 #include "renderer/Gl13Renderer.hpp"
+#include "shell/Shell.hpp"
+#include "shell/ShellWidget.hpp"
 #include "wm/Window.hpp"
 #include "wm/WindowManager.hpp"
 
 #include <QDebug>
 #include <QGuiApplication>
+#include <QKeyEvent>
 #include <QRegion>
 #include <QWaylandOutput>
 #include <QWaylandSeat>
@@ -16,12 +19,6 @@
 #include <QWindow>
 
 namespace bqs {
-namespace {
-
-//! The Phase 1 desktop backdrop, kept until the Phase 3 shell owns the desktop.
-const QColor kDesktopColor{ 79, 135, 140 };
-
-} // namespace
 
 Compositor::Compositor(QObject *parent)
     : QWaylandCompositor(parent), m_decoration(std::make_unique<deco::Decoration>(QGuiApplication::font()))
@@ -68,6 +65,10 @@ void Compositor::initialize()
     m_xdgDecoration->setPreferredMode(QWaylandXdgToplevel::ServerSideDecoration);
     m_xdgDecoration->initialize();
 
+    m_shell = new shell::Shell(m_windowManager, socketName(), this);
+    connect(m_shell, &shell::Shell::damaged, this, &Compositor::renderRequested);
+    connect(m_shell, &shell::Shell::quitRequested, this, &Compositor::quitRequested);
+
     m_initialized = true;
     qInfo().noquote() << "B.QS Wayland socket:" << socketName();
 }
@@ -75,12 +76,13 @@ void Compositor::initialize()
 void Compositor::render(Gl13Renderer *renderer, const QSize &logicalSize, qreal devicePixelRatio)
 {
     m_windowManager->setOutputSize(logicalSize);
+    m_shell->setOutputSize(logicalSize);
     m_windowManager->updateForFrame();
 
     if (m_output)
         m_output->frameStarted();
 
-    renderer->beginFrame(logicalSize, devicePixelRatio, kDesktopColor);
+    renderer->beginFrame(logicalSize, devicePixelRatio, m_shell->desktopColor());
 
     // Latch every client's newest buffer before drawing anything, so that a
     // surface which is not composited this frame still releases its buffers.
@@ -118,6 +120,13 @@ void Compositor::render(Gl13Renderer *renderer, const QSize &logicalSize, qreal 
             renderer->drawSurface(popup, popup->surfaceRect());
     }
 
+    // The shell is composited above every window, the way the Deskbar is always
+    // reachable in BeOS.
+    for (const shell::Shell::Layer &layer : m_shell->layers()) {
+        renderer->drawImage(layer.widget, layer.widget->backingImage(devicePixelRatio),
+                            layer.widget->revision(), layer.geometry);
+    }
+
     renderer->endFrame();
 
     if (m_output)
@@ -126,6 +135,21 @@ void Compositor::render(Gl13Renderer *renderer, const QSize &logicalSize, qreal 
 
 void Compositor::handleMousePress(const QPoint &position, Qt::MouseButton button)
 {
+    if (m_shell->handlePointerPress(position, button)) {
+        m_pointerConsumed = true;
+        m_pointerGrab = nullptr;
+        defaultSeat()->setMouseFocus(nullptr);
+        return;
+    }
+
+    if (m_windowManager->hitTest(position).region == deco::Region::None) {
+        m_shell->handleDesktopPress(position, button);
+        m_pointerConsumed = true;
+        m_pointerGrab = nullptr;
+        defaultSeat()->setMouseFocus(nullptr);
+        return;
+    }
+
     if (m_windowManager->pointerPress(position, button)) {
         m_pointerConsumed = true;
         m_pointerGrab = nullptr;
@@ -142,8 +166,9 @@ void Compositor::handleMousePress(const QPoint &position, Qt::MouseButton button
 
 void Compositor::handleMouseRelease(const QPoint &position, Qt::MouseButton button, Qt::MouseButtons buttons)
 {
-    const bool handledByWindowManager = m_windowManager->pointerRelease(position, button);
-    if (m_pointerConsumed || handledByWindowManager) {
+    const bool handledByShell = m_shell->handlePointerRelease(position, button);
+    const bool handledByWindowManager = !handledByShell && m_windowManager->pointerRelease(position, button);
+    if (m_pointerConsumed || handledByShell || handledByWindowManager) {
         if (buttons == Qt::NoButton)
             m_pointerConsumed = false;
         return;
@@ -161,7 +186,9 @@ void Compositor::handleMouseRelease(const QPoint &position, Qt::MouseButton butt
 
 void Compositor::handleMouseMove(const QPoint &position)
 {
-    if (m_windowManager->pointerMove(position) || m_pointerConsumed)
+    if (m_windowManager->pointerMove(position))
+        return;
+    if (m_shell->handlePointerMove(position) || m_pointerConsumed)
         return;
 
     forwardPointerMove(position);
@@ -178,14 +205,17 @@ void Compositor::handleMouseWheel(const QPoint &angleDelta)
         defaultSeat()->sendMouseWheelEvent(Qt::Vertical, angleDelta.y());
 }
 
-void Compositor::handleKeyPress(quint32 nativeScanCode)
+void Compositor::handleKeyPress(QKeyEvent *event)
 {
-    defaultSeat()->sendKeyPressEvent(nativeScanCode);
+    if (m_shell->handleKeyPress(event))
+        return;
+
+    defaultSeat()->sendKeyPressEvent(event->nativeScanCode());
 }
 
-void Compositor::handleKeyRelease(quint32 nativeScanCode)
+void Compositor::handleKeyRelease(QKeyEvent *event)
 {
-    defaultSeat()->sendKeyReleaseEvent(nativeScanCode);
+    defaultSeat()->sendKeyReleaseEvent(event->nativeScanCode());
 }
 
 void Compositor::clearPointerFocus()
@@ -196,6 +226,9 @@ void Compositor::clearPointerFocus()
 
 Qt::CursorShape Compositor::cursorShape(const QPoint &position) const
 {
+    if (!m_windowManager->isInteracting() && m_shell->coversPoint(position))
+        return Qt::ArrowCursor;
+
     return m_windowManager->cursorShape(position);
 }
 

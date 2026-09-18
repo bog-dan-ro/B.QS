@@ -15,11 +15,16 @@ class QWaylandXdgShell;
 class QWaylandXdgSurface;
 class QWaylandXdgToplevel;
 class QWindow;
+class QKeyEvent;
 
 namespace bqs {
 
 class Gl13Renderer;
 class SurfaceView;
+
+namespace shell {
+class Shell;
+}
 
 namespace wm {
 class WindowManager;
@@ -48,14 +53,15 @@ public:
     void handleMouseRelease(const QPoint &position, Qt::MouseButton button, Qt::MouseButtons buttons);
     void handleMouseMove(const QPoint &position);
     void handleMouseWheel(const QPoint &angleDelta);
-    void handleKeyPress(quint32 nativeScanCode);
-    void handleKeyRelease(quint32 nativeScanCode);
+    void handleKeyPress(QKeyEvent *event);
+    void handleKeyRelease(QKeyEvent *event);
     void clearPointerFocus();
 
     Qt::CursorShape cursorShape(const QPoint &position) const;
 
 Q_SIGNALS:
     void renderRequested();
+    void quitRequested();
 
 protected:
     QWaylandSeat *createSeat() override;
@@ -71,6 +77,7 @@ private:
     QWaylandXdgDecorationManagerV1 *m_xdgDecoration = nullptr;
     std::unique_ptr<deco::Decoration> m_decoration;
     wm::WindowManager *m_windowManager = nullptr;
+    shell::Shell *m_shell = nullptr;
     QPointer<SurfaceView> m_pointerGrab;
     bool m_pointerConsumed = false;
     bool m_initialized = false;

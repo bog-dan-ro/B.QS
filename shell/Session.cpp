@@ -1,0 +1,101 @@
+#include "shell/Session.hpp"
+
+#include <QDebug>
+#include <QProcess>
+#include <QStandardPaths>
+
+namespace bqs::shell {
+namespace {
+
+struct Candidate
+{
+    const char *label;
+    const char *executable;
+};
+
+//! One terminal is enough; the first one found wins.
+constexpr Candidate kTerminals[] = {
+    { "Terminal", "weston-terminal" },
+    { "Terminal", "foot" },
+    { "Terminal", "alacritty" },
+    { "Terminal", "kgx" },
+};
+
+constexpr Candidate kDemos[] = {
+    { "Shared memory demo", "weston-simple-shm" },
+    { "OpenGL demo", "weston-simple-egl" },
+    { "GTK demo", "gtk3-demo" },
+    { "GTK 4 demo", "gtk4-demo" },
+};
+
+} // namespace
+
+Session::Session(const QString &waylandSocket, QObject *parent)
+    : QObject(parent), m_waylandSocket(waylandSocket),
+      m_environment(QProcessEnvironment::systemEnvironment())
+{
+    m_environment.insert(QStringLiteral("WAYLAND_DISPLAY"), m_waylandSocket);
+    m_environment.insert(QStringLiteral("XDG_SESSION_TYPE"), QStringLiteral("wayland"));
+    m_environment.insert(QStringLiteral("QT_QPA_PLATFORM"), QStringLiteral("wayland"));
+    m_environment.insert(QStringLiteral("GDK_BACKEND"), QStringLiteral("wayland"));
+    m_environment.insert(QStringLiteral("SDL_VIDEODRIVER"), QStringLiteral("wayland"));
+    m_environment.insert(QStringLiteral("CLUTTER_BACKEND"), QStringLiteral("wayland"));
+    // B.QS draws every frame itself and says so through xdg-decoration; this is
+    // the belt and braces for Qt clients that predate the protocol.
+    m_environment.insert(QStringLiteral("QT_WAYLAND_DISABLE_WINDOWDECORATION"), QStringLiteral("1"));
+    // Until XWayland is wired up there is no X display in a B.QS session, and
+    // inheriting the host's would send clients to the wrong server.
+    m_environment.remove(QStringLiteral("DISPLAY"));
+
+    discoverApplications();
+}
+
+const QList<Session::Application> &Session::applications() const
+{
+    return m_applications;
+}
+
+const QProcessEnvironment &Session::environment() const
+{
+    return m_environment;
+}
+
+void Session::launch(const Application &application)
+{
+    auto *process = new QProcess(this);
+    process->setProgram(application.executable);
+    process->setArguments(application.arguments);
+    process->setProcessEnvironment(m_environment);
+    process->setProcessChannelMode(QProcess::ForwardedChannels);
+
+    connect(process, &QProcess::errorOccurred, this, [application](QProcess::ProcessError error) {
+        qWarning() << "B.QS could not launch" << application.executable << error;
+    });
+    connect(process, &QProcess::finished, process, &QProcess::deleteLater);
+
+    process->start();
+    qInfo().noquote() << "B.QS launched" << application.executable;
+}
+
+void Session::discoverApplications()
+{
+    const auto add = [this](const Candidate &candidate) {
+        const QString path = QStandardPaths::findExecutable(QString::fromLatin1(candidate.executable));
+        if (path.isEmpty())
+            return false;
+        m_applications.append({ QString::fromLatin1(candidate.label), path, {} });
+        return true;
+    };
+
+    for (const Candidate &candidate : kTerminals) {
+        if (add(candidate))
+            break;
+    }
+    for (const Candidate &candidate : kDemos)
+        add(candidate);
+
+    if (m_applications.isEmpty())
+        qWarning() << "B.QS found no launchable applications";
+}
+
+} // namespace bqs::shell

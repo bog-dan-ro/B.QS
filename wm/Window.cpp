@@ -14,6 +14,7 @@ Window::Window(QWaylandXdgToplevel *toplevel, const deco::Decoration *decoration
 
     connect(m_toplevel, &QWaylandXdgToplevel::titleChanged, this, [this] {
         invalidateTab();
+        emit titleChanged();
         emit damaged();
     });
     connect(m_view->xdgSurface(), &QWaylandXdgSurface::windowGeometryChanged, this,

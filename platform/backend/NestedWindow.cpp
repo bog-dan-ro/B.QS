@@ -68,12 +68,12 @@ void NestedWindow::wheelEvent(QWheelEvent *event)
 
 void NestedWindow::keyPressEvent(QKeyEvent *event)
 {
-    m_compositor->handleKeyPress(event->nativeScanCode());
+    m_compositor->handleKeyPress(event);
 }
 
 void NestedWindow::keyReleaseEvent(QKeyEvent *event)
 {
-    m_compositor->handleKeyRelease(event->nativeScanCode());
+    m_compositor->handleKeyRelease(event);
 }
 
 /*!

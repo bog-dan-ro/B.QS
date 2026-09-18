@@ -47,7 +47,7 @@ struct ColoredRect
 };
 
 //! Solid rectangles are the only thing the frame needs besides the tab image.
-using RectList = QVarLengthArray<ColoredRect, 24>;
+using RectList = QVarLengthArray<ColoredRect, 32>;
 
 /*!
  * BeOS-inspired window frame: geometry, hit-testing and painting.

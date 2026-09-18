@@ -1,7 +1,7 @@
 #include "compositor/Compositor.hpp"
 #include "platform/backend/NestedWindow.hpp"
 
-#include <QGuiApplication>
+#include <QApplication>
 #include <QSurfaceFormat>
 
 int main(int argc, char *argv[])
@@ -15,13 +15,16 @@ int main(int argc, char *argv[])
     format.setSwapBehavior(QSurfaceFormat::DoubleBuffer);
     QSurfaceFormat::setDefaultFormat(format);
 
-    QGuiApplication app(argc, argv);
+    // QApplication rather than QGuiApplication: the shell is a Qt Widgets tree
+    // that B.QS renders into its own compositor layers.
+    QApplication app(argc, argv);
     QCoreApplication::setApplicationName(QStringLiteral("B.QS"));
     QCoreApplication::setApplicationVersion(QStringLiteral("0.1.0"));
 
     bqs::Compositor compositor;
     bqs::NestedWindow window(&compositor);
     compositor.setWindow(&window);
+    QObject::connect(&compositor, &bqs::Compositor::quitRequested, &app, &QApplication::quit);
 
     window.resize(1280, 800);
     window.setTitle(QStringLiteral("B.QS — nested Wayland compositor"));

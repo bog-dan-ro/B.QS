@@ -87,6 +87,7 @@ public:
 
 Q_SIGNALS:
     void damaged();
+    void titleChanged();
 
 private:
     void adoptCommittedSize();

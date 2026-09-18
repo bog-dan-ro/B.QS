@@ -48,26 +48,42 @@ void NestedWindow::paintGL()
     if (!m_rendererReady)
         return;
 
-    m_compositor->render(&m_renderer, size(), devicePixelRatio());
+    /*
+     * The compositor works in output pixels, not in the host desktop's logical
+     * units. One B.QS pixel is one pixel of the window B.QS is nested in, so the
+     * shell and the frames look the same here as they will on the real output,
+     * and a host running at a fractional scale factor changes nothing.
+     */
+    m_compositor->render(&m_renderer, outputSize(), 1.0);
+}
+
+QSize NestedWindow::outputSize() const
+{
+    return size() * devicePixelRatio();
+}
+
+QPoint NestedWindow::mapToOutput(const QPointF &position) const
+{
+    return (position * devicePixelRatio()).toPoint();
 }
 
 void NestedWindow::mousePressEvent(QMouseEvent *event)
 {
-    const QPoint position = event->position().toPoint();
+    const QPoint position = mapToOutput(event->position());
     m_compositor->handleMousePress(position, event->button());
     updateCursor(position);
 }
 
 void NestedWindow::mouseReleaseEvent(QMouseEvent *event)
 {
-    const QPoint position = event->position().toPoint();
+    const QPoint position = mapToOutput(event->position());
     m_compositor->handleMouseRelease(position, event->button(), event->buttons());
     updateCursor(position);
 }
 
 void NestedWindow::mouseMoveEvent(QMouseEvent *event)
 {
-    const QPoint position = event->position().toPoint();
+    const QPoint position = mapToOutput(event->position());
     m_compositor->handleMouseMove(position);
     updateCursor(position);
 }

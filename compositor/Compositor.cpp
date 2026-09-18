@@ -82,7 +82,9 @@ void Compositor::initialize()
     m_output = new QWaylandOutput(this, m_window);
     m_output->setManufacturer(QStringLiteral("B.QS"));
     m_output->setModel(QStringLiteral("Nested development output"));
-    m_output->setScaleFactor(qMax(1, qRound(m_window->devicePixelRatio())));
+    // The nested output is one compositor pixel per host pixel; the host's own
+    // scale factor is the host's business.
+    m_output->setScaleFactor(1);
     m_output->setSizeFollowsWindow(true);
 
     // Qt looks up the client buffer integration by this key while it creates

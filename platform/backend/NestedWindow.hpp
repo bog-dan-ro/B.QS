@@ -27,6 +27,9 @@ protected:
     void keyReleaseEvent(QKeyEvent *event) override;
 
 private:
+    //! The output size in pixels, which is what the compositor works in.
+    QSize outputSize() const;
+    QPoint mapToOutput(const QPointF &position) const;
     void updateCursor(const QPoint &position);
 
     Compositor *m_compositor = nullptr;

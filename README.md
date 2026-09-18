@@ -83,6 +83,19 @@ WAYLAND_DISPLAY=bqs-0 weston-simple-shm
 
 Use `QT_QPA_PLATFORM=xcb` instead when nesting the compositor in an X11 session. Applications started from the Be menu need no environment of their own: B.QS sets one for them.
 
+B.QS takes no options beyond `--wayland-socket-name`, which names the socket it serves on; without it Qt picks the first free `wayland-N`. The rest is environment:
+
+| Variable | Effect |
+| --- | --- |
+| `QT_QPA_PLATFORM` | `wayland` or `xcb`, depending on the session B.QS is nested in. Nothing else is needed: the nested output is always one compositor pixel per host pixel, whatever the host's scale factor is. |
+| `BQS_DAMAGE_DEBUG=1` | Log every frame's damage and repaint region. A static desktop should produce no frames at all. |
+| `BQS_FULL_REPAINT=1` | Repaint the whole output every frame, to tell a damage bug from a drawing bug. |
+| `BQS_FORCE_POT=1` | Pretend the GPU has no arbitrary texture sizes, exercising the XVR-1200's padded-texture path. |
+| `BQS_XWM_DEBUG=1` | Trace the X window manager. |
+| `BQS_NO_XWAYLAND=1` | Do not start XWayland at all. |
+
+`WAYLAND_DISPLAY` is not one of them: it is what a *client* uses to find B.QS, and setting it for B.QS itself only confuses the host connection. Use `--wayland-socket-name` to choose the name clients will use.
+
 Known gaps at the end of Phase 7, all of them deliberately left to a later phase:
 
 - a surface larger than one texture is clamped rather than tiled;

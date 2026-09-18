@@ -147,6 +147,9 @@ target_link_libraries(bqs
 install(TARGETS bqs
     RUNTIME DESTINATION "${CMAKE_INSTALL_BINDIR}"
 )
+install(PROGRAMS startbqs
+    DESTINATION "${CMAKE_INSTALL_BINDIR}"
+)
 
 option(BQS_BUILD_STYLE "Build the BQSStyle library and Qt Widgets style plugin" ON)
 option(BQS_BUILD_STYLE_GALLERY "Build the BQSStyle visual test application" OFF)

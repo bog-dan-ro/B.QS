@@ -1,0 +1,63 @@
+#!/bin/sh
+# Start B.QS.
+#
+# Run it from a text console or over ssh and B.QS takes the card, the input
+# devices and the VT for itself. Run it with --nested from inside an existing X11
+# or Wayland session and it opens a window there instead, which is the way to
+# try something out without giving up the session you are in.
+#
+# Everything after the options below is passed to bqs, so --size, --device and
+# --wayland-socket-name work as usual: startbqs --size 1280x1024
+set -e
+
+nested=0
+case "$1" in
+--nested)
+	nested=1
+	shift
+	;;
+esac
+
+# Qt needs a platform plugin even when B.QS drives the output itself. There is
+# no window to give it: the shell is a widget tree that B.QS renders into images
+# and composites, so the platform plugin only has to exist.
+if [ "$nested" = 0 ]; then
+	: "${QT_QPA_PLATFORM:=offscreen}"
+elif [ -n "$WAYLAND_DISPLAY" ]; then
+	: "${QT_QPA_PLATFORM:=wayland}"
+else
+	: "${QT_QPA_PLATFORM:=xcb}"
+fi
+export QT_QPA_PLATFORM
+
+# The Wayland socket B.QS serves on lives here, and clients find it here.
+if [ -z "$XDG_RUNTIME_DIR" ]; then
+	XDG_RUNTIME_DIR="/run/user/$(id -u)"
+	export XDG_RUNTIME_DIR
+fi
+if [ ! -d "$XDG_RUNTIME_DIR" ]; then
+	mkdir -p "$XDG_RUNTIME_DIR"
+	chmod 700 "$XDG_RUNTIME_DIR"
+fi
+
+# The B.QS look, for B.QS itself and for any Qt application started from this
+# shell. Applications launched from the Be menu get it from B.QS regardless; the
+# style plugin installs into Qt's own plugin directory, so no plugin path is
+# needed to find it.
+: "${QT_STYLE_OVERRIDE:=BQS}"
+export QT_STYLE_OVERRIDE
+
+if [ "$nested" = 1 ]; then
+	exec bqs "$@"
+fi
+
+# Driving the card directly needs the devices of a seat. libseat gets them from
+# logind or seatd where one is running, and otherwise takes them itself, which
+# needs root.
+if [ "$(id -u)" != 0 ] && [ -z "$XDG_SESSION_ID" ] && [ -z "$SEATD_SOCK" ]; then
+	echo "startbqs: no session provider and not root; B.QS will not get the card." >&2
+	echo "          Run it as root, start seatd, or use: startbqs --nested" >&2
+	exit 1
+fi
+
+exec bqs --kms "$@"

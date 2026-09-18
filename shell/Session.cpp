@@ -22,9 +22,20 @@ constexpr Candidate kTerminals[] = {
     { "Terminal", "kgx" },
 };
 
+/*!
+ * Every demo that is installed gets an entry.
+ *
+ * The OpenGL ones are deliberately split by API. Fixed-function hardware like
+ * the XVR-1200 has no OpenGL ES at all, so weston-simple-egl's GLES2 lands on a
+ * software rasteriser while eglgears, which asks for desktop OpenGL, runs on the
+ * card - and glxgears takes the same path through XWayland. Which of them draws
+ * quickly is a straight answer to whether a client reached the hardware.
+ */
 constexpr Candidate kDemos[] = {
     { "Shared memory demo", "weston-simple-shm" },
-    { "OpenGL demo", "weston-simple-egl" },
+    { "OpenGL demo", "eglgears_wayland" },
+    { "OpenGL demo (X11)", "glxgears" },
+    { "OpenGL ES demo", "weston-simple-egl" },
     { "GTK demo", "gtk3-demo" },
     { "GTK 4 demo", "gtk4-demo" },
 };

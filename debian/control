@@ -2,17 +2,23 @@ Source: bqs
 Section: x11
 Priority: optional
 Maintainer: BogDan Vatra <bogdan@kde.org>
-# qt6-declarative-dev is here although B.QS uses no QML: Qt's WaylandCompositor
-# module is built with QML support, so its CMake config will not load unless the
-# Qt Quick one is beside it.
+# Two build dependencies are not obvious from the source:
+#  - qt6-declarative-dev, although B.QS uses no QML: Qt's WaylandCompositor
+#    module is built with QML support, so its CMake config will not load unless
+#    the Qt Quick one is beside it.
+#  - the -private-dev packages, because the dma-buf client buffer integration
+#    uses Qt private API; see compositor/DmabufClientBuffer.hpp for why there is
+#    no public way to do it.
 Build-Depends: debhelper-compat (= 13),
                cmake,
                ninja-build,
                pkgconf,
                qt6-base-dev,
                qt6-base-dev-tools,
+               qt6-base-private-dev,
                qt6-declarative-dev,
                qt6-wayland-dev,
+               qt6-wayland-private-dev,
                libegl-dev,
                libgl-dev,
                libdrm-dev,

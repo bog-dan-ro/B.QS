@@ -134,6 +134,26 @@ State of both, measured:
 
 ---
 
+## Required of the driver: do not spend a CPU waiting for the GPU
+
+B.QS is allowed to be slower than the hardware. It is not allowed to make the
+machine unusable while the hardware is busy.
+
+A compositor submits work and then waits for it. When the engine is the
+bottleneck - which it is for any large composite on this class of hardware - the
+driver must wait for the ring on an interrupt, not in a delay loop. Measured on
+the XVR-1200 on 2026-09-18, dragging a maximized window put 73.8% of the
+compositor process inside the submit ioctl, 29.2% of it in `udelay`, while the
+compositing that produced the work was 14.8%
+(`findings/profile/bqs_window_move_2026-09-18.md`, gap K6 in the driver
+handoff).
+
+What B.QS needs is not a faster drag - the fill rate decides that - but that a
+frame rate of 25 leaves three quarters of the CPU for everything else, instead of
+consuming it in a spin. The same applies to any blocking the driver does on
+B.QS's behalf: a swap that waits for vblank, a clear that waits for a drain, a
+texture upload that waits for the engine.
+
 ## Optional capabilities
 
 The renderer may use the following when available:

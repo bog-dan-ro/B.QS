@@ -12,7 +12,6 @@
 #include <QtGui/qopengl.h>
 
 class QImage;
-class QOpenGLFunctions_1_3;
 class QWaylandBufferRef;
 
 namespace bqs {
@@ -21,6 +20,10 @@ class SurfaceView;
 
 /*!
  * The final compositor renderer: fixed-function OpenGL 1.3, no shaders.
+ *
+ * Every entry point it uses is OpenGL 1.1 core, called directly rather than
+ * through a Qt function table, so the renderer works under whatever context is
+ * current - the nested backend's or the DRM/KMS backend's own EGL one.
  *
  * The API is deliberately tiny - solid rectangles, cached images, client
  * surfaces and a scissor clip. Everything that decides \e what to draw lives in
@@ -112,7 +115,6 @@ private:
     void destroyTexture(Texture &texture);
     void collectGarbage();
 
-    QOpenGLFunctions_1_3 *m_gl = nullptr;
     RendererCaps m_caps;
     QHash<const void *, Texture> m_textures;
     QSize m_logicalSize;
@@ -120,6 +122,7 @@ private:
     QRegion m_repaint;
     QRect m_clip;
     quint64 m_frameIndex = 0;
+    bool m_initialized = false;
     bool m_texturingEnabled = false;
     bool m_scissorEnabled = false;
     bool m_bufferAgeNoted = false;

@@ -26,7 +26,11 @@ find_package(Qt6 6.10 REQUIRED COMPONENTS WaylandCompositorPrivate)
 find_package(PkgConfig REQUIRED)
 pkg_check_modules(WaylandServer REQUIRED IMPORTED_TARGET wayland-server)
 pkg_check_modules(Egl REQUIRED IMPORTED_TARGET egl)
+# The renderer calls OpenGL 1.1 entry points directly; see renderer/Gl13Renderer.
+find_package(OpenGL REQUIRED COMPONENTS OpenGL)
 pkg_check_modules(Libdrm REQUIRED IMPORTED_TARGET libdrm)
+# The DRM/KMS backend renders into a GBM surface; see platform/backend/KmsBackend.
+pkg_check_modules(Gbm REQUIRED IMPORTED_TARGET gbm)
 # XWayland support: B.QS is the X window manager inside it.
 pkg_check_modules(Xcb REQUIRED IMPORTED_TARGET xcb xcb-composite xcb-icccm)
 pkg_get_variable(WAYLAND_PROTOCOLS_DIR wayland-protocols pkgdatadir)
@@ -59,6 +63,8 @@ qt_add_executable(bqs
     platform/DmabufImport.hpp
     platform/XWaylandServer.cpp
     platform/XWaylandServer.hpp
+    platform/backend/KmsBackend.cpp
+    platform/backend/KmsBackend.hpp
     platform/backend/NestedWindow.cpp
     platform/backend/NestedWindow.hpp
     renderer/Gl13Renderer.cpp
@@ -109,7 +115,9 @@ target_link_libraries(bqs
         Qt6::WaylandCompositor
         Qt6::WaylandCompositorPrivate
         Qt6::Widgets
+        OpenGL::GL
         PkgConfig::Egl
+        PkgConfig::Gbm
         PkgConfig::Libdrm
         PkgConfig::WaylandServer
         PkgConfig::Xcb

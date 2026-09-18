@@ -52,6 +52,13 @@ public:
     ~Compositor() override;
 
     void setWindow(QWindow *window);
+    /*!
+     * Describe the output when there is no window to take it from.
+     *
+     * The DRM/KMS backend owns a real mode, so it states one; the nested
+     * backend lets the output follow its window instead.
+     */
+    void setOutputSize(const QSize &size, int refreshRate);
     void initialize();
 
     void render(Gl13Renderer *renderer, const QSize &logicalSize, qreal devicePixelRatio);
@@ -83,6 +90,8 @@ private:
     void forwardPointerMove(const QPoint &position);
 
     QPointer<QWindow> m_window;
+    QSize m_configuredOutputSize;
+    int m_configuredRefreshRate = 60000;
     QWaylandOutput *m_output = nullptr;
     QWaylandXdgShell *m_xdgShell = nullptr;
     QWaylandXdgDecorationManagerV1 *m_xdgDecoration = nullptr;

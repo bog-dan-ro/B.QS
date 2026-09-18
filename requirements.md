@@ -120,6 +120,11 @@ State of both, measured:
 - **Swap-with-damage is out of reach in the nested backend.** Qt owns the swap
   inside `QOpenGLWindow`, so there is nowhere to pass a damage region. It
   belongs to the DRM/KMS backend, which will own presentation outright.
+- **The compositor brings its own DRM/KMS backend rather than using Qt's
+  `eglfs`.** That is not a preference: the Wildcat EGL publishes no
+  pbuffer-capable configs, and `eglfs` requires one for `QOffscreenSurface`, so
+  it cannot start on the target at all. B.QS needs window surfaces only. The
+  measurement is in `findings/phase7_dri/egl_pbuffer_configs_absent_2026-09-18.md`.
 - **`wp_viewporter` is deliberately not advertised.** Offering it makes toolkits
   enable a display-scaling path - SDL does - and B.QS does not scale surfaces;
   fractional scaling is an explicit non-goal. The renderer already samples a

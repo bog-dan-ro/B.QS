@@ -18,6 +18,7 @@
 #include <QKeyEvent>
 #include <QRegion>
 #include <QWaylandOutput>
+#include <QWaylandOutputMode>
 #include <QWaylandSeat>
 #include <QWaylandSurface>
 #include <QWaylandXdgDecorationManagerV1>
@@ -78,20 +79,34 @@ void Compositor::setWindow(QWindow *window)
     m_window = window;
 }
 
+void Compositor::setOutputSize(const QSize &size, int refreshRate)
+{
+    Q_ASSERT(!m_initialized);
+    m_configuredOutputSize = size;
+    m_configuredRefreshRate = refreshRate;
+}
+
 void Compositor::initialize()
 {
     if (m_initialized)
         return;
-    if (!m_window)
-        qFatal("Cannot initialize B.QS without an output window");
+    if (!m_window && m_configuredOutputSize.isEmpty())
+        qFatal("Cannot initialize B.QS without an output");
 
     m_output = new QWaylandOutput(this, m_window);
     m_output->setManufacturer(QStringLiteral("B.QS"));
-    m_output->setModel(QStringLiteral("Nested development output"));
-    // The nested output is one compositor pixel per host pixel; the host's own
-    // scale factor is the host's business.
+    // One compositor pixel per output pixel, always: a host's scale factor is
+    // the host's business and a real mode has no scale factor at all.
     m_output->setScaleFactor(1);
-    m_output->setSizeFollowsWindow(true);
+    if (m_window) {
+        m_output->setModel(QStringLiteral("Nested development output"));
+        m_output->setSizeFollowsWindow(true);
+    } else {
+        m_output->setModel(QStringLiteral("DRM/KMS output"));
+        const QWaylandOutputMode mode(m_configuredOutputSize, m_configuredRefreshRate);
+        m_output->addMode(mode, true);
+        m_output->setCurrentMode(mode);
+    }
 
     // Qt looks up the client buffer integration by this key while it creates
     // the display, and B.QS registers itself as the plugin behind it.

@@ -1,4 +1,5 @@
 #include "compositor/Compositor.hpp"
+#include "platform/backend/KmsBackend.hpp"
 #include "platform/backend/NestedWindow.hpp"
 #ifdef BQS_HAVE_STYLE
 #  include <bqs/style/BQSStyle.hpp>
@@ -26,17 +27,25 @@ constexpr int kPreferredHeight = 800;
  * obviously - ends up beyond the visible area, and the driver may refuse to
  * draw into a framebuffer bigger than its scanout.
  */
-QSize nestedOutputSize(const QString &requested)
+QSize parseSize(const QString &requested)
 {
-    if (!requested.isEmpty()) {
-        const QStringList parts = requested.split(QLatin1Char('x'), Qt::SkipEmptyParts);
-        if (parts.size() == 2) {
-            const QSize size(parts.at(0).toInt(), parts.at(1).toInt());
-            if (!size.isEmpty())
-                return size;
-        }
-        qWarning("Ignoring --size %s; expected WIDTHxHEIGHT", qPrintable(requested));
+    if (requested.isEmpty())
+        return {};
+
+    const QStringList parts = requested.split(QLatin1Char('x'), Qt::SkipEmptyParts);
+    if (parts.size() == 2) {
+        const QSize size(parts.at(0).toInt(), parts.at(1).toInt());
+        if (!size.isEmpty())
+            return size;
     }
+    qWarning("Ignoring --size %s; expected WIDTHxHEIGHT", qPrintable(requested));
+    return {};
+}
+
+QSize nestedOutputSize(const QSize &requested)
+{
+    if (!requested.isEmpty())
+        return requested;
 
     QSize size(kPreferredWidth, kPreferredHeight);
     if (const QScreen *screen = QGuiApplication::primaryScreen())
@@ -74,10 +83,18 @@ int main(int argc, char *argv[])
     parser.addVersionOption();
     const QCommandLineOption sizeOption(
         QStringLiteral("size"),
-        QStringLiteral("Size of the nested output, for example 1024x768. Defaults to as much of "
-                       "the screen as fits."),
+        QStringLiteral("Output size, for example 1024x768. Nested: as much of the screen as fits. "
+                       "On DRM/KMS: the mode to set, defaulting to the connector's preferred one."),
         QStringLiteral("WIDTHxHEIGHT"));
     parser.addOption(sizeOption);
+    const QCommandLineOption kmsOption(
+        QStringLiteral("kms"),
+        QStringLiteral("Drive a DRM/KMS output directly instead of nesting in another session."));
+    parser.addOption(kmsOption);
+    const QCommandLineOption deviceOption(QStringLiteral("device"),
+                                          QStringLiteral("The DRM device to drive with --kms."),
+                                          QStringLiteral("PATH"), QStringLiteral("/dev/dri/card0"));
+    parser.addOption(deviceOption);
     // QWaylandCompositor reads this one itself; it is declared so that --help
     // lists it and an unknown-option error does not fire.
     const QCommandLineOption socketOption(QStringLiteral("wayland-socket-name"),
@@ -87,11 +104,20 @@ int main(int argc, char *argv[])
     parser.process(app);
 
     bqs::Compositor compositor;
+    QObject::connect(&compositor, &bqs::Compositor::quitRequested, &app, &QApplication::quit);
+    const QSize requestedSize = parseSize(parser.value(sizeOption));
+
+    if (parser.isSet(kmsOption)) {
+        bqs::KmsBackend backend(&compositor);
+        if (!backend.start(parser.value(deviceOption), requestedSize))
+            return 1;
+        return app.exec();
+    }
+
     bqs::NestedWindow window(&compositor);
     compositor.setWindow(&window);
-    QObject::connect(&compositor, &bqs::Compositor::quitRequested, &app, &QApplication::quit);
 
-    window.resize(nestedOutputSize(parser.value(sizeOption)));
+    window.resize(nestedOutputSize(requestedSize));
     window.setTitle(QStringLiteral("B.QS — nested Wayland compositor"));
     window.show();
 

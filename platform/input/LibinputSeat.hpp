@@ -44,6 +44,8 @@ private:
     void dispatch();
     void handleEvent(libinput_event *event);
     void movePointerTo(const QPointF &position);
+    void flushMotion();
+    void reportRate(quint64 eventTimeUsec);
 
     Compositor *m_compositor = nullptr;
     udev *m_udev = nullptr;
@@ -51,6 +53,14 @@ private:
     QRect m_bounds;
     QPointF m_pointer;
     Qt::MouseButtons m_buttons;
+    bool m_motionPending = false;
+
+    // BQS_INPUT_DEBUG only: how far behind the device we are, per second.
+    bool m_debug = false;
+    quint64 m_reportedAt = 0;
+    int m_rawMotion = 0;
+    int m_deliveredMotion = 0;
+    qint64 m_worstLagUsec = 0;
 };
 
 } // namespace platform

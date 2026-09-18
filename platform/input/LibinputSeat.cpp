@@ -11,6 +11,7 @@
 #include <linux/input-event-codes.h>
 
 #include <cerrno>
+#include <ctime>
 #include <fcntl.h>
 #include <unistd.h>
 
@@ -78,7 +79,8 @@ int shellKey(quint32 code)
 } // namespace
 
 LibinputSeat::LibinputSeat(Compositor *compositor, QObject *parent)
-    : QObject(parent), m_compositor(compositor)
+    : QObject(parent), m_compositor(compositor),
+      m_debug(!qEnvironmentVariableIsEmpty("BQS_INPUT_DEBUG"))
 {
     Q_ASSERT(m_compositor);
 }
@@ -130,10 +132,21 @@ void LibinputSeat::dispatch()
     if (libinput_dispatch(m_libinput) != 0)
         return;
 
+    /*
+     * A batch of queued events becomes one pointer position.
+     *
+     * Where the pointer ends up is all a motion event carries, so delivering
+     * each one separately buys nothing and costs a hit test, a Wayland motion
+     * event and an ioctl apiece - which is how a slow machine falls further and
+     * further behind its own mouse. Anything that is not motion flushes what has
+     * accumulated first, because a click has to land where the pointer was when
+     * the button went down.
+     */
     while (libinput_event *event = libinput_get_event(m_libinput)) {
         handleEvent(event);
         libinput_event_destroy(event);
     }
+    flushMotion();
 }
 
 void LibinputSeat::handleEvent(libinput_event *event)
@@ -149,6 +162,7 @@ void LibinputSeat::handleEvent(libinput_event *event)
         movePointerTo(m_pointer
                       + QPointF(libinput_event_pointer_get_dx(pointer),
                                 libinput_event_pointer_get_dy(pointer)));
+        reportRate(libinput_event_pointer_get_time_usec(pointer));
         break;
     }
     case LIBINPUT_EVENT_POINTER_MOTION_ABSOLUTE: {
@@ -156,9 +170,11 @@ void LibinputSeat::handleEvent(libinput_event *event)
         movePointerTo(QPointF(
             libinput_event_pointer_get_absolute_x_transformed(pointer, m_bounds.width()),
             libinput_event_pointer_get_absolute_y_transformed(pointer, m_bounds.height())));
+        reportRate(libinput_event_pointer_get_time_usec(pointer));
         break;
     }
     case LIBINPUT_EVENT_POINTER_BUTTON: {
+        flushMotion();
         libinput_event_pointer *pointer = libinput_event_get_pointer_event(event);
         const Qt::MouseButton button = mouseButton(libinput_event_pointer_get_button(pointer));
         if (button == Qt::NoButton)
@@ -179,6 +195,7 @@ void LibinputSeat::handleEvent(libinput_event *event)
     case LIBINPUT_EVENT_POINTER_SCROLL_WHEEL:
     case LIBINPUT_EVENT_POINTER_SCROLL_FINGER:
     case LIBINPUT_EVENT_POINTER_SCROLL_CONTINUOUS: {
+        flushMotion();
         libinput_event_pointer *pointer = libinput_event_get_pointer_event(event);
         const auto axis = [pointer](libinput_pointer_axis which) {
             return libinput_event_pointer_has_axis(pointer, which)
@@ -194,6 +211,7 @@ void LibinputSeat::handleEvent(libinput_event *event)
         break;
     }
     case LIBINPUT_EVENT_KEYBOARD_KEY: {
+        flushMotion();
         libinput_event_keyboard *keyboard = libinput_event_get_keyboard_event(event);
         const quint32 code = libinput_event_keyboard_get_key(keyboard);
         const bool pressed =
@@ -218,10 +236,52 @@ void LibinputSeat::movePointerTo(const QPointF &position)
 {
     m_pointer.setX(qBound(qreal(m_bounds.left()), position.x(), qreal(m_bounds.right())));
     m_pointer.setY(qBound(qreal(m_bounds.top()), position.y(), qreal(m_bounds.bottom())));
+    m_motionPending = true;
+    ++m_rawMotion;
+}
 
-    const QPoint rounded = m_pointer.toPoint();
-    m_compositor->handleMouseMove(rounded);
-    emit pointerMoved(rounded);
+//! Deliver the position the accumulated motion arrived at, once.
+void LibinputSeat::flushMotion()
+{
+    if (!m_motionPending)
+        return;
+
+    m_motionPending = false;
+    ++m_deliveredMotion;
+    const QPoint position = m_pointer.toPoint();
+    m_compositor->handleMouseMove(position);
+    emit pointerMoved(position);
+}
+
+/*!
+ * Report how well B.QS is keeping up with the pointer, under BQS_INPUT_DEBUG.
+ *
+ * The lag is measured the way libinput measures it for its own "your system is
+ * too slow" warning: from the timestamp the kernel put on the event to the
+ * moment we reach it. Both are CLOCK_MONOTONIC microseconds.
+ */
+void LibinputSeat::reportRate(quint64 eventTimeUsec)
+{
+    if (!m_debug)
+        return;
+
+    struct timespec now = {};
+    clock_gettime(CLOCK_MONOTONIC, &now);
+    const quint64 nowUsec = quint64(now.tv_sec) * 1000000 + quint64(now.tv_nsec) / 1000;
+    m_worstLagUsec = qMax(m_worstLagUsec, qint64(nowUsec - eventTimeUsec));
+
+    if (m_reportedAt == 0)
+        m_reportedAt = nowUsec;
+    const quint64 elapsed = nowUsec - m_reportedAt;
+    if (elapsed < 1000000)
+        return;
+
+    qInfo("B.QS input: %d motion events in %.1f s delivered as %d moves, worst lag %.1f ms",
+          m_rawMotion, double(elapsed) / 1e6, m_deliveredMotion, double(m_worstLagUsec) / 1000.0);
+    m_reportedAt = nowUsec;
+    m_rawMotion = 0;
+    m_deliveredMotion = 0;
+    m_worstLagUsec = 0;
 }
 
 } // namespace bqs::platform

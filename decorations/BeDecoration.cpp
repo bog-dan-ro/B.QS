@@ -11,13 +11,40 @@ namespace {
 constexpr int kBorderWidth = 5;
 constexpr int kCornerSize = 16;
 constexpr int kTabMargin = 5;
-constexpr int kTabGap = 5;
+constexpr int kTabGap = 10;
+//! Haiku reserves another text offset between the natural title and zoom area.
+constexpr int kTabTrailingSpace = 16;
 //! Slack so a title that just fits is not elided by a rounding hair.
 constexpr int kTitleSlack = 2;
 
 int buttonSizeFor(int tabHeight)
 {
     return qMax(8, tabHeight - 9);
+}
+
+void paintDecoratorButton(QPainter *painter, const QRect &rect, const QColor &base, bool down)
+{
+    if (rect.isEmpty())
+        return;
+
+    const QColor start = down ? look::tint(base, 1.15) : QColor(Qt::white);
+    const QColor end = down ? look::tint(base, look::tabBevelTint()) : base;
+    QLinearGradient gradient(rect.topLeft(), rect.bottomRight());
+    gradient.setColorAt(0.0, start);
+    gradient.setColorAt(1.0, end);
+    painter->fillRect(rect.adjusted(1, 1, -1, -1), gradient);
+
+    painter->setPen(look::shadow(base));
+    painter->drawRect(rect.adjusted(0, 0, -1, -1));
+}
+
+void paintZoomButton(QPainter *painter, const QRect &rect, const QColor &base, bool down)
+{
+    const int largeInset = rect.width() / 4;
+    paintDecoratorButton(painter, rect.adjusted(largeInset, largeInset, 0, 0), base, down);
+
+    const int smallInset = qFloor(rect.width() / 2.1);
+    paintDecoratorButton(painter, rect.adjusted(0, 0, -smallInset, -smallInset), base, down);
 }
 
 } // namespace
@@ -86,7 +113,8 @@ Qt::CursorShape cursorShapeForEdges(Qt::Edges edges)
 
 Decoration::Decoration(const QFont &titleFont) : m_titleFont(titleFont)
 {
-    m_tabHeight = qMax(20, QFontMetrics(m_titleFont).height() + 6);
+    m_titleFont.setBold(true);
+    m_tabHeight = qMax(25, QFontMetrics(m_titleFont).height() + 7);
 }
 
 const QFont &Decoration::titleFont() const
@@ -136,7 +164,7 @@ QSize Decoration::clientSizeFor(const QSize &frameSize) const
 int Decoration::tabWidth(const QString &title, int frameWidth) const
 {
     const int buttons = 2 * buttonSizeFor(m_tabHeight);
-    const int furniture = 2 * kTabMargin + buttons + 2 * kTabGap;
+    const int furniture = 2 * kTabMargin + buttons + 2 * kTabGap + kTabTrailingSpace;
     const int natural = furniture + kTitleSlack + QFontMetrics(m_titleFont).horizontalAdvance(title);
     return qBound(1, qMax(natural, furniture), qMax(1, frameWidth));
 }
@@ -150,13 +178,13 @@ QRect Decoration::tabRect(const QRect &clientRect, const QString &title) const
 QRect Decoration::closeButtonRect(const QRect &tab) const
 {
     const int size = buttonSizeFor(m_tabHeight);
-    return QRect(tab.left() + kTabMargin, tab.top() + (tab.height() - size) / 2, size, size);
+    return QRect(tab.left() + kTabMargin, tab.top() + kTabMargin, size, size);
 }
 
 QRect Decoration::zoomButtonRect(const QRect &tab) const
 {
     const int size = buttonSizeFor(m_tabHeight);
-    return QRect(tab.right() - kTabMargin - size + 1, tab.top() + (tab.height() - size) / 2, size, size);
+    return QRect(tab.right() - kTabMargin - size + 1, tab.top() + kTabMargin, size, size);
 }
 
 Region Decoration::hitTest(const QRect &clientRect, const QString &title, const QPoint &position) const
@@ -212,29 +240,31 @@ QImage Decoration::renderTab(const QSize &size, const QString &title, bool activ
     image.fill(Qt::transparent);
 
     const QColor tabColor = active ? look::activeTab() : look::inactiveTab();
-    const QColor tabHighlight = look::tint(tabColor, look::tabHighlightTint());
+    const QColor tabGradient = look::tint(tabColor, look::tabGradientTint());
+    const QColor tabBevel = look::tint(tabColor, look::tabBevelTint());
+    const QColor tabShadow = look::tint(tabColor, 1.075);
+    const QColor frameLight = active ? QColor(157, 157, 157) : look::frameLine();
+    const QColor frameDark = active ? QColor(132, 132, 132) : look::frameEdge();
     const QRect rect(QPoint(0, 0), size);
 
     QPainter painter(&image);
     painter.setRenderHint(QPainter::Antialiasing, false);
 
-    // The reference tab is a vertical gradient that reaches its base colour at
-    // the bottom, inside a frame-coloured outline.
-    look::paintVerticalGradient(&painter, rect.adjusted(1, 1, -1, 0), tabHighlight, tabColor);
-    const QColor line = look::frameLine();
-    painter.fillRect(QRect(rect.left(), rect.top(), rect.width(), 1), line);
-    painter.fillRect(QRect(rect.left(), rect.top(), 1, rect.height()), line);
-    painter.fillRect(QRect(rect.right(), rect.top(), 1, rect.height()), line);
+    // Haiku's tab is not just a gradient in an outline: it has an outer frame,
+    // a one-pixel inner bevel, and only then the fill gradient.
+    look::paintVerticalGradient(&painter, rect.adjusted(2, 2, -2, 0), tabGradient, tabColor);
+    painter.fillRect(QRect(rect.left(), rect.top(), rect.width(), 1), frameLight);
+    painter.fillRect(QRect(rect.left(), rect.top(), 1, rect.height()), frameLight);
+    painter.fillRect(QRect(rect.right(), rect.top(), 1, rect.height()), frameDark);
+    painter.fillRect(QRect(rect.left() + 1, rect.top() + 1, rect.width() - 2, 1), tabBevel);
+    painter.fillRect(QRect(rect.left() + 1, rect.top() + 1, 1, rect.height() - 1), tabBevel);
+    painter.fillRect(QRect(rect.right() - 1, rect.top() + 2, 1, rect.height() - 2), tabShadow);
 
     const QRect close = closeButtonRect(rect);
     const QRect zoom = zoomButtonRect(rect);
 
-    look::paintBevel(&painter, close, tabColor, closePressed);
-
-    // The BeOS zoom widget is two overlapping squares: a large one towards the
-    // bottom right and a small one in the top left corner.
-    look::paintBevel(&painter, zoom.adjusted(3, 3, 0, 0), tabColor, zoomPressed);
-    look::paintBevel(&painter, zoom.adjusted(0, 0, -5, -5), tabColor, zoomPressed);
+    paintDecoratorButton(&painter, close, tabColor, closePressed);
+    paintZoomButton(&painter, zoom, tabColor, zoomPressed);
 
     const int textLeft = close.right() + 1 + kTabGap;
     const int textRight = zoom.left() - 1 - kTabGap;
@@ -244,7 +274,7 @@ QImage Decoration::renderTab(const QSize &size, const QString &title, bool activ
         painter.setFont(m_titleFont);
         painter.setPen(active ? look::text() : look::dimmedText());
         painter.drawText(textRect, Qt::AlignVCenter | Qt::AlignLeft,
-                         metrics.elidedText(title, Qt::ElideRight, textRect.width()));
+                         metrics.elidedText(title, Qt::ElideMiddle, textRect.width()));
     }
 
     return image;

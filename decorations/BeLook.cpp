@@ -33,12 +33,10 @@ const QColor kText{ 0, 0, 0 };
 const QColor kDimmedText{ 80, 80, 80 };
 const QColor kDocument{ 255, 255, 255 };
 
-/*!
- * Both reference tabs run from tint(fill, 0.39) at the top to the fill at the
- * bottom: yellow 255,234,156 -> 255,203,0 and grey 246 -> 232 give the same
- * factor, so the gradient is a property of the look and not of the colour.
- */
-constexpr qreal kTabHighlightTint = 0.39;
+// The tab's inner bevel is darker than the start of its fill gradient. These
+// are the tint factors used by Haiku's DefaultDecorator at the reference size.
+constexpr qreal kTabGradientTint = 0.30;
+constexpr qreal kTabBevelTint = 0.39;
 
 } // namespace
 
@@ -87,9 +85,14 @@ QColor inactiveTab()
     return kInactiveTab;
 }
 
-qreal tabHighlightTint()
+qreal tabGradientTint()
 {
-    return kTabHighlightTint;
+    return kTabGradientTint;
+}
+
+qreal tabBevelTint()
+{
+    return kTabBevelTint;
 }
 
 QColor menuInnerLight()

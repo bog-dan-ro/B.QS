@@ -32,10 +32,11 @@ QColor frameLine();
 //! A frame's outline on its bottom and right, and a menu's or panel's outline.
 QColor frameEdge();
 
-//! Window tab fills; the tab is a gradient from tint(fill, tabHighlightTint()).
+//! Window tab fills and the two light tints used by Haiku's decorator.
 QColor activeTab();
 QColor inactiveTab();
-qreal tabHighlightTint();
+qreal tabGradientTint();
+qreal tabBevelTint();
 
 //! Menu frame: a one-pixel light line inside the outline, shadowed at the far
 //! corner, and the selected item's gradient.

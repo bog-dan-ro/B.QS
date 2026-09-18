@@ -61,7 +61,7 @@ private:
     QImage m_scaledLogo;
     QTimer m_clockTimer;
     QString m_clock;
-    int m_headerHeight = 24;
+    int m_headerHeight = 25;
     int m_trayHeight = 22;
     int m_entryHeight = 21;
     int m_pressedEntry = -1;

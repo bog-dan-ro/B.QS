@@ -62,10 +62,8 @@ using RectList = QVarLengthArray<ColoredRect, 32>;
  *     are therefore free to follow an interactive resize at frame rate.
  * \endlist
  *
- * The colours and bevels follow the BeOS R5 look (yellow active tab, grey
- * inactive tab, raised outer bevel, sunken inner bevel, marked bottom-right
- * resize corner). They are a deliberate approximation, not a pixel-exact port
- * of any Be or Haiku decorator.
+ * The colours, tab layers and button geometry follow Haiku's DefaultDecorator
+ * (yellow active tab, grey inactive tab and marked bottom-right resize corner).
  */
 class Decoration
 {
@@ -99,7 +97,7 @@ public:
 
 private:
     QFont m_titleFont;
-    int m_tabHeight = 21;
+    int m_tabHeight = 25;
 };
 
 } // namespace bqs::deco

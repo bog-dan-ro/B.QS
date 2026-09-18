@@ -1,15 +1,14 @@
 # Cursors
 
-Haiku's own pointer artwork, rendered to the size the Wildcat cursor plane
-takes (32x32).
+Haiku's own pointer artwork, at the size the Wildcat cursor plane takes (32x32).
 
-| File | Haiku icon | Qt shape | Hotspot |
-| --- | --- | --- | --- |
-| `Pointer.png` | `Pointer` | `Qt::ArrowCursor` | 1,1 |
-| `ResizeEastWest.png` | `ResizeEastWest` | `Qt::SizeHorCursor` | 8,7 |
-| `ResizeNorthSouth.png` | `ResizeNorthSouth` | `Qt::SizeVerCursor` | 8,9 |
-| `ResizeNorthWestSouthEast.png` | `ResizeNorthWestSouthEast` | `Qt::SizeFDiagCursor` | 8,8 |
-| `ResizeNorthEastSouthWest.png` | `ResizeNorthEastSouthWest` | `Qt::SizeBDiagCursor` | 7,8 |
+| File | Haiku icon | Qt shape | Hotspot | Drawing |
+| --- | --- | --- | --- | --- |
+| `Pointer.png` | `Pointer` | `Qt::ArrowCursor` | 2,2 | 28x24 |
+| `ResizeEastWest.png` | `ResizeEastWest` | `Qt::SizeHorCursor` | 14,12 | 31x20 |
+| `ResizeNorthSouth.png` | `ResizeNorthSouth` | `Qt::SizeVerCursor` | 13,15 | 20x31 |
+| `ResizeNorthWestSouthEast.png` | `ResizeNorthWestSouthEast` | `Qt::SizeFDiagCursor` | 13,13 | 23x23 |
+| `ResizeNorthEastSouthWest.png` | `ResizeNorthEastSouthWest` | `Qt::SizeBDiagCursor` | 12,13 | 23x23 |
 
 ## Where they come from
 
@@ -20,14 +19,27 @@ Copyright (c) 2007-2025 Haiku, Inc.:
   exported from <https://cgit.haiku-os.org/haiku/tree/data/artwork>
 - hotspots and the shape names: <https://codeberg.org/aperezdc/xcursor-haiku>
   (`icons.lst`), which states them against a 48-pixel reference and floors the
-  division, so 32-pixel hotspot = 32 * spot / 48
+  division
 
-To regenerate, render each SVG onto a transparent 32x32 canvas - the art then
-fills about 19 pixels of it, which is the theme's own 32-pixel output size:
+## Rendering them at the size of the sprite
+
+Each drawing sits in the top left of its canvas and fills a little over half of
+it - the widest of them, `ResizeEastWest`, spans 152 of 256 units - so rendering
+the canvas at 32 would waste three quarters of the cursor plane on nothing. The
+canvas is rendered at **53** instead and the top left 32x32 of it kept: 53 is
+the largest whole size at which no drawing in the set reaches past 32
+(32 * 256 / 152 = 53.9), so every one of them is as large as the plane allows
+and none is clipped. Hotspots scale by the same 53/48, floored, which keeps each
+one where the theme puts it within the drawing.
 
 ```sh
-rsvg-convert -w 32 -h 32 -f png -o Pointer.png haiku-icons/svg/cursors/Pointer.svg
+rsvg-convert -w 53 -h 53 -f png -o /tmp/Pointer-53.png haiku-icons/svg/cursors/Pointer.svg
+magick /tmp/Pointer-53.png -crop 32x32+0+0 +repage Pointer.png
 ```
+
+Adding a cursor whose drawing extends further than these do means re-deriving
+that 53 from the new widest one and re-rendering the whole set, so that the
+cursors stay in proportion to each other.
 
 ## Why they are black and white
 

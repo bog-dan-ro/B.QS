@@ -8,8 +8,11 @@ namespace {
 /*!
  * The theme's own hotspots, scaled to the size we render at.
  *
- * Upstream states them against a 48-pixel reference and floors the division, so
- * the numbers here are what xcursor-haiku's own 32-pixel output carries.
+ * Upstream states them against a 48-pixel reference and floors the division;
+ * the artwork fills a little over half of its canvas, so B.QS renders that
+ * canvas at 53 pixels and keeps the top left 32 of it (see the README beside
+ * the images). The hotspots scale by the same 53/48, which puts each one in the
+ * same place within the drawing as it is in the theme.
  */
 struct ThemeEntry
 {
@@ -21,11 +24,11 @@ struct ThemeEntry
 
 // The pointer comes first: it is what an unknown shape falls back to.
 constexpr ThemeEntry kTheme[] = {
-    { Qt::ArrowCursor, "Pointer", 1, 1 },
-    { Qt::SizeHorCursor, "ResizeEastWest", 8, 7 },
-    { Qt::SizeVerCursor, "ResizeNorthSouth", 8, 9 },
-    { Qt::SizeFDiagCursor, "ResizeNorthWestSouthEast", 8, 8 },
-    { Qt::SizeBDiagCursor, "ResizeNorthEastSouthWest", 7, 8 },
+    { Qt::ArrowCursor, "Pointer", 2, 2 },
+    { Qt::SizeHorCursor, "ResizeEastWest", 14, 12 },
+    { Qt::SizeVerCursor, "ResizeNorthSouth", 13, 15 },
+    { Qt::SizeFDiagCursor, "ResizeNorthWestSouthEast", 13, 13 },
+    { Qt::SizeBDiagCursor, "ResizeNorthEastSouthWest", 12, 13 },
 };
 
 constexpr size_t kCount = std::size(kTheme);

@@ -1,6 +1,7 @@
 #include "shell/Session.hpp"
 
 #include <QDebug>
+#include <QDir>
 #include <QProcess>
 #include <QStandardPaths>
 
@@ -31,12 +32,25 @@ constexpr Candidate kDemos[] = {
 } // namespace
 
 Session::Session(const QString &waylandSocket, QObject *parent)
-    : QObject(parent), m_waylandSocket(waylandSocket),
-      m_environment(QProcessEnvironment::systemEnvironment())
+    : QObject(parent), m_waylandSocket(waylandSocket), m_environment(QProcessEnvironment::systemEnvironment())
 {
     m_environment.insert(QStringLiteral("WAYLAND_DISPLAY"), m_waylandSocket);
     m_environment.insert(QStringLiteral("XDG_SESSION_TYPE"), QStringLiteral("wayland"));
     m_environment.insert(QStringLiteral("QT_QPA_PLATFORM"), QStringLiteral("wayland"));
+#ifdef BQS_HAVE_STYLE
+    m_environment.insert(QStringLiteral("QT_STYLE_OVERRIDE"), QStringLiteral("BQS"));
+    QStringList pluginPaths;
+    const QString inheritedPluginPath = m_environment.value(QStringLiteral("QT_PLUGIN_PATH"));
+    if (!inheritedPluginPath.isEmpty())
+        pluginPaths = inheritedPluginPath.split(QDir::listSeparator(), Qt::SkipEmptyParts);
+    for (const QString &path :
+         { QStringLiteral(BQS_STYLE_PLUGIN_BUILD_PATH), QStringLiteral(BQS_STYLE_PLUGIN_INSTALL_PATH) }) {
+        if (QDir(path).exists() && !pluginPaths.contains(path))
+            pluginPaths.prepend(path);
+    }
+    if (!pluginPaths.isEmpty())
+        m_environment.insert(QStringLiteral("QT_PLUGIN_PATH"), pluginPaths.join(QDir::listSeparator()));
+#endif
     m_environment.insert(QStringLiteral("GDK_BACKEND"), QStringLiteral("wayland"));
     m_environment.insert(QStringLiteral("SDL_VIDEODRIVER"), QStringLiteral("wayland"));
     m_environment.insert(QStringLiteral("CLUTTER_BACKEND"), QStringLiteral("wayland"));

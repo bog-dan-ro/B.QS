@@ -1,5 +1,8 @@
 #include "compositor/Compositor.hpp"
 #include "platform/backend/NestedWindow.hpp"
+#ifdef BQS_HAVE_STYLE
+#  include <bqs/style/BQSStyle.hpp>
+#endif
 
 #include <QApplication>
 #include <QSurfaceFormat>
@@ -21,6 +24,10 @@ int main(int argc, char *argv[])
     // QApplication rather than QGuiApplication: the shell is a Qt Widgets tree
     // that B.QS renders into its own compositor layers.
     QApplication app(argc, argv);
+#ifdef BQS_HAVE_STYLE
+    app.setStyle(new bqs::style::BQSStyle);
+    app.setPalette(app.style()->standardPalette());
+#endif
     QCoreApplication::setApplicationName(QStringLiteral("B.QS"));
     QCoreApplication::setApplicationVersion(QStringLiteral("0.1.0"));
 

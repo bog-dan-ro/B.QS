@@ -13,6 +13,7 @@ public:
     QPalette standardPalette() const override;
 
     void polish(QPalette &palette) override;
+    void polish(QWidget *widget) override;
 
     int pixelMetric(PixelMetric metric, const QStyleOption *option = nullptr,
                     const QWidget *widget = nullptr) const override;

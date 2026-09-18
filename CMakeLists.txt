@@ -1,4 +1,4 @@
-cmake_minimum_required(VERSION 3.25...4.3.4)
+cmake_minimum_required(VERSION 3.31)
 
 project(BQS
     VERSION 0.1.0
@@ -113,13 +113,21 @@ target_link_libraries(bqs
         PkgConfig::Xcb
 )
 
-option(BQS_BUILD_STYLE "Build the experimental BQSStyle plugin" OFF)
-option(BQS_BUILD_STYLE_GALLERY "Build the BQSStyle visual test application" OFF)
+option(BQS_BUILD_STYLE "Build the BQSStyle library and Qt Widgets style plugin" ON)
+option(BQS_BUILD_STYLE_GALLERY "Build the BQSStyle visual test application" ON)
 
 if(BQS_BUILD_STYLE OR BQS_BUILD_STYLE_GALLERY)
     set(BQS_QT_PLUGIN_INSTALL_DIR "${CMAKE_INSTALL_LIBDIR}/qt6/plugins"
         CACHE STRING "Install directory for B.QS Qt plugins, relative to CMAKE_INSTALL_PREFIX")
+    get_filename_component(BQS_QT_PLUGIN_INSTALL_PATH "${BQS_QT_PLUGIN_INSTALL_DIR}"
+        ABSOLUTE BASE_DIR "${CMAKE_INSTALL_PREFIX}")
     add_subdirectory(style)
+    target_link_libraries(bqs PRIVATE BQS::Style)
+    target_compile_definitions(bqs PRIVATE
+        BQS_HAVE_STYLE
+        BQS_STYLE_PLUGIN_BUILD_PATH="${CMAKE_BINARY_DIR}/plugins"
+        BQS_STYLE_PLUGIN_INSTALL_PATH="${BQS_QT_PLUGIN_INSTALL_PATH}"
+    )
 endif()
 
 if(BQS_BUILD_STYLE_GALLERY)

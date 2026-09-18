@@ -1,4 +1,4 @@
-add_library(bqsstyle STATIC
+qt_add_library(bqsstyle STATIC
     src/BQSStyle.cpp
     include/bqs/style/BQSStyle.hpp
 )

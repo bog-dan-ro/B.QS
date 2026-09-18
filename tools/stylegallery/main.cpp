@@ -20,6 +20,7 @@
 #include <QSpinBox>
 #include <QStyleFactory>
 #include <QTabWidget>
+#include <QTimer>
 #include <QVBoxLayout>
 #include <QWidget>
 
@@ -60,7 +61,7 @@ QWidget *makeControlsPage()
     form->addRow(QStringLiteral("Text:"), new QLineEdit(QStringLiteral("B.QS")));
 
     auto *combo = new QComboBox;
-    combo->addItems({QStringLiteral("BeOS"), QStringLiteral("Wayland"), QStringLiteral("SPARC64")});
+    combo->addItems({ QStringLiteral("BeOS"), QStringLiteral("Wayland"), QStringLiteral("SPARC64") });
     form->addRow(QStringLiteral("Combo:"), combo);
 
     auto *spin = new QSpinBox;
@@ -91,28 +92,30 @@ QWidget *makeControlsPage()
 QWidget *makeListPage()
 {
     auto *list = new QListWidget;
-    list->addItems({QStringLiteral("Tracker"),
-                    QStringLiteral("Terminal"),
-                    QStringLiteral("StyledEdit"),
-                    QStringLiteral("Quake III Arena")});
+    list->addItems({ QStringLiteral("Tracker"), QStringLiteral("Terminal"), QStringLiteral("StyledEdit"),
+                     QStringLiteral("Quake III Arena") });
     list->setCurrentRow(1);
     return list;
 }
 
 } // namespace
 
-int main(
-    int argc, char **argv)
+int main(int argc, char **argv)
 {
     QApplication app(argc, argv);
     app.setApplicationName(QStringLiteral("BQSStyle Gallery"));
-    const bool usePlugin = app.arguments().contains(QStringLiteral("--plugin"));
+    // --plugin is reserved by QGuiApplication for QPA plugins.
+    const bool usePlugin = app.arguments().contains(QStringLiteral("--style-plugin"));
+    QString screenshotPath;
+    for (const QString &argument : app.arguments()) {
+        if (argument.startsWith(QStringLiteral("--screenshot=")))
+            screenshotPath = argument.sliced(QStringLiteral("--screenshot=").size());
+    }
     if (usePlugin) {
         if (QStyle *style = QStyleFactory::create(QStringLiteral("BQS"))) {
             app.setStyle(style);
         } else {
-            qCritical(
-                "BQS style plugin was not found. Set QT_PLUGIN_PATH or install the plugin first.");
+            qCritical("BQS style plugin was not found. Set QT_PLUGIN_PATH or install the plugin first.");
             return 2;
         }
     } else {
@@ -142,5 +145,11 @@ int main(
     window.setCentralWidget(tabs);
 
     window.show();
+    if (!screenshotPath.isEmpty()) {
+        QTimer::singleShot(0, &window, [&app, &window, screenshotPath] {
+            app.processEvents();
+            app.exit(window.grab().save(screenshotPath) ? 0 : 3);
+        });
+    }
     return app.exec();
 }

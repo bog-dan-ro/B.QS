@@ -95,7 +95,7 @@ Known gaps at the end of Phase 7, all of them deliberately left to a later phase
 - a client that does not implement `xdg-decoration` (weston-terminal, for instance) still draws its own frame inside the B.QS one;
 - dragging the tab of a maximized window moves it without unmaximizing it;
 - the Deskbar lists windows rather than applications, and has no replicant tray;
-- `BQSStyle` is not built: the Haiku Qt style it would start from draws through Haiku's `InterfaceKit`, so it needs a port rather than a build.
+- `BQSStyle` is a pure-QPainter port of the Haiku Qt style and the native Haiku `ControlLook`. It is built by default, used by the shell, and exported as a normal Qt Widgets style plugin for applications launched in the B.QS session.
 
 ---
 
@@ -404,6 +404,18 @@ The goal is not merely to skin Qt widgets with stylesheets.
 The style should control geometry, metrics, painting, palettes and style hints at the `QStyle` level. Window-manager behavior and interaction policy remain responsibilities of the WM/shell rather than `QStyle`.
 
 B.QS session startup should make `BQSStyle` the preferred Qt Widgets style for applications launched inside the session, for example through the normal Qt style/plugin selection mechanism. Qt Quick/QML uses a different styling and rendering architecture and remains outside the initial B.QS UI requirement.
+
+The port copies Haiku's exact tint arithmetic, default palette roles, control metrics and layered frame/gradient rules into QPainter. It does not link Haiku's `InterfaceKit`. Build the visual gallery and capture a deterministic offscreen reference with:
+
+```sh
+cmake -S . -B build -G Ninja -DBQS_BUILD_STYLE_GALLERY=ON
+cmake --build build --target bqs-style-gallery BQSStylePlugin
+QT_QPA_PLATFORM=offscreen ./build/tools/stylegallery/bqs-style-gallery \
+    --screenshot=/tmp/bqs-style-gallery.png
+QT_QPA_PLATFORM=offscreen QT_PLUGIN_PATH="$PWD/build/plugins" \
+    ./build/tools/stylegallery/bqs-style-gallery --style-plugin \
+    --screenshot=/tmp/bqs-style-gallery-plugin.png
+```
 
 ---
 

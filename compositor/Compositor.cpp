@@ -175,13 +175,12 @@ void Compositor::render(Gl13Renderer *renderer, const QSize &logicalSize, qreal 
      * that on, and the whole output is repainted.
      */
     /*
-     * BQS_AGE_EXTRA repaints the damage of that many more frames than the
-     * buffer age asks for. If stale content stops appearing with it set, the
-     * swap chain is deeper than EGL_EXT_buffer_age reports on this platform.
+     * The backend's bias covers a presentation path that rotates through more
+     * buffers than EGL admits to; BQS_AGE_EXTRA adds to it for measuring.
      */
     int age = m_forceFullRepaint ? 0 : platform::queryBufferAge();
     if (age > 0)
-        age += qEnvironmentVariableIntValue("BQS_AGE_EXTRA");
+        age += m_bufferAgeBias + qEnvironmentVariableIntValue("BQS_AGE_EXTRA");
     if (++m_frameCount > 2)
         renderer->noteBufferAge(age);
     QRegion repaint = damage;
@@ -372,6 +371,11 @@ void Compositor::handleMouseWheel(const QPoint &angleDelta)
         defaultSeat()->sendMouseWheelEvent(Qt::Horizontal, angleDelta.x());
     if (angleDelta.y() != 0)
         defaultSeat()->sendMouseWheelEvent(Qt::Vertical, angleDelta.y());
+}
+
+void Compositor::setBufferAgeBias(int bias)
+{
+    m_bufferAgeBias = qMax(0, bias);
 }
 
 void Compositor::setOwnsInput(bool ownsInput)

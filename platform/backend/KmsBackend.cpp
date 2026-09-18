@@ -73,6 +73,16 @@ bool KmsBackend::start(const QString &devicePath, const QSize &requestedMode)
     if (!m_renderer.initialize())
         return false;
 
+    /*
+     * EGL_EXT_buffer_age reports two here, and a buffer left with two frames of
+     * damage repainted comes back with stale content: an animating window
+     * flickers once per frame, and the desktop around it flickers as it is
+     * uncovered. Repainting one frame more is clean. On this card the driver's
+     * native draw path owns the flip between the scanout images rather than
+     * EGL, so what EGL counts is not what is presented - the age it reports is
+     * a lower bound on the real rotation, not the rotation.
+     */
+    m_compositor->setBufferAgeBias(1);
     m_compositor->setOutputSize(outputSize(), refreshRate());
     m_compositor->initialize();
 

@@ -84,6 +84,14 @@ public:
     Qt::CursorShape cursorShape(const QPoint &position) const;
     //! The next frame repaints the whole output, after a resize or an expose.
     void requestFullRepaint();
+    /*!
+     * Repaint \a bias frames of damage more than the buffer age asks for.
+     *
+     * A backend states this when it knows the presentation path rotates through
+     * more buffers than EGL_EXT_buffer_age accounts for, which is not something
+     * the extension can be asked about.
+     */
+    void setBufferAgeBias(int bias);
 
 Q_SIGNALS:
     void renderRequested();
@@ -119,6 +127,7 @@ private:
     bool m_forceFullRepaint = false;
     bool m_debugDamage = false;
     int m_fullRepaintFrames = 0;
+    int m_bufferAgeBias = 0;
     bool m_ownsInput = false;
     bool m_pointerConsumed = false;
     bool m_initialized = false;

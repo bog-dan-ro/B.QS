@@ -2,12 +2,16 @@ Source: bqs
 Section: x11
 Priority: optional
 Maintainer: BogDan Vatra <bogdan@kde.org>
+# qt6-declarative-dev is here although B.QS uses no QML: Qt's WaylandCompositor
+# module is built with QML support, so its CMake config will not load unless the
+# Qt Quick one is beside it.
 Build-Depends: debhelper-compat (= 13),
                cmake,
                ninja-build,
                pkgconf,
                qt6-base-dev,
                qt6-base-dev-tools,
+               qt6-declarative-dev,
                qt6-wayland-dev,
                libegl-dev,
                libgl-dev,

@@ -1,8 +1,8 @@
 # B.QS
 
-**B.QS** is a BeOS-inspired Wayland shell/compositor designed for legacy-capable hardware, initially targeting a **Sun Blade 2500** with an **XVR-1200** GPU.
+**B.QS** is a BeOS/Haiku-inspired Wayland shell/compositor designed for legacy-capable hardware, initially targeting a **Sun Blade 2500** with an **XVR-1200** GPU.
 
-The project aims to reproduce the **look & feel and interaction philosophy of BeOS**, while using a modern Wayland-based graphics stack and a deliberately simple rendering architecture compatible with **OpenGL 1.3 fixed-function hardware**.
+The project aims to reproduce the **look & feel and interaction philosophy of BeOS/Haiku**, while using a modern Wayland-based graphics stack and a deliberately simple rendering architecture compatible with **OpenGL 1.3 fixed-function hardware**.
 
 B.QS is intended to be both the **Wayland compositor/server** and the **desktop shell**. It does not run on top of Weston, Sway, Mutter, KWin, or another compositor.
 
@@ -10,13 +10,13 @@ B.QS is intended to be both the **Wayland compositor/server** and the **desktop 
 
 ## Current development build
 
-The current implementation covers Phases 1 to 3: the Wayland server itself, a window manager with BeOS-style decorations, and the desktop shell. It uses a C++ OpenGL 1.3 compatibility renderer and does not use QML, Qt Quick, QSG, QRhi, or shaders.
+The current implementation covers Phases 1 to 3: the Wayland server itself, a window manager with BeOS/Haiku-style decorations, and the desktop shell. It uses a C++ OpenGL 1.3 compatibility renderer and does not use QML, Qt Quick, QSG, QRhi, or shaders.
 
 **Phase 1** brings up one output, `wl_shm`, stable `xdg-shell` and pointer/keyboard forwarding.
 
 **Phase 2** adds the window manager and the frame:
 
-- a yellow BeOS title tab with a close widget, a zoom widget and an elided title, painted with `QPainter` and cached until the title, focus or tab width changes;
+- a yellow BeOS/Haiku title tab with a close widget, a zoom widget and an elided title, painted with `QPainter` and cached until the title, focus or tab width changes;
 - a bevelled frame drawn entirely as solid rectangles, so it costs no texture memory and can follow a drag at frame rate;
 - click-to-focus and click-to-raise, with the active window's tab yellow and inactive tabs grey;
 - move by dragging the tab, resize from any border or corner, with the matching resize cursors;
@@ -101,11 +101,11 @@ Known gaps at the end of Phase 7, all of them deliberately left to a later phase
 
 ## Project goals
 
-- Build a complete BeOS-inspired desktop environment on Wayland.
+- Build a complete BeOS/Haiku-inspired desktop environment on Wayland.
 - Keep the compositor compatible with **OpenGL 1.3** and fixed-function hardware.
 - Use **Qt 6 / C++** for the shell, window management, UI, and Wayland plumbing.
 - Avoid Qt Quick, QML, QRhi, QSG, and shader-based rendering.
-- Provide a custom **BeOS-style `QStyle`** that can be used by B.QS itself and by Qt 6 Widgets applications across the desktop session.
+- Provide a custom **BeOS/Haiku-style `QStyle`** that can be used by B.QS itself and by Qt 6 Widgets applications across the desktop session.
 - Support native Wayland applications first.
 - Support SDL2/SDL3 + OpenGL games natively through Wayland/EGL.
 - Treat windowed, fullscreen, and **exclusive fullscreen with real DRM/KMS mode switching** as first-class game modes.
@@ -259,7 +259,7 @@ B.QS/
 │   ├── workspaces
 │   ├── fullscreen / maximize
 │   ├── placement
-│   └── BeOS-like window management
+│   └── BeOS/Haiku-like window management
 │
 ├── shell/
 │   ├── desktop
@@ -277,10 +277,10 @@ B.QS/
 │       ├── checkboxes / radio buttons
 │       ├── metrics
 │       ├── palettes
-│       └── BeOS bevels / geometry
+│       └── BeOS/Haiku bevels / geometry
 │
 ├── decorations/
-│   ├── BeOS-style yellow title tabs
+│   ├── BeOS/Haiku-style yellow title tabs
 │   ├── borders
 │   ├── resize hit-testing
 │   └── server-side decorations
@@ -330,7 +330,7 @@ GLSL
 shader effects
 ```
 
-The visual language of BeOS is particularly well suited to CPU-side raster rendering:
+The visual language of BeOS/Haiku is particularly well suited to CPU-side raster rendering:
 
 - flat surfaces
 - 1 px lines
@@ -383,7 +383,7 @@ public:
 };
 ```
 
-`BQSStyle` is responsible for reproducing BeOS-like widget visuals, metrics, geometry and style hints throughout the B.QS desktop. It should be built as a normal Qt style plugin so that ordinary Qt 6 Widgets applications can use the same BeOS look & feel without recompilation.
+`BQSStyle` is responsible for reproducing BeOS/Haiku-like widget visuals, metrics, geometry and style hints throughout the B.QS desktop. It should be built as a normal Qt style plugin so that ordinary Qt 6 Widgets applications can use the same BeOS/Haiku look & feel without recompilation.
 
 It should define:
 
@@ -397,7 +397,7 @@ It should define:
 - control metrics
 - borders
 - highlight/focus appearance
-- BeOS-style visual hierarchy
+- BeOS/Haiku-style visual hierarchy
 
 The goal is not merely to skin Qt widgets with stylesheets.
 
@@ -421,7 +421,7 @@ QT_QPA_PLATFORM=offscreen QT_PLUGIN_PATH="$PWD/build/plugins" \
 
 # Window decorations
 
-B.QS should use compositor-controlled, BeOS-inspired server-side window decorations.
+B.QS should use compositor-controlled, BeOS/Haiku-inspired server-side window decorations.
 
 The characteristic title tab should be rendered by the compositor/shell rather than delegated to each client.
 
@@ -505,7 +505,7 @@ glBlendFunc(GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
 
 # Shell rendering path
 
-The BeOS-like shell itself can be rendered using `QPainter`.
+The BeOS/Haiku-like shell itself can be rendered using `QPainter`.
 
 ```text
 QPainter
@@ -907,7 +907,7 @@ XWayland should not dictate the architecture.
 
 ---
 
-## 6. BeOS-inspired interaction, not merely appearance
+## 6. BeOS/Haiku-inspired interaction, not merely appearance
 
 B.QS should reproduce more than colors and icons.
 
@@ -965,7 +965,7 @@ Phase 2
 ├── focus
 ├── move/resize
 ├── immediate compositor-side interactive resize
-├── basic BeOS window frame
+├── basic BeOS/Haiku window frame
 └── yellow title tab
 
 Phase 3
@@ -1014,7 +1014,7 @@ Phase 8
 ├── workspaces
 ├── notifications
 ├── session management
-└── deeper BeOS look & feel
+└── deeper BeOS/Haiku look & feel
 ```
 
 ---
@@ -1043,7 +1043,7 @@ Initially out of scope:
 - full X11 compatibility on day one
 - Qt Quick/QML UI
 
-The goal is a fast, coherent, BeOS-inspired desktop that works well on the target hardware.
+The goal is a fast, coherent, BeOS/Haiku-inspired desktop that works well on the target hardware.
 
 ---
 
@@ -1074,7 +1074,7 @@ Day-to-day development should also be possible on a modern Mesa-capable workstat
 
 Working interpretation:
 
-> **BeOS Qt Shell**
+> **BeOS/Haiku Qt Shell**
 
 The name also deliberately looks slightly odd and technical, which is appropriate for a project combining a late-1990s desktop philosophy with a modern Wayland stack on SPARC hardware.
 
@@ -1091,9 +1091,9 @@ compositor
 +
 window manager
 +
-BeOS-inspired desktop shell
+BeOS/Haiku-inspired desktop shell
 +
-custom BeOS Qt style
+custom BeOS/Haiku Qt style
 +
 OpenGL 1.3 renderer
 +

@@ -30,14 +30,15 @@ else
 fi
 export QT_QPA_PLATFORM
 
-# The Wayland socket B.QS serves on lives here, and clients find it here.
+# The Wayland socket B.QS serves on lives here, and clients find it here. Qt
+# falls back to a directory of its own if this one cannot be made, so a failure
+# to create it is not fatal.
 if [ -z "$XDG_RUNTIME_DIR" ]; then
 	XDG_RUNTIME_DIR="/run/user/$(id -u)"
 	export XDG_RUNTIME_DIR
 fi
 if [ ! -d "$XDG_RUNTIME_DIR" ]; then
-	mkdir -p "$XDG_RUNTIME_DIR"
-	chmod 700 "$XDG_RUNTIME_DIR"
+	mkdir -p "$XDG_RUNTIME_DIR" 2>/dev/null && chmod 700 "$XDG_RUNTIME_DIR" || true
 fi
 
 # The B.QS look, for B.QS itself and for any Qt application started from this
@@ -51,13 +52,23 @@ if [ "$nested" = 1 ]; then
 	exec bqs "$@"
 fi
 
-# Driving the card directly needs the devices of a seat. libseat gets them from
-# logind or seatd where one is running, and otherwise takes them itself, which
-# needs root.
-if [ "$(id -u)" != 0 ] && [ -z "$XDG_SESSION_ID" ] && [ -z "$SEATD_SOCK" ]; then
-	echo "startbqs: no session provider and not root; B.QS will not get the card." >&2
-	echo "          Run it as root, start seatd, or use: startbqs --nested" >&2
-	exit 1
+# Driving the card needs the devices of a seat, which libseat gets from logind
+# or seatd, or takes itself as root. Check only for the case that cannot work at
+# all, and say what would fix it: refusing on a guess would stop a session that
+# logind would have handed over happily.
+if [ "$(id -u)" != 0 ]; then
+	seat_socket="${SEATD_SOCK:-/run/seatd.sock}"
+	if [ ! -w "$seat_socket" ] && [ ! -w /dev/dri/card0 ] && [ -z "$XDG_SESSION_ID" ]; then
+		echo "startbqs: $(id -un) has no way to reach the card." >&2
+		if [ -e "$seat_socket" ]; then
+			seat_group="$(stat -c %G "$seat_socket" 2>/dev/null || echo video)"
+			echo "          seatd is running and its socket belongs to group '$seat_group'." >&2
+			echo "          Join it and log in again:  sudo usermod -aG $seat_group $(id -un)" >&2
+		else
+			echo "          Start seatd, run B.QS as root, or use: startbqs --nested" >&2
+		fi
+		exit 1
+	fi
 fi
 
 exec bqs --kms "$@"

@@ -19,8 +19,19 @@ NestedWindow::NestedWindow(Compositor *compositor)
 
 bool NestedWindow::event(QEvent *event)
 {
-    if (event->type() == QEvent::Leave)
+    switch (event->type()) {
+    case QEvent::Leave:
         m_compositor->clearPointerFocus();
+        break;
+    case QEvent::Resize:
+    case QEvent::Expose:
+        // The contents of a resized or newly exposed buffer are undefined, so
+        // the next frame cannot rely on the damage history.
+        m_compositor->requestFullRepaint();
+        break;
+    default:
+        break;
+    }
     return QOpenGLWindow::event(event);
 }
 

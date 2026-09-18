@@ -29,8 +29,11 @@ Shell::Shell(wm::WindowManager *windowManager, const QString &waylandSocket, QOb
     m_menu = new MenuView;
     m_menu->hide();
 
-    connect(m_deskbar, &ShellWidget::damaged, this, &Shell::damaged);
-    connect(m_menu, &ShellWidget::damaged, this, &Shell::damaged);
+    connect(m_deskbar, &ShellWidget::damaged, this, [this] { addDamage(QRegion(m_deskbarGeometry)); });
+    connect(m_menu, &ShellWidget::damaged, this, [this] {
+        if (m_menuVisible)
+            addDamage(QRegion(m_menuGeometry));
+    });
     connect(m_deskbar, &Deskbar::logoClicked, this, [this] {
         if (m_menuVisible) {
             closeMenu();
@@ -192,6 +195,19 @@ bool Shell::isPointerGrabbed() const
     return !m_pointerTarget.isNull();
 }
 
+QRegion Shell::takeDamage()
+{
+    QRegion result = m_damage;
+    m_damage = QRegion();
+    return result;
+}
+
+void Shell::addDamage(const QRegion &region)
+{
+    m_damage |= region;
+    emit damaged();
+}
+
 bool Shell::coversPoint(const QPoint &position) const
 {
     return layerAt(position, nullptr) != nullptr;
@@ -202,10 +218,13 @@ void Shell::relayout()
     if (m_outputSize.isEmpty())
         return;
 
+    const QRect previousDeskbar = m_deskbarGeometry;
     const QSize preferred = m_deskbar->preferredSize();
     const int height = qMin(preferred.height(), m_outputSize.height());
     m_deskbarGeometry = QRect(m_outputSize.width() - preferred.width(), 0, preferred.width(), height);
     m_deskbar->resize(m_deskbarGeometry.size());
+    if (previousDeskbar != m_deskbarGeometry)
+        m_damage |= QRegion(previousDeskbar) | QRegion(m_deskbarGeometry);
 
     // The Deskbar floats above the window stack, so a zoomed window stops at its
     // edge instead of disappearing underneath it.
@@ -253,7 +272,9 @@ void Shell::openMenu(const QPoint &anchor, MenuCorner corner)
 
     m_menuAnchor = anchor;
     m_menuCorner = corner;
+    m_damage |= QRegion(m_menuGeometry);
     m_menuGeometry = QRect(topLeft, size);
+    m_damage |= QRegion(m_menuGeometry);
     m_menuVisible = true;
     m_menu->clearHighlight();
     m_deskbar->setMenuOpen(true);
@@ -267,6 +288,7 @@ void Shell::closeMenu()
 
     m_menuVisible = false;
     m_desktopMenuPending = false;
+    m_damage |= QRegion(m_menuGeometry);
     m_menu->clearHighlight();
     m_deskbar->setMenuOpen(false);
     if (m_pointerLayer == m_menu) {

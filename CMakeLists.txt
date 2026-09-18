@@ -29,10 +29,13 @@ qt_add_executable(bqs
     decorations/BeDecoration.hpp
     decorations/BeLook.cpp
     decorations/BeLook.hpp
+    platform/BufferAge.cpp
+    platform/BufferAge.hpp
     platform/backend/NestedWindow.cpp
     platform/backend/NestedWindow.hpp
     renderer/Gl13Renderer.cpp
     renderer/Gl13Renderer.hpp
+    renderer/RendererCaps.hpp
     shell/Deskbar.cpp
     shell/Deskbar.hpp
     shell/MenuView.cpp

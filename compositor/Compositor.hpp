@@ -3,6 +3,7 @@
 #include "decorations/BeDecoration.hpp"
 
 #include <QPointer>
+#include <QRegion>
 #include <QWaylandCompositor>
 
 #include <memory>
@@ -58,6 +59,8 @@ public:
     void clearPointerFocus();
 
     Qt::CursorShape cursorShape(const QPoint &position) const;
+    //! The next frame repaints the whole output, after a resize or an expose.
+    void requestFullRepaint();
 
 Q_SIGNALS:
     void renderRequested();
@@ -79,6 +82,12 @@ private:
     wm::WindowManager *m_windowManager = nullptr;
     shell::Shell *m_shell = nullptr;
     QPointer<SurfaceView> m_pointerGrab;
+    QList<QRegion> m_damageHistory;
+    QSize m_lastOutputSize;
+    quint64 m_frameCount = 0;
+    bool m_forceFullRepaint = false;
+    bool m_debugDamage = false;
+    int m_fullRepaintFrames = 0;
     bool m_pointerConsumed = false;
     bool m_initialized = false;
 };

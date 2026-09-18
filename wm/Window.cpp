@@ -13,7 +13,9 @@ Window::Window(QWaylandXdgToplevel *toplevel, const deco::Decoration *decoration
     m_view->setWindowPosition(m_position);
 
     connect(m_toplevel, &QWaylandXdgToplevel::titleChanged, this, [this] {
+        const QRect previousTab = tabRect();
         invalidateTab();
+        m_frameDamage |= QRegion(previousTab) | QRegion(tabRect());
         emit titleChanged();
         emit damaged();
     });
@@ -21,7 +23,12 @@ Window::Window(QWaylandXdgToplevel *toplevel, const deco::Decoration *decoration
             &Window::adoptCommittedSize);
     if (QWaylandSurface *surface = m_view->surface()) {
         connect(surface, &QWaylandSurface::destinationSizeChanged, this, &Window::adoptCommittedSize);
-        connect(surface, &QWaylandSurface::redraw, this, &Window::damaged);
+        connect(surface, &QWaylandSurface::damaged, this,
+                [this](const QRegion &region) { m_contentDamage |= region; });
+        connect(surface, &QWaylandSurface::redraw, this, [this] {
+            m_committed = true;
+            emit damaged();
+        });
     }
 }
 
@@ -50,8 +57,10 @@ void Window::setPosition(const QPoint &position)
     if (m_position == position)
         return;
 
+    const QRect previousFrame = frameRect();
     m_position = position;
     m_view->setWindowPosition(position);
+    m_frameDamage |= QRegion(previousFrame) | QRegion(frameRect());
     emit damaged();
 }
 
@@ -75,6 +84,12 @@ QRect Window::frameRect() const
     return m_decoration->frameRect(clientRect());
 }
 
+QRect Window::bodyRect() const
+{
+    const QRect frame = frameRect();
+    return QRect(QPoint(frame.left(), frame.top() + m_decoration->tabHeight()), frame.bottomRight());
+}
+
 QRect Window::tabRect() const
 {
     return m_decoration->tabRect(clientRect(), title());
@@ -92,6 +107,7 @@ void Window::setActive(bool active)
 
     m_active = active;
     invalidateTab();
+    m_frameDamage |= QRegion(tabRect());
     emit damaged();
 }
 
@@ -132,6 +148,7 @@ void Window::setInteractive(bool interactive, Qt::Edges resizeEdges)
     // The size the client last acked stays in force when the drag ends: snapping
     // back to a buffer that is one frame behind would make the window flicker.
     m_interactive = interactive;
+    m_frameDamage |= QRegion(clientRect());
     emit damaged();
 }
 
@@ -177,8 +194,10 @@ void Window::setTargetSize(const QSize &size)
     if (m_size == constrained)
         return;
 
+    const QRect previousFrame = frameRect();
     m_size = constrained;
     invalidateTab();
+    m_frameDamage |= QRegion(previousFrame) | QRegion(frameRect());
     emit damaged();
 }
 
@@ -231,6 +250,7 @@ void Window::setPressedRegion(deco::Region region)
 
     m_pressedRegion = region;
     invalidateTab();
+    m_frameDamage |= QRegion(tabRect());
     emit damaged();
 }
 
@@ -269,10 +289,29 @@ void Window::adoptCommittedSize()
 {
     const QSize committed = committedSize();
     if (!m_interactive && !committed.isEmpty() && committed != m_size) {
+        const QRect previousFrame = frameRect();
         m_size = committed;
         invalidateTab();
+        m_frameDamage |= QRegion(previousFrame) | QRegion(frameRect());
     }
     emit damaged();
+}
+
+QRegion Window::takeDamage()
+{
+    QRegion result = m_frameDamage;
+    const QRegion clientRegion(clientRect());
+
+    if (!m_contentDamage.isEmpty())
+        result |= m_contentDamage.translated(surfaceOrigin()) & clientRegion;
+    else if (m_committed)
+        // A commit that reported no damage still has to reach the screen.
+        result |= clientRegion;
+
+    m_frameDamage = QRegion();
+    m_contentDamage = QRegion();
+    m_committed = false;
+    return result;
 }
 
 void Window::invalidateTab()

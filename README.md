@@ -32,6 +32,18 @@ The current implementation covers Phases 1 to 3: the Wayland server itself, a wi
 - shell-drawn menus with hover, press-drag-release and keyboard navigation. `QMenu` is not used: a compositor's own menus must never become windows of the host session, so `shell/ShellWidget` marks its widget trees `WA_DontShowOnScreen` and pulls their pixels out with `QWidget::render()`;
 - session environment ownership: a launched client is told which Wayland display to use and which toolkit backend to pick, rather than inheriting the host's.
 
+**Phase 4** turns the renderer into a damage-driven one:
+
+- capability detection, as `RendererCaps`: arbitrary texture sizes, rectangle textures, the maximum texture size, and whether the platform reports a buffer age. `BQS_FORCE_POT=1` pretends the first is missing, so the XVR-1200's padded-texture path can be exercised on hardware that has it;
+- surfaces and images that do not fit an arbitrary texture size go into padded power-of-two textures with adjusted texture coordinates;
+- damage regions, pulled rather than pushed: the window manager, each window and the shell accumulate what they dirtied, and the compositor collects the regions when it composites, so a commit and a move in the same event-loop iteration cannot be attributed to the wrong frame;
+- a frame is bounded by a repaint region. Every draw is issued once per damage rectangle it intersects, with the scissor set to that rectangle, so a static desktop costs nothing and an animation costs its own area;
+- the repaint region is derived from the real buffer age (`EGL_EXT_buffer_age` or `GLX_EXT_buffer_age`, resolved at run time so that neither is a build dependency). Without an age the whole output is repainted, and the first frames after a resize repaint fully anyway, because one full frame only initialises one buffer of the swap chain;
+- `wl_shm` partial uploads: only the damaged rectangles reach `glTexSubImage2D`, straight out of the client's memory when its format already matches, converted one rectangle at a time when it does not;
+- occlusion: a window whose decoration and client area are entirely covered by opaque pixels above it is not drawn. Only provable opacity counts - B.QS's own frame, a shell layer, and a client buffer without an alpha channel.
+
+`BQS_DAMAGE_DEBUG=1` logs the damage and repaint region of every frame, and `BQS_FULL_REPAINT=1` turns the whole optimisation off.
+
 The colours and metrics of all of this are measured rather than invented; see [`reference/README.md`](reference/README.md) for the sampled values and the files they came from.
 
 Build and run it on a Wayland workstation with:
@@ -50,10 +62,9 @@ WAYLAND_DISPLAY=bqs-0 weston-simple-shm
 
 Use `QT_QPA_PLATFORM=xcb` instead when nesting the compositor in an X11 session. Applications started from the Be menu need no environment of their own: B.QS sets one for them.
 
-Known gaps at the end of Phase 3, all of them deliberately left to a later phase:
+Known gaps at the end of Phase 4, all of them deliberately left to a later phase:
 
-- textures are still full re-uploads of the whole surface and assume non-power-of-two `GL_TEXTURE_2D` support; damage-driven partial uploads and the padded power-of-two fallback belong to Phase 4;
-- composition redraws the whole output on any damage;
+- a surface larger than one texture is clamped rather than tiled;
 - only `wl_shm` buffers are accepted; dma-buf import is Phase 5;
 - subsurfaces are not composited, and popups are always drawn above every window rather than above their own parent;
 - a client that does not implement `xdg-decoration` (weston-terminal, for instance) still draws its own frame inside the B.QS one;

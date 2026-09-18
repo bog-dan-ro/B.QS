@@ -6,6 +6,7 @@
 #include <QObject>
 #include <QPoint>
 #include <QPointer>
+#include <QRegion>
 #include <QSize>
 
 class QWaylandXdgPopup;
@@ -75,6 +76,8 @@ public:
 
     //! Placement, popup follow-up and configure flushing, once per frame.
     void updateForFrame();
+    //! The output region the windows and popups have dirtied, cleared as read.
+    QRegion takeDamage();
 
 Q_SIGNALS:
     void damaged();
@@ -98,6 +101,7 @@ private:
     const deco::Decoration *m_decoration = nullptr;
     QSize m_outputSize;
     QRect m_availableFrameRect;
+    QRegion m_damage;
     QList<Window *> m_windows;
     QList<Window *> m_creationOrder;
     QList<SurfaceView *> m_popups;

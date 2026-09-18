@@ -4,6 +4,7 @@
 
 #include <QImage>
 #include <QObject>
+#include <QRegion>
 #include <QPointer>
 #include <QRect>
 #include <QWaylandXdgShell>
@@ -44,6 +45,8 @@ public:
 
     QRect clientRect() const;
     QRect frameRect() const;
+    //! The frame without the tab strip: everything the decoration fills.
+    QRect bodyRect() const;
     QRect tabRect() const;
 
     bool isActive() const;
@@ -85,6 +88,16 @@ public:
 
     void sendClose();
 
+    /*!
+     * The output region this window has dirtied since the last frame.
+     *
+     * Damage is pulled rather than pushed: the signals only say that something
+     * changed, and the compositor collects the regions when it composites, so a
+     * commit and a move in the same iteration cannot be attributed to the wrong
+     * frame.
+     */
+    QRegion takeDamage();
+
 Q_SIGNALS:
     void damaged();
     void titleChanged();
@@ -112,6 +125,10 @@ private:
     QSize m_configuredSize;
     QList<QWaylandXdgToplevel::State> m_configuredStates;
     bool m_configureSent = false;
+
+    QRegion m_frameDamage;
+    QRegion m_contentDamage;
+    bool m_committed = false;
 
     QImage m_tabImage;
     quint64 m_tabRevision = 0;

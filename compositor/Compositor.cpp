@@ -1,6 +1,7 @@
 #include "compositor/Compositor.hpp"
 
 #include "compositor/SurfaceView.hpp"
+#include "platform/BufferAge.hpp"
 #include "renderer/Gl13Renderer.hpp"
 #include "shell/Shell.hpp"
 #include "shell/ShellWidget.hpp"
@@ -19,11 +20,32 @@
 #include <QWindow>
 
 namespace bqs {
+namespace {
+
+//! Damage is remembered this far back, which covers any plausible buffer age.
+constexpr int kDamageHistoryDepth = 4;
+//! Past this many rectangles a repaint region is cheaper as its bounding box.
+constexpr int kMaximumRepaintRects = 8;
+/*!
+ * How many frames a full repaint covers.
+ *
+ * One full frame only initialises one buffer of the swap chain; the others are
+ * still undefined and would show through wherever the next frames report no
+ * damage. Repainting the whole output for as many frames as the longest
+ * plausible chain - Mesa's DRI3 uses at most four buffers - gives every buffer
+ * a known starting point, after which the buffer age is enough.
+ */
+constexpr int kFullRepaintFrames = 4;
+
+} // namespace
 
 Compositor::Compositor(QObject *parent)
     : QWaylandCompositor(parent), m_decoration(std::make_unique<deco::Decoration>(QGuiApplication::font()))
 {
     setUseHardwareIntegrationExtension(false);
+    m_forceFullRepaint = qEnvironmentVariableIsSet("BQS_FULL_REPAINT");
+    m_debugDamage = qEnvironmentVariableIsSet("BQS_DAMAGE_DEBUG");
+    m_fullRepaintFrames = kFullRepaintFrames;
 
     m_windowManager = new wm::WindowManager(m_decoration.get(), this);
     connect(m_windowManager, &wm::WindowManager::damaged, this, &Compositor::renderRequested);
@@ -79,10 +101,51 @@ void Compositor::render(Gl13Renderer *renderer, const QSize &logicalSize, qreal 
     m_shell->setOutputSize(logicalSize);
     m_windowManager->updateForFrame();
 
+    const QRect outputRect(QPoint(0, 0), logicalSize);
+    QRegion damage = m_windowManager->takeDamage() | m_shell->takeDamage();
+    if (logicalSize != m_lastOutputSize) {
+        m_lastOutputSize = logicalSize;
+        m_fullRepaintFrames = kFullRepaintFrames;
+    }
+    if (m_fullRepaintFrames > 0) {
+        --m_fullRepaintFrames;
+        damage = QRegion(outputRect);
+        m_damageHistory.clear();
+    }
+    damage &= QRegion(outputRect);
+
+    /*
+     * The back buffer being drawn into still holds the frame from `age` swaps
+     * ago, so this frame has to repaint its own damage plus the damage of the
+     * age - 1 frames in between. Without a buffer age there is nothing to base
+     * that on, and the whole output is repainted.
+     */
+    const int age = m_forceFullRepaint ? 0 : platform::queryBufferAge();
+    if (++m_frameCount > 2)
+        renderer->noteBufferAge(age);
+    QRegion repaint = damage;
+    if (age <= 0) {
+        repaint = QRegion(outputRect);
+    } else {
+        for (int index = 0; index < age - 1 && index < m_damageHistory.size(); ++index)
+            repaint |= m_damageHistory.at(index);
+    }
+
+    m_damageHistory.prepend(damage);
+    while (m_damageHistory.size() > kDamageHistoryDepth)
+        m_damageHistory.removeLast();
+
+    if (repaint.rectCount() > kMaximumRepaintRects)
+        repaint = QRegion(repaint.boundingRect());
+
+    if (m_debugDamage) {
+        qInfo().noquote() << "B.QS frame" << m_frameCount + 1 << "age" << age << "damage"
+                          << damage.boundingRect() << damage.rectCount() << "rects, repaint"
+                          << repaint.boundingRect() << repaint.rectCount() << "rects";
+    }
+
     if (m_output)
         m_output->frameStarted();
-
-    renderer->beginFrame(logicalSize, devicePixelRatio, m_shell->desktopColor());
 
     // Latch every client's newest buffer before drawing anything, so that a
     // surface which is not composited this frame still releases its buffers.
@@ -92,15 +155,47 @@ void Compositor::render(Gl13Renderer *renderer, const QSize &logicalSize, qreal 
     for (SurfaceView *popup : m_windowManager->popups())
         renderer->syncSurface(popup);
 
-    for (wm::Window *window : windows) {
-        SurfaceView *view = window->view();
-        if (!view->hasContent())
+    /*
+     * Occlusion, walked from the front: a window whose whole decoration and
+     * client area is already covered by opaque pixels above it is not drawn at
+     * all. Only what B.QS can prove is opaque counts - its own frame, and a
+     * client buffer without an alpha channel.
+     */
+    const QList<shell::Shell::Layer> layers = m_shell->layers();
+    QRegion covered;
+    for (const shell::Shell::Layer &layer : layers) {
+        if (layer.opaque)
+            covered |= QRegion(layer.geometry);
+    }
+
+    QList<wm::Window *> visible;
+    for (auto it = windows.crbegin(); it != windows.crend(); ++it) {
+        wm::Window *window = *it;
+        if (!window->view()->hasContent())
             continue;
 
+        const QRegion painted = QRegion(window->bodyRect()) | QRegion(window->tabRect());
+        if ((painted - covered).isEmpty())
+            continue;
+
+        visible.prepend(window);
+
+        QRegion opaque = (QRegion(window->bodyRect()) - QRegion(window->clientRect()))
+                | QRegion(window->tabRect());
+        if (window->view()->isOpaque())
+            opaque |= QRegion(window->clientRect() & window->presentationRect());
+        covered |= opaque;
+    }
+
+    renderer->beginFrame(logicalSize, devicePixelRatio, m_shell->desktopColor(), repaint);
+
+    for (wm::Window *window : std::as_const(visible)) {
+        SurfaceView *view = window->view();
         const QRect clientRect = window->clientRect();
         for (const deco::ColoredRect &border : m_decoration->borderRects(clientRect))
             renderer->drawSolidRect(border.rect, border.color);
-        renderer->drawImage(window, window->tabImage(devicePixelRatio), window->tabRevision(), window->tabRect());
+        renderer->drawImage(window, window->tabImage(devicePixelRatio), window->tabRevision(),
+                            window->tabRect());
 
         // While a drag resizes the frame ahead of the client, the part of the
         // new client area the old buffer does not reach shows the frame colour.
@@ -122,7 +217,7 @@ void Compositor::render(Gl13Renderer *renderer, const QSize &logicalSize, qreal 
 
     // The shell is composited above every window, the way the Deskbar is always
     // reachable in BeOS.
-    for (const shell::Shell::Layer &layer : m_shell->layers()) {
+    for (const shell::Shell::Layer &layer : layers) {
         renderer->drawImage(layer.widget, layer.widget->backingImage(devicePixelRatio),
                             layer.widget->revision(), layer.geometry);
     }
@@ -131,6 +226,12 @@ void Compositor::render(Gl13Renderer *renderer, const QSize &logicalSize, qreal 
 
     if (m_output)
         m_output->sendFrameCallbacks();
+}
+
+void Compositor::requestFullRepaint()
+{
+    m_fullRepaintFrames = kFullRepaintFrames;
+    emit renderRequested();
 }
 
 void Compositor::handleMousePress(const QPoint &position, Qt::MouseButton button)

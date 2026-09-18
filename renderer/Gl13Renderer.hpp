@@ -1,9 +1,13 @@
 #pragma once
 
+#include "renderer/RendererCaps.hpp"
+
 #include <QColor>
 #include <QHash>
 #include <QRect>
+#include <QRegion>
 #include <QSize>
+#include <QVarLengthArray>
 #include <QtGui/qopengl.h>
 
 class QImage;
@@ -16,10 +20,15 @@ class SurfaceView;
 /*!
  * The final compositor renderer: fixed-function OpenGL 1.3, no shaders.
  *
- * The API is deliberately tiny — solid rectangles, cached images, client
+ * The API is deliberately tiny - solid rectangles, cached images, client
  * surfaces and a scissor clip. Everything that decides \e what to draw lives in
- * the window manager and the decoration code; this class only knows how to put
- * a quad on the screen and how to keep a texture cache in step with its source.
+ * the window manager, the shell and the decoration code; this class only knows
+ * how to put a quad on the screen, how to keep a texture cache in step with its
+ * source, and how to confine a frame to the region that actually changed.
+ *
+ * A frame is bounded by a repaint region. Every draw is issued once per damage
+ * rectangle it intersects, with the scissor set to that rectangle, so a static
+ * desktop costs nothing and a blinking cursor costs a few hundred pixels.
  */
 class Gl13Renderer final
 {
@@ -28,8 +37,22 @@ public:
     ~Gl13Renderer();
 
     bool initialize();
+    const RendererCaps &caps() const;
+    /*!
+     * Record the buffer age the platform reported, once.
+     *
+     * The age is 0 before anything has been presented, so it cannot be probed
+     * while the context is being set up; the compositor reports it after the
+     * first few frames instead.
+     */
+    void noteBufferAge(int age);
 
-    void beginFrame(const QSize &logicalSize, qreal devicePixelRatio, const QColor &clearColor);
+    /*!
+     * \a repaint is the region this frame is allowed to touch, in logical
+     * output coordinates. An empty region draws nothing.
+     */
+    void beginFrame(const QSize &logicalSize, qreal devicePixelRatio, const QColor &clearColor,
+                    const QRegion &repaint);
     void endFrame();
 
     void setClip(const QRect &rect);
@@ -43,7 +66,7 @@ public:
      */
     void drawImage(const void *key, const QImage &image, quint64 revision, const QRect &rect);
 
-    //! Latch the client's newest buffer and upload it. Once per frame per view.
+    //! Latch the client's newest buffer and upload its damage. Once per frame.
     void syncSurface(SurfaceView *view);
     void drawSurface(SurfaceView *view, const QRect &rect);
 
@@ -51,27 +74,42 @@ private:
     struct Texture
     {
         GLuint id = 0;
-        QSize size;
+        //! The part of the texture that carries content.
+        QSize contentSize;
+        //! The texture's own size, rounded up to a power of two when needed.
+        QSize allocatedSize;
         quint64 revision = 0;
         bool ready = false;
         bool originTopLeft = true;
+        bool smooth = false;
         quint64 lastUsedFrame = 0;
     };
 
+    using PassList = QVarLengthArray<QRect, 8>;
+
     Texture &textureFor(const void *key);
-    void uploadImage(Texture &texture, const QImage &image, bool smooth);
+    QSize allocationSizeFor(const QSize &contentSize) const;
+    void allocate(Texture &texture, const QSize &contentSize, bool smooth);
+    void uploadImage(Texture &texture, const QImage &source, bool smooth, const QRegion &damage);
     void drawTexturedQuad(const Texture &texture, const QRect &rect);
+    //! The scissor rectangles a draw into \a target has to be repeated for.
+    PassList passes(const QRect &target) const;
+    void setScissor(const QRect &rect);
     void setTexturingEnabled(bool enabled);
     void destroyTexture(Texture &texture);
     void collectGarbage();
 
     QOpenGLFunctions_1_3 *m_gl = nullptr;
+    RendererCaps m_caps;
     QHash<const void *, Texture> m_textures;
     QSize m_logicalSize;
     qreal m_devicePixelRatio = 1.0;
+    QRegion m_repaint;
+    QRect m_clip;
     quint64 m_frameIndex = 0;
     bool m_texturingEnabled = false;
-    bool m_clipEnabled = false;
+    bool m_scissorEnabled = false;
+    bool m_bufferAgeNoted = false;
 };
 
 } // namespace bqs

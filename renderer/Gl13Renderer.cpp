@@ -4,18 +4,26 @@
 
 #include <QDebug>
 #include <QImage>
-#include <QtMath>
 #include <QOpenGLContext>
 #include <QOpenGLFunctions_1_3>
 #include <QOpenGLVersionFunctionsFactory>
 #include <QWaylandBufferRef>
 #include <QWaylandSurface>
+#include <QtMath>
 
 namespace bqs {
 namespace {
 
 //! Textures untouched for this many frames are dropped.
 constexpr quint64 kTextureGracePeriod = 2;
+
+int nextPowerOfTwo(int value)
+{
+    int result = 1;
+    while (result < value)
+        result <<= 1;
+    return result;
+}
 
 } // namespace
 
@@ -48,6 +56,15 @@ bool Gl13Renderer::initialize()
         return false;
     }
 
+    m_caps.npotTextures = (context->hasExtension(QByteArrayLiteral("GL_ARB_texture_non_power_of_two"))
+                           || format.version() >= qMakePair(2, 0))
+            // The XVR-1200 has no arbitrary texture sizes, so the padded path
+            // has to be testable on hardware that does.
+            && !qEnvironmentVariableIsSet("BQS_FORCE_POT");
+    m_caps.textureRectangle = context->hasExtension(QByteArrayLiteral("GL_ARB_texture_rectangle"))
+            || context->hasExtension(QByteArrayLiteral("GL_NV_texture_rectangle"));
+    m_gl->glGetIntegerv(GL_MAX_TEXTURE_SIZE, &m_caps.maxTextureSize);
+
     m_gl->glDisable(GL_DEPTH_TEST);
     m_gl->glDisable(GL_CULL_FACE);
     m_gl->glDisable(GL_TEXTURE_2D);
@@ -57,10 +74,30 @@ bool Gl13Renderer::initialize()
 
     qInfo().noquote() << "B.QS renderer:" << reinterpret_cast<const char *>(m_gl->glGetString(GL_RENDERER));
     qInfo().noquote() << "B.QS OpenGL:" << reinterpret_cast<const char *>(m_gl->glGetString(GL_VERSION));
+    qInfo().noquote() << "B.QS capabilities:" << m_caps.describe();
     return true;
 }
 
-void Gl13Renderer::beginFrame(const QSize &logicalSize, qreal devicePixelRatio, const QColor &clearColor)
+const RendererCaps &Gl13Renderer::caps() const
+{
+    return m_caps;
+}
+
+void Gl13Renderer::noteBufferAge(int age)
+{
+    if (m_bufferAgeNoted)
+        return;
+
+    m_bufferAgeNoted = true;
+    m_caps.bufferAge = age > 0;
+    if (m_caps.bufferAge)
+        qInfo() << "B.QS repaints damage only; the platform reports a buffer age of" << age;
+    else
+        qInfo() << "B.QS repaints the whole output; the platform reports no buffer age";
+}
+
+void Gl13Renderer::beginFrame(const QSize &logicalSize, qreal devicePixelRatio, const QColor &clearColor,
+                              const QRegion &repaint)
 {
     if (!m_gl)
         return;
@@ -68,18 +105,24 @@ void Gl13Renderer::beginFrame(const QSize &logicalSize, qreal devicePixelRatio, 
     ++m_frameIndex;
     m_logicalSize = logicalSize;
     m_devicePixelRatio = devicePixelRatio;
+    m_repaint = repaint & QRegion(QRect(QPoint(0, 0), logicalSize));
+    m_clip = QRect();
 
     const QSize framebufferSize = (QSizeF(logicalSize) * devicePixelRatio).toSize();
-    clearClip();
     m_gl->glViewport(0, 0, framebufferSize.width(), framebufferSize.height());
-    m_gl->glClearColor(clearColor.redF(), clearColor.greenF(), clearColor.blueF(), 1.0F);
-    m_gl->glClear(GL_COLOR_BUFFER_BIT);
 
     m_gl->glMatrixMode(GL_PROJECTION);
     m_gl->glLoadIdentity();
     m_gl->glOrtho(0.0, logicalSize.width(), logicalSize.height(), 0.0, -1.0, 1.0);
     m_gl->glMatrixMode(GL_MODELVIEW);
     m_gl->glLoadIdentity();
+
+    // The desktop backdrop is cleared only where this frame may draw.
+    m_gl->glClearColor(clearColor.redF(), clearColor.greenF(), clearColor.blueF(), 1.0F);
+    for (const QRect &rect : m_repaint) {
+        setScissor(rect);
+        m_gl->glClear(GL_COLOR_BUFFER_BIT);
+    }
 }
 
 void Gl13Renderer::endFrame()
@@ -87,40 +130,24 @@ void Gl13Renderer::endFrame()
     if (!m_gl)
         return;
 
-    clearClip();
+    if (m_scissorEnabled) {
+        m_gl->glDisable(GL_SCISSOR_TEST);
+        m_scissorEnabled = false;
+    }
     setTexturingEnabled(false);
     m_gl->glBindTexture(GL_TEXTURE_2D, 0);
+    m_repaint = QRegion();
     collectGarbage();
 }
 
 void Gl13Renderer::setClip(const QRect &rect)
 {
-    if (!m_gl)
-        return;
-
-    if (!m_clipEnabled) {
-        m_gl->glEnable(GL_SCISSOR_TEST);
-        m_clipEnabled = true;
-    }
-
-    // Scissor coordinates are physical pixels measured from the bottom left. A
-    // clip is rounded outwards: rounding it to the nearest pixel would shave a
-    // column off the content at fractional scale factors and leave a seam.
-    const qreal scale = m_devicePixelRatio;
-    const int left = qFloor(rect.x() * scale);
-    const int right = qCeil((rect.x() + rect.width()) * scale);
-    const int bottom = qFloor((m_logicalSize.height() - rect.y() - rect.height()) * scale);
-    const int top = qCeil((m_logicalSize.height() - rect.y()) * scale);
-    m_gl->glScissor(left, bottom, right - left, top - bottom);
+    m_clip = rect;
 }
 
 void Gl13Renderer::clearClip()
 {
-    if (!m_gl || !m_clipEnabled)
-        return;
-
-    m_gl->glDisable(GL_SCISSOR_TEST);
-    m_clipEnabled = false;
+    m_clip = QRect();
 }
 
 void Gl13Renderer::drawSolidRect(const QRect &rect, const QColor &color)
@@ -128,14 +155,21 @@ void Gl13Renderer::drawSolidRect(const QRect &rect, const QColor &color)
     if (!m_gl || rect.isEmpty())
         return;
 
+    const PassList scissors = passes(rect);
+    if (scissors.isEmpty())
+        return;
+
     setTexturingEnabled(false);
     m_gl->glColor4f(color.redF(), color.greenF(), color.blueF(), color.alphaF());
-    m_gl->glBegin(GL_QUADS);
-    m_gl->glVertex2f(rect.left(), rect.top());
-    m_gl->glVertex2f(rect.right() + 1, rect.top());
-    m_gl->glVertex2f(rect.right() + 1, rect.bottom() + 1);
-    m_gl->glVertex2f(rect.left(), rect.bottom() + 1);
-    m_gl->glEnd();
+    for (const QRect &scissor : scissors) {
+        setScissor(scissor);
+        m_gl->glBegin(GL_QUADS);
+        m_gl->glVertex2f(rect.left(), rect.top());
+        m_gl->glVertex2f(rect.right() + 1, rect.top());
+        m_gl->glVertex2f(rect.right() + 1, rect.bottom() + 1);
+        m_gl->glVertex2f(rect.left(), rect.bottom() + 1);
+        m_gl->glEnd();
+    }
 }
 
 void Gl13Renderer::drawImage(const void *key, const QImage &image, quint64 revision, const QRect &rect)
@@ -145,7 +179,7 @@ void Gl13Renderer::drawImage(const void *key, const QImage &image, quint64 revis
 
     Texture &texture = textureFor(key);
     if (!texture.ready || texture.revision != revision) {
-        uploadImage(texture, image, true);
+        uploadImage(texture, image, true, QRegion());
         texture.revision = revision;
     }
 
@@ -181,7 +215,10 @@ void Gl13Renderer::syncSurface(SurfaceView *view)
         return;
     }
 
-    uploadImage(texture, image, false);
+    // Surface damage is in surface coordinates; with a scaled buffer those are
+    // not buffer pixels, so such a surface is re-uploaded whole.
+    const bool scaled = view->surface() && view->surface()->bufferScale() != 1;
+    uploadImage(texture, image, false, scaled ? QRegion() : view->currentDamage());
     texture.originTopLeft = buffer.origin() == QWaylandSurface::OriginTopLeft;
 }
 
@@ -190,13 +227,12 @@ void Gl13Renderer::drawSurface(SurfaceView *view, const QRect &rect)
     if (!m_gl || !view || rect.isEmpty())
         return;
 
-    const auto it = m_textures.constFind(view);
-    if (it == m_textures.cend() || !it->ready)
+    const auto it = m_textures.find(view);
+    if (it == m_textures.end() || !it->ready)
         return;
 
-    Texture &texture = m_textures[view];
-    texture.lastUsedFrame = m_frameIndex;
-    drawTexturedQuad(texture, rect);
+    it->lastUsedFrame = m_frameIndex;
+    drawTexturedQuad(*it, rect);
 }
 
 Gl13Renderer::Texture &Gl13Renderer::textureFor(const void *key)
@@ -206,62 +242,161 @@ Gl13Renderer::Texture &Gl13Renderer::textureFor(const void *key)
     return texture;
 }
 
-void Gl13Renderer::uploadImage(Texture &texture, const QImage &source, bool smooth)
+QSize Gl13Renderer::allocationSizeFor(const QSize &contentSize) const
 {
-    QImage image = source;
-    if (image.format() != QImage::Format_RGBA8888_Premultiplied)
-        image = image.convertToFormat(QImage::Format_RGBA8888_Premultiplied);
+    QSize allocation = contentSize;
+    if (!m_caps.npotTextures)
+        allocation = QSize(nextPowerOfTwo(contentSize.width()), nextPowerOfTwo(contentSize.height()));
+
+    if (m_caps.maxTextureSize > 0
+        && (allocation.width() > m_caps.maxTextureSize || allocation.height() > m_caps.maxTextureSize)) {
+        // Surfaces larger than one texture would need tiling, which B.QS does
+        // not do yet; clamping at least keeps the frame drawable.
+        qWarning() << "B.QS cannot hold a" << contentSize << "surface in one" << m_caps.maxTextureSize
+                   << "texture";
+        allocation = allocation.boundedTo(QSize(m_caps.maxTextureSize, m_caps.maxTextureSize));
+    }
+    return allocation;
+}
+
+void Gl13Renderer::allocate(Texture &texture, const QSize &contentSize, bool smooth)
+{
+    const QSize allocation = allocationSizeFor(contentSize);
+
+    setTexturingEnabled(true);
+    if (texture.id == 0)
+        m_gl->glGenTextures(1, &texture.id);
+    m_gl->glBindTexture(GL_TEXTURE_2D, texture.id);
+
+    const GLint filter = smooth ? GL_LINEAR : GL_NEAREST;
+    m_gl->glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, filter);
+    m_gl->glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, filter);
+    m_gl->glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+    m_gl->glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+
+    // Allocated without data: padding beyond the content is never sampled,
+    // because every B.QS draw maps texels to pixels one to one.
+    m_gl->glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, allocation.width(), allocation.height(), 0, GL_RGBA,
+                       GL_UNSIGNED_BYTE, nullptr);
+
+    texture.allocatedSize = allocation;
+    texture.contentSize = contentSize.boundedTo(allocation);
+    texture.smooth = smooth;
+    texture.ready = false;
+}
+
+void Gl13Renderer::uploadImage(Texture &texture, const QImage &source, bool smooth, const QRegion &damage)
+{
+    const bool reallocate = texture.id == 0 || texture.contentSize != source.size()
+            || texture.allocatedSize != allocationSizeFor(source.size()) || texture.smooth != smooth;
+    if (reallocate)
+        allocate(texture, source.size(), smooth);
+    else
+        m_gl->glBindTexture(GL_TEXTURE_2D, texture.id);
 
     setTexturingEnabled(true);
 
-    const bool allocate = texture.id == 0;
-    if (allocate) {
-        m_gl->glGenTextures(1, &texture.id);
-        m_gl->glBindTexture(GL_TEXTURE_2D, texture.id);
-        const GLint filter = smooth ? GL_LINEAR : GL_NEAREST;
-        m_gl->glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, filter);
-        m_gl->glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, filter);
-        m_gl->glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
-        m_gl->glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
-    } else {
-        m_gl->glBindTexture(GL_TEXTURE_2D, texture.id);
-    }
+    const QRect content(QPoint(0, 0), texture.contentSize);
+    QRegion region = damage;
+    if (reallocate || region.isEmpty())
+        region = QRegion(content);
+    else
+        region &= QRegion(content);
 
+    // A buffer that is already in the renderer's own format is uploaded
+    // straight out of the client's memory; anything else is converted one
+    // damage rectangle at a time rather than whole.
+    const bool direct = source.format() == QImage::Format_RGBA8888_Premultiplied;
     m_gl->glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
-    m_gl->glPixelStorei(GL_UNPACK_ROW_LENGTH, image.bytesPerLine() / 4);
-    if (texture.size == image.size() && !allocate) {
-        // Phase 4 turns this into a damage-driven partial upload.
-        m_gl->glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, image.width(), image.height(), GL_RGBA, GL_UNSIGNED_BYTE,
-                              image.constBits());
-    } else {
-        m_gl->glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, image.width(), image.height(), 0, GL_RGBA, GL_UNSIGNED_BYTE,
-                           image.constBits());
+    for (const QRect &rect : region) {
+        if (direct) {
+            m_gl->glPixelStorei(GL_UNPACK_ROW_LENGTH, static_cast<GLint>(source.bytesPerLine() / 4));
+            m_gl->glPixelStorei(GL_UNPACK_SKIP_PIXELS, rect.x());
+            m_gl->glPixelStorei(GL_UNPACK_SKIP_ROWS, rect.y());
+            m_gl->glTexSubImage2D(GL_TEXTURE_2D, 0, rect.x(), rect.y(), rect.width(), rect.height(), GL_RGBA,
+                                  GL_UNSIGNED_BYTE, source.constBits());
+        } else {
+            const QImage tile = source.copy(rect).convertToFormat(QImage::Format_RGBA8888_Premultiplied);
+            m_gl->glPixelStorei(GL_UNPACK_ROW_LENGTH, static_cast<GLint>(tile.bytesPerLine() / 4));
+            m_gl->glPixelStorei(GL_UNPACK_SKIP_PIXELS, 0);
+            m_gl->glPixelStorei(GL_UNPACK_SKIP_ROWS, 0);
+            m_gl->glTexSubImage2D(GL_TEXTURE_2D, 0, rect.x(), rect.y(), rect.width(), rect.height(), GL_RGBA,
+                                  GL_UNSIGNED_BYTE, tile.constBits());
+        }
     }
     m_gl->glPixelStorei(GL_UNPACK_ROW_LENGTH, 0);
+    m_gl->glPixelStorei(GL_UNPACK_SKIP_PIXELS, 0);
+    m_gl->glPixelStorei(GL_UNPACK_SKIP_ROWS, 0);
 
-    texture.size = image.size();
     texture.ready = true;
 }
 
 void Gl13Renderer::drawTexturedQuad(const Texture &texture, const QRect &rect)
 {
+    const PassList scissors = passes(rect);
+    if (scissors.isEmpty())
+        return;
+
     setTexturingEnabled(true);
     m_gl->glBindTexture(GL_TEXTURE_2D, texture.id);
     m_gl->glColor4f(1.0F, 1.0F, 1.0F, 1.0F);
 
-    const GLfloat topV = texture.originTopLeft ? 0.0F : 1.0F;
-    const GLfloat bottomV = 1.0F - topV;
+    // Only the content part of a padded texture is sampled.
+    const GLfloat maxU = texture.allocatedSize.width() > 0
+            ? GLfloat(texture.contentSize.width()) / texture.allocatedSize.width()
+            : 1.0F;
+    const GLfloat maxV = texture.allocatedSize.height() > 0
+            ? GLfloat(texture.contentSize.height()) / texture.allocatedSize.height()
+            : 1.0F;
+    const GLfloat topV = texture.originTopLeft ? 0.0F : maxV;
+    const GLfloat bottomV = texture.originTopLeft ? maxV : 0.0F;
 
-    m_gl->glBegin(GL_QUADS);
-    m_gl->glTexCoord2f(0.0F, topV);
-    m_gl->glVertex2f(rect.left(), rect.top());
-    m_gl->glTexCoord2f(1.0F, topV);
-    m_gl->glVertex2f(rect.right() + 1, rect.top());
-    m_gl->glTexCoord2f(1.0F, bottomV);
-    m_gl->glVertex2f(rect.right() + 1, rect.bottom() + 1);
-    m_gl->glTexCoord2f(0.0F, bottomV);
-    m_gl->glVertex2f(rect.left(), rect.bottom() + 1);
-    m_gl->glEnd();
+    for (const QRect &scissor : scissors) {
+        setScissor(scissor);
+        m_gl->glBegin(GL_QUADS);
+        m_gl->glTexCoord2f(0.0F, topV);
+        m_gl->glVertex2f(rect.left(), rect.top());
+        m_gl->glTexCoord2f(maxU, topV);
+        m_gl->glVertex2f(rect.right() + 1, rect.top());
+        m_gl->glTexCoord2f(maxU, bottomV);
+        m_gl->glVertex2f(rect.right() + 1, rect.bottom() + 1);
+        m_gl->glTexCoord2f(0.0F, bottomV);
+        m_gl->glVertex2f(rect.left(), rect.bottom() + 1);
+        m_gl->glEnd();
+    }
+}
+
+Gl13Renderer::PassList Gl13Renderer::passes(const QRect &target) const
+{
+    PassList result;
+    const QRect effective = m_clip.isNull() ? target : target & m_clip;
+    if (effective.isEmpty())
+        return result;
+
+    for (const QRect &rect : m_repaint) {
+        const QRect scissor = rect & effective;
+        if (!scissor.isEmpty())
+            result.append(scissor);
+    }
+    return result;
+}
+
+void Gl13Renderer::setScissor(const QRect &rect)
+{
+    if (!m_scissorEnabled) {
+        m_gl->glEnable(GL_SCISSOR_TEST);
+        m_scissorEnabled = true;
+    }
+
+    // Scissor coordinates are physical pixels measured from the bottom left. A
+    // clip is rounded outwards: rounding it to the nearest pixel would shave a
+    // column off the content and leave a seam at fractional scale factors.
+    const qreal scale = m_devicePixelRatio;
+    const int left = qFloor(rect.x() * scale);
+    const int right = qCeil((rect.x() + rect.width()) * scale);
+    const int bottom = qFloor((m_logicalSize.height() - rect.y() - rect.height()) * scale);
+    const int top = qCeil((m_logicalSize.height() - rect.y()) * scale);
+    m_gl->glScissor(left, bottom, right - left, top - bottom);
 }
 
 void Gl13Renderer::setTexturingEnabled(bool enabled)

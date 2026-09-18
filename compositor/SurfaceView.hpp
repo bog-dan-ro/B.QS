@@ -45,6 +45,14 @@ public:
 
     QPoint mapToSurface(const QPoint &outputPosition) const;
     bool hasContent() const;
+    /*!
+     * True only when the client's current buffer provably has no alpha.
+     *
+     * Wayland's opaque region is not exposed by the Qt compositor API, so B.QS
+     * infers opacity from the buffer format instead. It is used for occlusion,
+     * where claiming too little only costs a little fill.
+     */
+    bool isOpaque();
     bool acceptsInputAt(const QPoint &outputPosition) const;
 
 private:

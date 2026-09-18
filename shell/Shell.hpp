@@ -6,6 +6,7 @@
 #include <QObject>
 #include <QPointer>
 #include <QRect>
+#include <QRegion>
 
 class QKeyEvent;
 
@@ -42,6 +43,8 @@ public:
     {
         ShellWidget *widget = nullptr;
         QRect geometry;
+        //! Shell layers fill every pixel of their rectangle, so they occlude.
+        bool opaque = true;
     };
 
     Shell(wm::WindowManager *windowManager, const QString &waylandSocket, QObject *parent = nullptr);
@@ -51,6 +54,8 @@ public:
 
     //! Bottom to top; only the layers that are currently on screen.
     QList<Layer> layers() const;
+    //! The output region the shell has dirtied, cleared as it is read.
+    QRegion takeDamage();
 
     bool handlePointerPress(const QPoint &position, Qt::MouseButton button);
     bool handlePointerMove(const QPoint &position);
@@ -72,6 +77,7 @@ private:
     enum class MenuCorner { TopLeft, TopRight };
 
     void relayout();
+    void addDamage(const QRegion &region);
     void syncWindowList();
     void openMenu(const QPoint &anchor, MenuCorner corner);
     void closeMenu();
@@ -94,6 +100,7 @@ private:
     bool m_menuVisible = false;
     bool m_desktopMenuPending = false;
 
+    QRegion m_damage;
     QPointer<QWidget> m_pointerTarget;
     ShellWidget *m_pointerLayer = nullptr;
     ShellWidget *m_hoverLayer = nullptr;

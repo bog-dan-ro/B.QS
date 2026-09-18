@@ -1,5 +1,6 @@
 #include "compositor/SurfaceView.hpp"
 
+#include <QWaylandBufferRef>
 #include <QWaylandSurface>
 #include <QWaylandXdgShell>
 
@@ -76,6 +77,16 @@ QPoint SurfaceView::mapToSurface(const QPoint &outputPosition) const
 bool SurfaceView::hasContent() const
 {
     return surface() && surface()->hasContent() && !surface()->destinationSize().isEmpty();
+}
+
+bool SurfaceView::isOpaque()
+{
+    const QWaylandBufferRef buffer = currentBuffer();
+    if (!buffer.hasContent() || !buffer.isSharedMemory())
+        return false;
+
+    const QImage image = buffer.image();
+    return !image.isNull() && !image.hasAlphaChannel();
 }
 
 bool SurfaceView::acceptsInputAt(const QPoint &outputPosition) const

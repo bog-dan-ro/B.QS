@@ -4,6 +4,7 @@
 #include "wm/Window.hpp"
 
 #include <QDebug>
+#include <QWaylandSurface>
 #include <QWaylandXdgShell>
 
 namespace bqs::wm {
@@ -88,6 +89,8 @@ void WindowManager::removeWindow(Window *window)
     if (m_grabWindow == window)
         cancelInteraction();
 
+    m_damage |= QRegion(window->frameRect());
+
     if (m_activeWindow == window) {
         m_activeWindow = nullptr;
         activate(m_windows.isEmpty() ? nullptr : m_windows.last());
@@ -102,6 +105,12 @@ SurfaceView *WindowManager::addPopup(QWaylandXdgPopup *popup)
 {
     auto *view = new SurfaceView(popup, this);
     m_popups.append(view);
+    if (QWaylandSurface *surface = view->surface()) {
+        connect(surface, &QWaylandSurface::redraw, this, [this, view] {
+            m_damage |= QRegion(view->surfaceRect());
+            emit damaged();
+        });
+    }
     emit damaged();
     return view;
 }
@@ -111,6 +120,7 @@ void WindowManager::removePopup(SurfaceView *view)
     if (!m_popups.removeOne(view))
         return;
 
+    m_damage |= QRegion(view->surfaceRect());
     view->deleteLater();
     emit damaged();
 }
@@ -149,6 +159,9 @@ void WindowManager::activate(Window *window)
     if (window)
         window->setActive(true);
 
+    if (window)
+        m_damage |= QRegion(window->frameRect());
+
     emit keyboardFocusRequested(window ? window->view() : nullptr);
     emit activeWindowChanged(window);
     emit windowListChanged();
@@ -162,6 +175,7 @@ void WindowManager::raise(Window *window)
 
     if (m_windows.removeOne(window)) {
         m_windows.append(window);
+        m_damage |= QRegion(window->frameRect());
         emit damaged();
     }
 }
@@ -302,6 +316,15 @@ void WindowManager::updateForFrame()
         window->flushConfigure();
 }
 
+QRegion WindowManager::takeDamage()
+{
+    QRegion result = m_damage;
+    m_damage = QRegion();
+    for (Window *window : std::as_const(m_windows))
+        result |= window->takeDamage();
+    return result;
+}
+
 void WindowManager::beginMove(Window *window, const QPoint &position)
 {
     if (!window)
@@ -410,8 +433,13 @@ void WindowManager::updatePopupPositions()
             continue;
 
         const SurfaceView *parent = viewForXdgSurface(popup->parentXdgSurface());
-        if (parent)
-            view->setWindowPosition(parent->windowPosition() + popup->unconstrainedPosition());
+        if (!parent)
+            continue;
+
+        const QRect previous = view->surfaceRect();
+        view->setWindowPosition(parent->windowPosition() + popup->unconstrainedPosition());
+        if (view->surfaceRect() != previous)
+            m_damage |= QRegion(previous) | QRegion(view->surfaceRect());
     }
 }
 

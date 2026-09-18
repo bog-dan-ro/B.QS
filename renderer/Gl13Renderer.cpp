@@ -99,6 +99,10 @@ bool Gl13Renderer::initialize()
             // has to be testable on hardware that does.
             && !qEnvironmentVariableIsSet("BQS_FORCE_POT");
     m_clearWithQuad = !qEnvironmentVariableIsEmpty("BQS_NO_CLEAR");
+    // BQS_NO_PACKED_UPLOAD goes back to converting client buffers on the CPU,
+    // for measuring what the packed upload is worth on a given driver.
+    m_uploadPacked = qEnvironmentVariableIsEmpty("BQS_NO_PACKED_UPLOAD")
+            && (glVersion() >= qMakePair(1, 2) || hasExtension("GL_EXT_bgra"));
     m_caps.textureRectangle =
         hasExtension("GL_ARB_texture_rectangle") || hasExtension("GL_NV_texture_rectangle");
     glGetIntegerv(GL_MAX_TEXTURE_SIZE, &m_caps.maxTextureSize);
@@ -406,18 +410,39 @@ void Gl13Renderer::uploadImage(Texture &texture, const QImage &source, bool smoo
     else
         region &= QRegion(content);
 
-    // A buffer that is already in the renderer's own format is uploaded
-    // straight out of the client's memory; anything else is converted one
-    // damage rectangle at a time rather than whole.
-    const bool direct = source.format() == QImage::Format_RGBA8888_Premultiplied;
+    /*
+     * A buffer whose pixels OpenGL can read as they lie is uploaded straight out
+     * of the client's memory; anything else is converted one damage rectangle at
+     * a time rather than whole.
+     *
+     * Two layouts qualify. RGBA8888 is byte-ordered, so GL_RGBA/GL_UNSIGNED_BYTE
+     * reads it on either endianness - that is what B.QS renders its own images
+     * in. Clients send neither: wl_shm's XRGB8888 and ARGB8888 arrive as Qt's
+     * RGB32 and ARGB32, which are a host-order 0xAARRGGBB word, and that is
+     * exactly what GL_BGRA with GL_UNSIGNED_INT_8_8_8_8_REV means - the packed
+     * type is defined on the word, not on its bytes, so it needs no endianness
+     * case of its own. Converting those to RGBA8888 first cost 7% of the frame
+     * on the XVR-1200, all of it in Qt's pixel loop.
+     */
+    GLenum format = GL_RGBA;
+    GLenum type = GL_UNSIGNED_BYTE;
+    bool direct = source.format() == QImage::Format_RGBA8888_Premultiplied;
+    if (!direct && m_uploadPacked
+        && (source.format() == QImage::Format_ARGB32_Premultiplied
+            || source.format() == QImage::Format_RGB32)) {
+        direct = true;
+        format = GL_BGRA;
+        type = GL_UNSIGNED_INT_8_8_8_8_REV;
+    }
+
     glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
     for (const QRect &rect : region) {
         if (direct) {
             glPixelStorei(GL_UNPACK_ROW_LENGTH, static_cast<GLint>(source.bytesPerLine() / 4));
             glPixelStorei(GL_UNPACK_SKIP_PIXELS, rect.x());
             glPixelStorei(GL_UNPACK_SKIP_ROWS, rect.y());
-            glTexSubImage2D(GL_TEXTURE_2D, 0, rect.x(), rect.y(), rect.width(), rect.height(), GL_RGBA,
-                                  GL_UNSIGNED_BYTE, source.constBits());
+            glTexSubImage2D(GL_TEXTURE_2D, 0, rect.x(), rect.y(), rect.width(), rect.height(), format,
+                                  type, source.constBits());
         } else {
             const QImage tile = source.copy(rect).convertToFormat(QImage::Format_RGBA8888_Premultiplied);
             glPixelStorei(GL_UNPACK_ROW_LENGTH, static_cast<GLint>(tile.bytesPerLine() / 4));

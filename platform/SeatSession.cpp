@@ -16,8 +16,7 @@ void logSeat(libseat_log_level level, const char *format, va_list args)
     if (level > LIBSEAT_LOG_LEVEL_INFO)
         return;
 
-    QString message;
-    message.vasprintf(format, args);
+    const QString message = QString::vasprintf(format, args);
     qInfo().noquote() << "B.QS seat:" << message.trimmed();
 }
 

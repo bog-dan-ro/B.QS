@@ -1,5 +1,6 @@
 #pragma once
 
+#include "renderer/DrawPrimitives.hpp"
 #include "renderer/RendererCaps.hpp"
 
 #include <QColor>
@@ -64,6 +65,15 @@ public:
     void clearClip();
 
     void drawSolidRect(const QRect &rect, const QColor &color);
+    /*!
+     * Fill several rectangles in one draw.
+     *
+     * Every glEnd() on this hardware is a command stream of its own, packed by
+     * the CPU and handed to the kernel, so a window frame drawn as its twenty
+     * separate coloured strips costs twenty submissions. Fixed-function OpenGL
+     * takes a colour per vertex, so the whole frame is one block of quads.
+     */
+    void drawSolidRects(const ColoredRectList &rects);
 
     /*!
      * Draw a cached image. \a key identifies the cache entry and \a revision

@@ -95,7 +95,14 @@ QRect Window::bodyRect() const
 
 QRect Window::tabRect() const
 {
-    return m_decoration->tabRect(clientRect(), title());
+    const QRect client = clientRect();
+    const QString currentTitle = title();
+    if (m_tabRect.isNull() || m_tabRectClient != client || m_tabRectTitle != currentTitle) {
+        m_tabRectClient = client;
+        m_tabRectTitle = currentTitle;
+        m_tabRect = m_decoration->tabRect(client, currentTitle);
+    }
+    return m_tabRect;
 }
 
 bool Window::isActive() const

@@ -111,10 +111,11 @@ Qt::CursorShape cursorShapeForEdges(Qt::Edges edges)
     return Qt::ArrowCursor;
 }
 
-Decoration::Decoration(const QFont &titleFont) : m_titleFont(titleFont)
+Decoration::Decoration(const QFont &titleFont) : m_titleFont(titleFont), m_titleMetrics(titleFont)
 {
     m_titleFont.setBold(true);
-    m_tabHeight = qMax(25, QFontMetrics(m_titleFont).height() + 7);
+    m_titleMetrics = QFontMetrics(m_titleFont);
+    m_tabHeight = qMax(25, m_titleMetrics.height() + 7);
 }
 
 const QFont &Decoration::titleFont() const
@@ -165,7 +166,7 @@ int Decoration::tabWidth(const QString &title, int frameWidth) const
 {
     const int buttons = 2 * buttonSizeFor(m_tabHeight);
     const int furniture = 2 * kTabMargin + buttons + 2 * kTabGap + kTabTrailingSpace;
-    const int natural = furniture + kTitleSlack + QFontMetrics(m_titleFont).horizontalAdvance(title);
+    const int natural = furniture + kTitleSlack + m_titleMetrics.horizontalAdvance(title);
     return qBound(1, qMax(natural, furniture), qMax(1, frameWidth));
 }
 

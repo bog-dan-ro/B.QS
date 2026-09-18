@@ -418,6 +418,37 @@ void Gl13Renderer::uploadImage(Texture &texture, const QImage &source, bool smoo
     texture.ready = true;
 }
 
+void Gl13Renderer::drawSolidRects(const ColoredRectList &rects)
+{
+    if (!m_initialized || rects.isEmpty())
+        return;
+
+    QRect bounds;
+    for (const ColoredRect &rect : rects)
+        bounds |= rect.rect;
+
+    const PassList scissors = passes(bounds);
+    if (scissors.isEmpty())
+        return;
+
+    setTexturingEnabled(false);
+    for (const QRect &scissor : scissors) {
+        setScissor(scissor);
+        glBegin(GL_QUADS);
+        for (const ColoredRect &rect : rects) {
+            if (rect.rect.isEmpty() || !rect.rect.intersects(scissor))
+                continue;
+            glColor4f(rect.color.redF(), rect.color.greenF(), rect.color.blueF(),
+                      rect.color.alphaF());
+            glVertex2f(rect.rect.left(), rect.rect.top());
+            glVertex2f(rect.rect.right() + 1, rect.rect.top());
+            glVertex2f(rect.rect.right() + 1, rect.rect.bottom() + 1);
+            glVertex2f(rect.rect.left(), rect.rect.bottom() + 1);
+        }
+        glEnd();
+    }
+}
+
 void Gl13Renderer::drawTexturedQuad(const Texture &texture, const QRect &rect, const QRectF &source)
 {
     const PassList scissors = passes(rect);

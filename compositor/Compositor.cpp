@@ -251,8 +251,7 @@ void Compositor::render(Gl13Renderer *renderer, const QSize &logicalSize, qreal 
     for (wm::Window *window : std::as_const(visible)) {
         SurfaceView *view = window->view();
         const QRect clientRect = window->clientRect();
-        for (const deco::ColoredRect &border : m_decoration->borderRects(clientRect))
-            renderer->drawSolidRect(border.rect, border.color);
+        renderer->drawSolidRects(m_decoration->borderRects(clientRect));
         renderer->drawImage(window, window->tabImage(devicePixelRatio), window->tabRevision(),
                             window->tabRect());
 

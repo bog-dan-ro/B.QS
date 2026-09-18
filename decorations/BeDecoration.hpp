@@ -1,7 +1,10 @@
 #pragma once
 
+#include "renderer/DrawPrimitives.hpp"
+
 #include <QColor>
 #include <QFont>
+#include <QFontMetrics>
 #include <QImage>
 #include <QMargins>
 #include <QRect>
@@ -40,14 +43,9 @@ Qt::CursorShape cursorShape(Region region);
 //! The cursor shape for an in-progress resize along \a edges.
 Qt::CursorShape cursorShapeForEdges(Qt::Edges edges);
 
-struct ColoredRect
-{
-    QRect rect;
-    QColor color;
-};
-
 //! Solid rectangles are the only thing the frame needs besides the tab image.
-using RectList = QVarLengthArray<ColoredRect, 32>;
+using ColoredRect = bqs::ColoredRect;
+using RectList = bqs::ColoredRectList;
 
 /*!
  * BeOS-inspired window frame: geometry, hit-testing and painting.
@@ -97,6 +95,9 @@ public:
 
 private:
     QFont m_titleFont;
+    // Measuring the title is on the frame path, and constructing a QFontMetrics
+    // means a font engine lookup every time.
+    QFontMetrics m_titleMetrics;
     int m_tabHeight = 25;
 };
 

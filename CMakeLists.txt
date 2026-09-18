@@ -73,6 +73,7 @@ qt_add_executable(bqs
     platform/backend/NestedWindow.hpp
     platform/input/LibinputSeat.cpp
     platform/input/LibinputSeat.hpp
+    renderer/DrawPrimitives.hpp
     renderer/Gl13Renderer.cpp
     renderer/Gl13Renderer.hpp
     renderer/RendererCaps.hpp

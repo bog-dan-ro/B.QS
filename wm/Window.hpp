@@ -129,6 +129,12 @@ private:
     QRegion m_contentDamage;
     bool m_committed = false;
 
+    // tabRect() is asked for several times a frame - occlusion, damage and the
+    // draw itself - and each answer costs a title measurement.
+    mutable QRect m_tabRect;
+    mutable QRect m_tabRectClient;
+    mutable QString m_tabRectTitle;
+
     QImage m_tabImage;
     quint64 m_tabRevision = 0;
     QString m_tabTitle;

@@ -154,6 +154,15 @@ consuming it in a spin. The same applies to any blocking the driver does on
 B.QS's behalf: a swap that waits for vblank, a clear that waits for a drain, a
 texture upload that waits for the engine.
 
+**The driver now does this.** `wc_ring_drain()` keeps a short spin - the engine
+is usually within tens of microseconds of done, and sleeping on the first poll
+costs more than it saves - and then sleeps, on the ring's completion interrupt
+and on a bounded poll for the rasterizer. Measured on a 1920x1080 fill arm: the
+frame rate is unchanged and the client's CPU time falls from 15.0 s to 0.65 s for
+the same 15 s of drawing. The drag itself has not been re-profiled against this;
+it is the measurement that opened the question and should be the one that closes
+it.
+
 ## Optional capabilities
 
 The renderer may use the following when available:

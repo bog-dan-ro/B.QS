@@ -21,6 +21,7 @@ class QKeyEvent;
 namespace bqs {
 
 class Gl13Renderer;
+class LinuxDmabuf;
 class SurfaceView;
 
 namespace shell {
@@ -70,6 +71,7 @@ protected:
     QWaylandSeat *createSeat() override;
 
 private:
+    void enableAcceleratedClients();
     void handleToplevelCreated(QWaylandXdgToplevel *toplevel, QWaylandXdgSurface *xdgSurface);
     void handlePopupCreated(QWaylandXdgPopup *popup, QWaylandXdgSurface *xdgSurface);
     void forwardPointerMove(const QPoint &position);
@@ -78,6 +80,7 @@ private:
     QWaylandOutput *m_output = nullptr;
     QWaylandXdgShell *m_xdgShell = nullptr;
     QWaylandXdgDecorationManagerV1 *m_xdgDecoration = nullptr;
+    LinuxDmabuf *m_linuxDmabuf = nullptr;
     std::unique_ptr<deco::Decoration> m_decoration;
     wm::WindowManager *m_windowManager = nullptr;
     shell::Shell *m_shell = nullptr;

@@ -64,13 +64,39 @@ GL texture/resource
 B.QS composition
 ```
 
-For this path, B.QS should expect support equivalent to:
+For this path, B.QS requires:
 
 - `EGL_KHR_image_base`
 - `EGL_EXT_image_dma_buf_import`
+- `EGL_EXT_image_dma_buf_import_modifiers` (for the modifier lists a client needs to allocate a buffer the compositor can read)
 - `GL_OES_EGL_image`
+- `EGL_EXT_device_query` together with `EGL_EXT_device_drm_render_node`, to name the DRM device a client should allocate on
 
-The exact Mesa implementation may expose equivalent functionality through compatible extensions or integration mechanisms, but the compositor-facing abstraction should remain standard EGL/GL where possible.
+and it must implement `zwp_linux_dmabuf_v1` itself, including the version 4
+feedback interface.
+
+### Why the compositor owns the protocol
+
+This was measured, not assumed, on Mesa 26.1:
+
+- **`EGL_WL_bind_wayland_display` no longer exists.** Mesa removed it along with
+  `wl_drm`. It is the *only* way Qt's compositor can accept an accelerated
+  client buffer, so on a current Mesa `QWaylandBufferRef` never reports anything
+  but shared memory, whatever the GPU is.
+- **The version 4 feedback interface is not optional.** Without `wl_drm` there is
+  no other way for a client to learn which DRM device to render on. A compositor
+  that advertises only version 3 leaves Mesa with `fd -1`, and the client falls
+  back to shared memory with `MESA-LOADER: failed to retrieve device
+  information`.
+- A format table alone is not enough: the `main_device` and
+  `tranche_target_device` events are what actually name the GPU.
+
+B.QS therefore implements `zwp_linux_dmabuf_v1` version 4 in
+`compositor/LinuxDmabuf`, imports the result with
+`EGL_EXT_image_dma_buf_import` in `platform/DmabufImport`, and hands the buffers
+to Qt's surface machinery through a client buffer integration of its own. That
+integration is the one place B.QS uses Qt private API, because Qt offers no
+public way to register one; see `compositor/DmabufClientBuffer.hpp`.
 
 ---
 
@@ -78,12 +104,28 @@ The exact Mesa implementation may expose equivalent functionality through compat
 
 These are not required for correctness, but are highly desirable for minimizing memory bandwidth and unnecessary redraws:
 
-- `EGL_EXT_buffer_age`
+- `EGL_EXT_buffer_age`, or `GLX_EXT_buffer_age` on an X11 development host
 - `EGL_KHR_swap_buffers_with_damage`
 
 They allow B.QS to preserve previous framebuffer contents and redraw only accumulated damage when the platform supports it.
 
 A static desktop should ideally perform no composition work when there is no damage.
+
+State of both, measured:
+
+- **Buffer age works and is used.** `platform/BufferAge` resolves either
+  extension at run time; without one the whole output is repainted. A full
+  repaint has to cover as many frames as the swap chain is deep - four, for
+  Mesa's DRI3 - because one full frame only initialises one of its buffers.
+- **Swap-with-damage is out of reach in the nested backend.** Qt owns the swap
+  inside `QOpenGLWindow`, so there is nowhere to pass a damage region. It
+  belongs to the DRM/KMS backend, which will own presentation outright.
+- **`wp_viewporter` is deliberately not advertised.** Offering it makes toolkits
+  enable a display-scaling path - SDL does - and B.QS does not scale surfaces;
+  fractional scaling is an explicit non-goal. The renderer already samples a
+  viewport source rectangle, so the protocol can be turned on as soon as the
+  compositor handles the destination side. `zxdg_output_manager_v1` is
+  advertised: clients ask for it, and it only reports geometry.
 
 ---
 
@@ -168,7 +210,14 @@ struct RendererCaps {
 };
 ```
 
-The exact structure may evolve, but the principle should remain the same.
+The exact structure may evolve, but the principle should remain the same. What
+`renderer/RendererCaps.hpp` carries today is the subset the renderer acts on:
+`npotTextures`, `textureRectangle`, `maxTextureSize`, `bufferAge` and
+`bufferImport`. The rest arrive with the phase that can honour them -
+`directScanout` and `outputModeSwitching` with the DRM/KMS backend.
+
+`BQS_FORCE_POT=1` clears `npotTextures`, so the padded-texture path the
+XVR-1200 will take can be exercised on hardware that does not need it.
 
 ## Driver implementation details
 

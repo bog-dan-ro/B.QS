@@ -6,6 +6,7 @@
 #include <QImage>
 #include <QOpenGLContext>
 #include <QOpenGLFunctions_1_3>
+#include <QOpenGLTexture>
 #include <QOpenGLVersionFunctionsFactory>
 #include <QWaylandBufferRef>
 #include <QWaylandSurface>
@@ -202,10 +203,17 @@ void Gl13Renderer::syncSurface(SurfaceView *view)
         return;
     }
     if (!buffer.isSharedMemory()) {
-        // dma-buf/EGLImage import is Phase 5.
-        qWarning() << "B.QS rejected a non-wl_shm client buffer";
-        destroyTexture(texture);
+        // An accelerated client's buffer already lives in GPU memory: it is
+        // imported as a texture rather than read back and uploaded.
+        if (!importBuffer(texture, buffer))
+            destroyTexture(texture);
         return;
+    }
+
+    if (!texture.owned) {
+        // The client went from a GPU buffer back to shared memory.
+        texture = {};
+        texture.lastUsedFrame = m_frameIndex;
     }
 
     const QImage image = buffer.image();
@@ -222,7 +230,50 @@ void Gl13Renderer::syncSurface(SurfaceView *view)
     texture.originTopLeft = buffer.origin() == QWaylandSurface::OriginTopLeft;
 }
 
-void Gl13Renderer::drawSurface(SurfaceView *view, const QRect &rect)
+bool Gl13Renderer::importBuffer(Texture &texture, const QWaylandBufferRef &buffer)
+{
+    QOpenGLTexture *imported = const_cast<QWaylandBufferRef &>(buffer).toOpenGLTexture();
+    if (!imported || imported->textureId() == 0) {
+        qWarning() << "B.QS could not import an accelerated client buffer; the platform has no "
+                      "client buffer integration";
+        return false;
+    }
+    if (imported->target() != QOpenGLTexture::Target2D) {
+        qWarning() << "B.QS can only sample a two-dimensional imported texture, not target"
+                   << imported->target();
+        return false;
+    }
+
+    if (texture.owned && texture.id != 0)
+        m_gl->glDeleteTextures(1, &texture.id);
+
+    const bool adopted = texture.id != imported->textureId();
+    texture.id = imported->textureId();
+    texture.owned = false;
+    texture.contentSize = buffer.size();
+    texture.allocatedSize = buffer.size();
+    texture.originTopLeft = buffer.origin() == QWaylandSurface::OriginTopLeft;
+    texture.ready = true;
+
+    if (adopted) {
+        // The filters are the importing client's business, not ours, but a
+        // texture without a usable minification filter samples as black.
+        setTexturingEnabled(true);
+        m_gl->glBindTexture(GL_TEXTURE_2D, texture.id);
+        m_gl->glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+        m_gl->glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+        m_gl->glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+        m_gl->glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+    }
+
+    if (!m_caps.bufferImport) {
+        m_caps.bufferImport = true;
+        qInfo() << "B.QS imports accelerated client buffers; no copy is made";
+    }
+    return true;
+}
+
+void Gl13Renderer::drawSurface(SurfaceView *view, const QRect &rect, const QRectF &source)
 {
     if (!m_gl || !view || rect.isEmpty())
         return;
@@ -232,7 +283,7 @@ void Gl13Renderer::drawSurface(SurfaceView *view, const QRect &rect)
         return;
 
     it->lastUsedFrame = m_frameIndex;
-    drawTexturedQuad(*it, rect);
+    drawTexturedQuad(*it, rect, source);
 }
 
 Gl13Renderer::Texture &Gl13Renderer::textureFor(const void *key)
@@ -331,36 +382,38 @@ void Gl13Renderer::uploadImage(Texture &texture, const QImage &source, bool smoo
     texture.ready = true;
 }
 
-void Gl13Renderer::drawTexturedQuad(const Texture &texture, const QRect &rect)
+void Gl13Renderer::drawTexturedQuad(const Texture &texture, const QRect &rect, const QRectF &source)
 {
     const PassList scissors = passes(rect);
-    if (scissors.isEmpty())
+    if (scissors.isEmpty() || texture.allocatedSize.isEmpty())
         return;
 
     setTexturingEnabled(true);
     m_gl->glBindTexture(GL_TEXTURE_2D, texture.id);
     m_gl->glColor4f(1.0F, 1.0F, 1.0F, 1.0F);
 
-    // Only the content part of a padded texture is sampled.
-    const GLfloat maxU = texture.allocatedSize.width() > 0
-            ? GLfloat(texture.contentSize.width()) / texture.allocatedSize.width()
-            : 1.0F;
-    const GLfloat maxV = texture.allocatedSize.height() > 0
-            ? GLfloat(texture.contentSize.height()) / texture.allocatedSize.height()
-            : 1.0F;
-    const GLfloat topV = texture.originTopLeft ? 0.0F : maxV;
-    const GLfloat bottomV = texture.originTopLeft ? maxV : 0.0F;
+    // Texture coordinates are relative to the allocated size, which is larger
+    // than the content when the texture had to be padded to a power of two.
+    const QRectF content = source.isEmpty() ? QRectF(QPointF(0, 0), QSizeF(texture.contentSize))
+                                            : source.intersected(QRectF(QPointF(0, 0),
+                                                                        QSizeF(texture.contentSize)));
+    const GLfloat left = GLfloat(content.left() / texture.allocatedSize.width());
+    const GLfloat right = GLfloat(content.right() / texture.allocatedSize.width());
+    const GLfloat near = GLfloat(content.top() / texture.allocatedSize.height());
+    const GLfloat far = GLfloat(content.bottom() / texture.allocatedSize.height());
+    const GLfloat topV = texture.originTopLeft ? near : far;
+    const GLfloat bottomV = texture.originTopLeft ? far : near;
 
     for (const QRect &scissor : scissors) {
         setScissor(scissor);
         m_gl->glBegin(GL_QUADS);
-        m_gl->glTexCoord2f(0.0F, topV);
+        m_gl->glTexCoord2f(left, topV);
         m_gl->glVertex2f(rect.left(), rect.top());
-        m_gl->glTexCoord2f(maxU, topV);
+        m_gl->glTexCoord2f(right, topV);
         m_gl->glVertex2f(rect.right() + 1, rect.top());
-        m_gl->glTexCoord2f(maxU, bottomV);
+        m_gl->glTexCoord2f(right, bottomV);
         m_gl->glVertex2f(rect.right() + 1, rect.bottom() + 1);
-        m_gl->glTexCoord2f(0.0F, bottomV);
+        m_gl->glTexCoord2f(left, bottomV);
         m_gl->glVertex2f(rect.left(), rect.bottom() + 1);
         m_gl->glEnd();
     }
@@ -413,7 +466,7 @@ void Gl13Renderer::setTexturingEnabled(bool enabled)
 
 void Gl13Renderer::destroyTexture(Texture &texture)
 {
-    if (texture.id != 0 && m_gl)
+    if (texture.owned && texture.id != 0 && m_gl)
         m_gl->glDeleteTextures(1, &texture.id);
 
     const quint64 lastUsedFrame = texture.lastUsedFrame;

@@ -5,6 +5,7 @@
 #include <QColor>
 #include <QHash>
 #include <QRect>
+#include <QRectF>
 #include <QRegion>
 #include <QSize>
 #include <QVarLengthArray>
@@ -12,6 +13,7 @@
 
 class QImage;
 class QOpenGLFunctions_1_3;
+class QWaylandBufferRef;
 
 namespace bqs {
 
@@ -68,7 +70,14 @@ public:
 
     //! Latch the client's newest buffer and upload its damage. Once per frame.
     void syncSurface(SurfaceView *view);
-    void drawSurface(SurfaceView *view, const QRect &rect);
+    /*!
+     * Draw a client surface into \a rect.
+     *
+     * \a source is the part of the buffer to sample, in buffer pixels, which is
+     * what a client using wp_viewport asks for; an empty rectangle means all of
+     * it.
+     */
+    void drawSurface(SurfaceView *view, const QRect &rect, const QRectF &source = QRectF());
 
 private:
     struct Texture
@@ -82,6 +91,8 @@ private:
         bool ready = false;
         bool originTopLeft = true;
         bool smooth = false;
+        //! False for a texture imported from a client, which B.QS must not free.
+        bool owned = true;
         quint64 lastUsedFrame = 0;
     };
 
@@ -91,7 +102,9 @@ private:
     QSize allocationSizeFor(const QSize &contentSize) const;
     void allocate(Texture &texture, const QSize &contentSize, bool smooth);
     void uploadImage(Texture &texture, const QImage &source, bool smooth, const QRegion &damage);
-    void drawTexturedQuad(const Texture &texture, const QRect &rect);
+    //! Adopt a client's GPU buffer as a texture, without copying it.
+    bool importBuffer(Texture &texture, const QWaylandBufferRef &buffer);
+    void drawTexturedQuad(const Texture &texture, const QRect &rect, const QRectF &source = QRectF());
     //! The scissor rectangles a draw into \a target has to be repeated for.
     PassList passes(const QRect &target) const;
     void setScissor(const QRect &rect);

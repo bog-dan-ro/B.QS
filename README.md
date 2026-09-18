@@ -42,6 +42,15 @@ The current implementation covers Phases 1 to 3: the Wayland server itself, a wi
 - `wl_shm` partial uploads: only the damaged rectangles reach `glTexSubImage2D`, straight out of the client's memory when its format already matches, converted one rectangle at a time when it does not;
 - occlusion: a window whose decoration and client area are entirely covered by opaque pixels above it is not drawn. Only provable opacity counts - B.QS's own frame, a shell layer, and a client buffer without an alpha channel.
 
+**Phase 5** makes accelerated clients work:
+
+- `zwp_linux_dmabuf_v1`, implemented by B.QS itself. Qt's compositor can only take an accelerated buffer through `EGL_WL_bind_wayland_display`, which Mesa has removed along with `wl_drm`, so without this there is no accelerated path at all on a current Mesa. Version 4 including the feedback interface, because that is how a client learns which DRM device to render on;
+- import rather than copy: the client's dma-buf becomes an EGLImage bound to a texture name, so composition samples the memory the client rendered into. Nothing is read back;
+- `zxdg_output_manager_v1`, which toolkits ask for. `wp_viewporter` is deliberately not advertised - see [`requirements.md`](requirements.md);
+- buffer age was already done in Phase 4; swap-with-damage is not reachable while Qt owns the swap, and waits for the DRM/KMS backend.
+
+Tested with `weston-simple-egl` and with an SDL2 client drawing through legacy fixed-function OpenGL, both windowed, both zero-copy, on an AMD GPU through a nested weston host.
+
 `BQS_DAMAGE_DEBUG=1` logs the damage and repaint region of every frame, and `BQS_FULL_REPAINT=1` turns the whole optimisation off.
 
 The colours and metrics of all of this are measured rather than invented; see [`reference/README.md`](reference/README.md) for the sampled values and the files they came from.
@@ -62,10 +71,11 @@ WAYLAND_DISPLAY=bqs-0 weston-simple-shm
 
 Use `QT_QPA_PLATFORM=xcb` instead when nesting the compositor in an X11 session. Applications started from the Be menu need no environment of their own: B.QS sets one for them.
 
-Known gaps at the end of Phase 4, all of them deliberately left to a later phase:
+Known gaps at the end of Phase 5, all of them deliberately left to a later phase:
 
 - a surface larger than one texture is clamped rather than tiled;
-- only `wl_shm` buffers are accepted; dma-buf import is Phase 5;
+- the dma-buf client buffer integration uses Qt private API, which ties B.QS to a Qt patch version; the DRM/KMS backend will not need it;
+- `wp_viewporter` and surface scaling are not implemented;
 - subsurfaces are not composited, and popups are always drawn above every window rather than above their own parent;
 - a client that does not implement `xdg-decoration` (weston-terminal, for instance) still draws its own frame inside the B.QS one;
 - dragging the tab of a maximized window moves it without unmaximizing it;

@@ -3,6 +3,9 @@
 
 #include <QApplication>
 #include <QSurfaceFormat>
+#include <QtPlugin>
+
+Q_IMPORT_PLUGIN(BqsDmabufIntegrationPlugin)
 
 int main(int argc, char *argv[])
 {

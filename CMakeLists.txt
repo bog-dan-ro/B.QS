@@ -3,7 +3,8 @@ cmake_minimum_required(VERSION 3.25...4.3.4)
 project(BQS
     VERSION 0.1.0
     DESCRIPTION "BeOS-inspired Qt Wayland shell/compositor"
-    LANGUAGES CXX
+    # C as well as C++: wayland-scanner emits the protocol marshalling in C.
+    LANGUAGES C CXX
 )
 
 set(CMAKE_CXX_STANDARD 23)
@@ -17,12 +18,27 @@ find_package(Qt6 6.10 REQUIRED COMPONENTS
     WaylandCompositor
     Widgets
 )
+# Accelerated client buffers need a client buffer integration of our own, which
+# lives in Qt's private compositor API. See compositor/DmabufClientBuffer.hpp.
+find_package(Qt6 6.10 REQUIRED COMPONENTS WaylandCompositorPrivate)
+find_package(PkgConfig REQUIRED)
+pkg_check_modules(WaylandServer REQUIRED IMPORTED_TARGET wayland-server)
+pkg_check_modules(Egl REQUIRED IMPORTED_TARGET egl)
+pkg_check_modules(Libdrm REQUIRED IMPORTED_TARGET libdrm)
+pkg_get_variable(WAYLAND_PROTOCOLS_DIR wayland-protocols pkgdatadir)
 qt_standard_project_setup(REQUIRES 6.10)
 
 qt_add_executable(bqs
     main.cpp
     compositor/Compositor.cpp
     compositor/Compositor.hpp
+    compositor/DmabufClientBuffer.cpp
+    compositor/DmabufClientBuffer.hpp
+    compositor/DmabufIntegrationPlugin.cpp
+    compositor/DmabufIntegrationPlugin.hpp
+    compositor/bqs-dmabuf.json
+    compositor/LinuxDmabuf.cpp
+    compositor/LinuxDmabuf.hpp
     compositor/SurfaceView.cpp
     compositor/SurfaceView.hpp
     decorations/BeDecoration.cpp
@@ -31,6 +47,8 @@ qt_add_executable(bqs
     decorations/BeLook.hpp
     platform/BufferAge.cpp
     platform/BufferAge.hpp
+    platform/DmabufImport.cpp
+    platform/DmabufImport.hpp
     platform/backend/NestedWindow.cpp
     platform/backend/NestedWindow.hpp
     renderer/Gl13Renderer.cpp
@@ -52,6 +70,10 @@ qt_add_executable(bqs
     wm/WindowManager.hpp
 )
 
+qt_generate_wayland_protocol_server_sources(bqs
+    FILES "${WAYLAND_PROTOCOLS_DIR}/stable/linux-dmabuf/linux-dmabuf-v1.xml"
+)
+
 qt_add_resources(bqs "bqsshell"
     PREFIX "/bqs"
     BASE shell/resources
@@ -61,7 +83,12 @@ qt_add_resources(bqs "bqsshell"
 target_include_directories(bqs
     PRIVATE
         ${CMAKE_CURRENT_SOURCE_DIR}
+        ${CMAKE_CURRENT_SOURCE_DIR}/compositor
 )
+
+# The dma-buf client buffer integration registers itself as a static Qt plugin
+# inside this executable; see compositor/DmabufIntegrationPlugin.hpp.
+target_compile_definitions(bqs PRIVATE QT_STATICPLUGIN)
 
 target_link_libraries(bqs
     PRIVATE
@@ -69,7 +96,11 @@ target_link_libraries(bqs
         Qt6::Gui
         Qt6::OpenGL
         Qt6::WaylandCompositor
+        Qt6::WaylandCompositorPrivate
         Qt6::Widgets
+        PkgConfig::Egl
+        PkgConfig::Libdrm
+        PkgConfig::WaylandServer
 )
 
 option(BQS_BUILD_STYLE "Build the experimental BQSStyle plugin" OFF)

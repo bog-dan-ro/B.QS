@@ -19,14 +19,17 @@ struct RendererCaps
     int maxTextureSize = 0;
     //! The back buffer's age is known, so only real damage has to be repainted.
     bool bufferAge = false;
+    //! A client's GPU buffer can be imported as a texture instead of copied.
+    bool bufferImport = false;
 
     QString describe() const
     {
-        return QStringLiteral("npot=%1 textureRectangle=%2 maxTextureSize=%3 bufferAge=%4")
+        return QStringLiteral("npot=%1 textureRectangle=%2 maxTextureSize=%3 bufferAge=%4 bufferImport=%5")
                 .arg(npotTextures ? 1 : 0)
                 .arg(textureRectangle ? 1 : 0)
                 .arg(maxTextureSize)
-                .arg(bufferAge ? 1 : 0);
+                .arg(bufferAge ? 1 : 0)
+                .arg(bufferImport ? 1 : 0);
     }
 };
 

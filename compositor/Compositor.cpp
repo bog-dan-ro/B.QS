@@ -1,5 +1,7 @@
 #include "compositor/Compositor.hpp"
 
+#include "compositor/DmabufClientBuffer.hpp"
+#include "compositor/LinuxDmabuf.hpp"
 #include "compositor/SurfaceView.hpp"
 #include "platform/BufferAge.hpp"
 #include "renderer/Gl13Renderer.hpp"
@@ -16,8 +18,10 @@
 #include <QWaylandSeat>
 #include <QWaylandSurface>
 #include <QWaylandXdgDecorationManagerV1>
+#include <QWaylandXdgOutputV1>
 #include <QWaylandXdgShell>
 #include <QWindow>
+
 
 namespace bqs {
 namespace {
@@ -42,7 +46,10 @@ constexpr int kFullRepaintFrames = 4;
 Compositor::Compositor(QObject *parent)
     : QWaylandCompositor(parent), m_decoration(std::make_unique<deco::Decoration>(QGuiApplication::font()))
 {
-    setUseHardwareIntegrationExtension(false);
+    // Accelerated clients are welcome: the extension tells a Qt client which
+    // client buffer integration this compositor speaks. Clients that go through
+    // Mesa's own wayland-egl find the same path without it.
+    setUseHardwareIntegrationExtension(true);
     m_forceFullRepaint = qEnvironmentVariableIsSet("BQS_FULL_REPAINT");
     m_debugDamage = qEnvironmentVariableIsSet("BQS_DAMAGE_DEBUG");
     m_fullRepaintFrames = kFullRepaintFrames;
@@ -75,6 +82,9 @@ void Compositor::initialize()
     m_output->setScaleFactor(qMax(1, qRound(m_window->devicePixelRatio())));
     m_output->setSizeFollowsWindow(true);
 
+    // Qt looks up the client buffer integration by this key while it creates
+    // the display, and B.QS registers itself as the plugin behind it.
+    qputenv("QT_WAYLAND_CLIENT_BUFFER_INTEGRATION", "bqs-dmabuf");
     QWaylandCompositor::create();
 
     m_xdgShell = new QWaylandXdgShell(this);
@@ -86,6 +96,19 @@ void Compositor::initialize()
     m_xdgDecoration->setExtensionContainer(this);
     m_xdgDecoration->setPreferredMode(QWaylandXdgToplevel::ServerSideDecoration);
     m_xdgDecoration->initialize();
+
+    /*
+     * xdg-output tells a client the output's logical geometry, which toolkits
+     * ask for as a matter of course. wp_viewporter is deliberately absent:
+     * offering it makes SDL turn on a display-scaling path, and B.QS does not
+     * scale surfaces - see requirements.md.
+     */
+    auto *xdgOutputManager = new QWaylandXdgOutputManagerV1(this);
+    auto *xdgOutput = new QWaylandXdgOutputV1(m_output, xdgOutputManager);
+    xdgOutput->setName(QStringLiteral("BQS-1"));
+    xdgOutput->setDescription(QStringLiteral("B.QS output"));
+
+    enableAcceleratedClients();
 
     m_shell = new shell::Shell(m_windowManager, socketName(), this);
     connect(m_shell, &shell::Shell::damaged, this, &Compositor::renderRequested);
@@ -206,13 +229,14 @@ void Compositor::render(Gl13Renderer *renderer, const QSize &logicalSize, qreal 
         }
 
         renderer->setClip(clientRect);
-        renderer->drawSurface(view, QRect(window->surfaceOrigin(), view->surface()->destinationSize()));
+        renderer->drawSurface(view, QRect(window->surfaceOrigin(), view->surface()->destinationSize()),
+                              view->surface()->sourceGeometry());
         renderer->clearClip();
     }
 
     for (SurfaceView *popup : m_windowManager->popups()) {
         if (popup->hasContent())
-            renderer->drawSurface(popup, popup->surfaceRect());
+            renderer->drawSurface(popup, popup->surfaceRect(), popup->surface()->sourceGeometry());
     }
 
     // The shell is composited above every window, the way the Deskbar is always
@@ -336,6 +360,20 @@ Qt::CursorShape Compositor::cursorShape(const QPoint &position) const
 QWaylandSeat *Compositor::createSeat()
 {
     return new QWaylandSeat(this, QWaylandSeat::Pointer | QWaylandSeat::Keyboard);
+}
+
+/*!
+ * Make accelerated clients possible.
+ *
+ * The protocol side is ours - see compositor/LinuxDmabuf. Qt resolves an
+ * attached wl_buffer through its own buffer manager, so the integration that
+ * recognises those buffers reaches Qt as a static plugin; see
+ * compositor/DmabufIntegrationPlugin.hpp.
+ */
+void Compositor::enableAcceleratedClients()
+{
+    m_linuxDmabuf = new LinuxDmabuf(this);
+    m_linuxDmabuf->initialize();
 }
 
 void Compositor::handleToplevelCreated(QWaylandXdgToplevel *toplevel, QWaylandXdgSurface *xdgSurface)

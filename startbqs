@@ -30,16 +30,22 @@ else
 fi
 export QT_QPA_PLATFORM
 
-# The Wayland socket B.QS serves on lives here, and clients find it here. Qt
-# falls back to a directory of its own if this one cannot be made, so a failure
-# to create it is not fatal.
+# The Wayland socket B.QS serves on lives here, and clients find it here.
+#
+# A login session has this directory already; a shell that is not one - su, or a
+# cron-like invocation - has neither the directory nor permission to create it
+# under /run/user, and B.QS cannot serve a socket without somewhere to put it.
+# Fall back to a directory of our own rather than fail.
 if [ -z "$XDG_RUNTIME_DIR" ]; then
 	XDG_RUNTIME_DIR="/run/user/$(id -u)"
-	export XDG_RUNTIME_DIR
 fi
-if [ ! -d "$XDG_RUNTIME_DIR" ]; then
-	mkdir -p "$XDG_RUNTIME_DIR" 2>/dev/null && chmod 700 "$XDG_RUNTIME_DIR" || true
+if [ ! -d "$XDG_RUNTIME_DIR" ] && ! mkdir -p "$XDG_RUNTIME_DIR" 2>/dev/null; then
+	XDG_RUNTIME_DIR="${TMPDIR:-/tmp}/bqs-$(id -u)"
+	mkdir -p "$XDG_RUNTIME_DIR"
+	echo "startbqs: no session runtime directory; using $XDG_RUNTIME_DIR" >&2
 fi
+chmod 700 "$XDG_RUNTIME_DIR" 2>/dev/null || true
+export XDG_RUNTIME_DIR
 
 # The B.QS look, for B.QS itself and for any Qt application started from this
 # shell. Applications launched from the Be menu get it from B.QS regardless; the

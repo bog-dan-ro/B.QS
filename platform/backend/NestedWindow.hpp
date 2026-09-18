@@ -1,0 +1,38 @@
+#pragma once
+
+#include "renderer/Gl13Renderer.hpp"
+
+#include <QOpenGLWindow>
+
+namespace bqs {
+
+class Compositor;
+
+class NestedWindow final : public QOpenGLWindow
+{
+    Q_OBJECT
+
+public:
+    explicit NestedWindow(Compositor *compositor);
+
+protected:
+    bool event(QEvent *event) override;
+    void initializeGL() override;
+    void paintGL() override;
+    void mousePressEvent(QMouseEvent *event) override;
+    void mouseReleaseEvent(QMouseEvent *event) override;
+    void mouseMoveEvent(QMouseEvent *event) override;
+    void wheelEvent(QWheelEvent *event) override;
+    void keyPressEvent(QKeyEvent *event) override;
+    void keyReleaseEvent(QKeyEvent *event) override;
+
+private:
+    void updateCursor(const QPoint &position);
+
+    Compositor *m_compositor = nullptr;
+    Gl13Renderer m_renderer;
+    bool m_rendererReady = false;
+    Qt::CursorShape m_cursorShape = Qt::ArrowCursor;
+};
+
+} // namespace bqs

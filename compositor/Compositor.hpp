@@ -1,0 +1,79 @@
+#pragma once
+
+#include "decorations/BeDecoration.hpp"
+
+#include <QPointer>
+#include <QWaylandCompositor>
+
+#include <memory>
+
+class QWaylandOutput;
+class QWaylandSeat;
+class QWaylandXdgDecorationManagerV1;
+class QWaylandXdgPopup;
+class QWaylandXdgShell;
+class QWaylandXdgSurface;
+class QWaylandXdgToplevel;
+class QWindow;
+
+namespace bqs {
+
+class Gl13Renderer;
+class SurfaceView;
+
+namespace wm {
+class WindowManager;
+}
+
+/*!
+ * The B.QS Wayland server.
+ *
+ * It owns the protocol objects, routes input between the window manager and the
+ * clients, and walks the window stack once per frame to feed the renderer.
+ */
+class Compositor final : public QWaylandCompositor
+{
+    Q_OBJECT
+
+public:
+    explicit Compositor(QObject *parent = nullptr);
+    ~Compositor() override;
+
+    void setWindow(QWindow *window);
+    void initialize();
+
+    void render(Gl13Renderer *renderer, const QSize &logicalSize, qreal devicePixelRatio);
+
+    void handleMousePress(const QPoint &position, Qt::MouseButton button);
+    void handleMouseRelease(const QPoint &position, Qt::MouseButton button, Qt::MouseButtons buttons);
+    void handleMouseMove(const QPoint &position);
+    void handleMouseWheel(const QPoint &angleDelta);
+    void handleKeyPress(quint32 nativeScanCode);
+    void handleKeyRelease(quint32 nativeScanCode);
+    void clearPointerFocus();
+
+    Qt::CursorShape cursorShape(const QPoint &position) const;
+
+Q_SIGNALS:
+    void renderRequested();
+
+protected:
+    QWaylandSeat *createSeat() override;
+
+private:
+    void handleToplevelCreated(QWaylandXdgToplevel *toplevel, QWaylandXdgSurface *xdgSurface);
+    void handlePopupCreated(QWaylandXdgPopup *popup, QWaylandXdgSurface *xdgSurface);
+    void forwardPointerMove(const QPoint &position);
+
+    QPointer<QWindow> m_window;
+    QWaylandOutput *m_output = nullptr;
+    QWaylandXdgShell *m_xdgShell = nullptr;
+    QWaylandXdgDecorationManagerV1 *m_xdgDecoration = nullptr;
+    std::unique_ptr<deco::Decoration> m_decoration;
+    wm::WindowManager *m_windowManager = nullptr;
+    QPointer<SurfaceView> m_pointerGrab;
+    bool m_pointerConsumed = false;
+    bool m_initialized = false;
+};
+
+} // namespace bqs

@@ -1,0 +1,421 @@
+#include "wm/WindowManager.hpp"
+
+#include "compositor/SurfaceView.hpp"
+#include "wm/Window.hpp"
+
+#include <QDebug>
+#include <QWaylandXdgShell>
+
+namespace bqs::wm {
+namespace {
+
+constexpr int kCascadeStep = 28;
+constexpr int kCascadeCount = 12;
+constexpr int kCascadeMargin = 16;
+//! How much of a window's frame must stay reachable on the output.
+constexpr int kMinimumVisible = 64;
+
+} // namespace
+
+WindowManager::WindowManager(const deco::Decoration *decoration, QObject *parent)
+    : QObject(parent), m_decoration(decoration)
+{
+}
+
+void WindowManager::setOutputSize(const QSize &size)
+{
+    m_outputSize = size;
+}
+
+QSize WindowManager::outputSize() const
+{
+    return m_outputSize;
+}
+
+QRect WindowManager::availableFrameRect() const
+{
+    return QRect(QPoint(0, 0), m_outputSize);
+}
+
+Window *WindowManager::addToplevel(QWaylandXdgToplevel *toplevel)
+{
+    auto *window = new Window(toplevel, m_decoration, this);
+    m_windows.append(window);
+
+    connect(window, &Window::damaged, this, &WindowManager::damaged);
+    connect(toplevel, &QWaylandXdgToplevel::startMove, this,
+            [this, window] { beginMove(window, m_pointerPosition); });
+    connect(toplevel, &QWaylandXdgToplevel::startResize, this,
+            [this, window](QWaylandSeat *, Qt::Edges edges) { beginResize(window, m_pointerPosition, edges); });
+    connect(toplevel, &QWaylandXdgToplevel::setMaximized, this,
+            [this, window] { window->setMaximized(true, availableFrameRect()); });
+    connect(toplevel, &QWaylandXdgToplevel::unsetMaximized, this,
+            [this, window] { window->setMaximized(false, availableFrameRect()); });
+    // Fullscreen is a Phase 6 output/backend feature. Answering the request with
+    // a plain configure is the protocol-correct way to decline it for now.
+    connect(toplevel, &QWaylandXdgToplevel::setFullscreen, this,
+            [window] { window->requestConfigure(); });
+    connect(toplevel, &QWaylandXdgToplevel::unsetFullscreen, this,
+            [window] { window->requestConfigure(); });
+    connect(toplevel, &QWaylandXdgToplevel::setMinimized, this,
+            [window] { window->requestConfigure(); });
+
+    activate(window);
+    return window;
+}
+
+void WindowManager::removeWindow(Window *window)
+{
+    if (!m_windows.removeOne(window))
+        return;
+
+    if (m_grabWindow == window)
+        cancelInteraction();
+
+    if (m_activeWindow == window) {
+        m_activeWindow = nullptr;
+        activate(m_windows.isEmpty() ? nullptr : m_windows.last());
+    }
+
+    window->deleteLater();
+    emit damaged();
+}
+
+SurfaceView *WindowManager::addPopup(QWaylandXdgPopup *popup)
+{
+    auto *view = new SurfaceView(popup, this);
+    m_popups.append(view);
+    emit damaged();
+    return view;
+}
+
+void WindowManager::removePopup(SurfaceView *view)
+{
+    if (!m_popups.removeOne(view))
+        return;
+
+    view->deleteLater();
+    emit damaged();
+}
+
+const QList<Window *> &WindowManager::windows() const
+{
+    return m_windows;
+}
+
+const QList<SurfaceView *> &WindowManager::popups() const
+{
+    return m_popups;
+}
+
+Window *WindowManager::activeWindow() const
+{
+    return m_activeWindow;
+}
+
+void WindowManager::activate(Window *window)
+{
+    raise(window);
+
+    if (m_activeWindow == window)
+        return;
+
+    if (m_activeWindow)
+        m_activeWindow->setActive(false);
+
+    m_activeWindow = window;
+    if (window)
+        window->setActive(true);
+
+    emit keyboardFocusRequested(window ? window->view() : nullptr);
+    emit activeWindowChanged(window);
+    emit damaged();
+}
+
+void WindowManager::raise(Window *window)
+{
+    if (!window || m_windows.isEmpty() || m_windows.last() == window)
+        return;
+
+    if (m_windows.removeOne(window)) {
+        m_windows.append(window);
+        emit damaged();
+    }
+}
+
+WindowManager::Hit WindowManager::hitTest(const QPoint &position) const
+{
+    for (auto it = m_popups.crbegin(); it != m_popups.crend(); ++it) {
+        if ((*it)->acceptsInputAt(position))
+            return { nullptr, *it, deco::Region::Client };
+    }
+
+    for (auto it = m_windows.crbegin(); it != m_windows.crend(); ++it) {
+        Window *window = *it;
+        const deco::Region region = m_decoration->hitTest(window->clientRect(), window->title(), position);
+        if (region == deco::Region::None)
+            continue;
+        if (region == deco::Region::Client) {
+            // A surface with a restricted input region is transparent to the
+            // pointer: keep looking underneath it.
+            if (window->view()->acceptsInputAt(position))
+                return { window, window->view(), deco::Region::Client };
+            continue;
+        }
+        return { window, nullptr, region };
+    }
+
+    return {};
+}
+
+Qt::CursorShape WindowManager::cursorShape(const QPoint &position) const
+{
+    if (m_interaction == Interaction::Resize)
+        return deco::cursorShapeForEdges(m_grabEdges);
+    if (m_interaction != Interaction::None)
+        return Qt::ArrowCursor;
+
+    return deco::cursorShape(hitTest(position).region);
+}
+
+bool WindowManager::isInteracting() const
+{
+    return m_interaction != Interaction::None;
+}
+
+bool WindowManager::pointerPress(const QPoint &position, Qt::MouseButton button)
+{
+    m_pointerPosition = position;
+    if (m_interaction != Interaction::None)
+        return true;
+
+    const Hit hit = hitTest(position);
+    if (hit.window)
+        activate(hit.window);
+
+    if (hit.region == deco::Region::Client || hit.region == deco::Region::None)
+        return hit.window == nullptr && hit.view == nullptr;
+
+    if (button != Qt::LeftButton)
+        return true;
+
+    switch (hit.region) {
+    case deco::Region::Tab:
+        beginMove(hit.window, position);
+        break;
+    case deco::Region::CloseButton:
+    case deco::Region::ZoomButton:
+        m_interaction = Interaction::Button;
+        m_grabWindow = hit.window;
+        m_grabRegion = hit.region;
+        hit.window->setPressedRegion(hit.region);
+        break;
+    default:
+        beginResize(hit.window, position, deco::resizeEdges(hit.region));
+        break;
+    }
+
+    return true;
+}
+
+bool WindowManager::pointerMove(const QPoint &position)
+{
+    m_pointerPosition = position;
+
+    switch (m_interaction) {
+    case Interaction::Move:
+        updateMove(position);
+        return true;
+    case Interaction::Resize:
+        updateResize(position);
+        return true;
+    case Interaction::Button:
+        if (m_grabWindow) {
+            const deco::Region region =
+                m_decoration->hitTest(m_grabWindow->clientRect(), m_grabWindow->title(), position);
+            m_grabWindow->setPressedRegion(region == m_grabRegion ? m_grabRegion : deco::Region::None);
+        }
+        return true;
+    case Interaction::None:
+        return false;
+    }
+
+    return false;
+}
+
+bool WindowManager::pointerRelease(const QPoint &position, Qt::MouseButton button)
+{
+    m_pointerPosition = position;
+    if (m_interaction == Interaction::None)
+        return false;
+
+    if (button != Qt::LeftButton)
+        return true;
+
+    if (m_interaction == Interaction::Button && m_grabWindow
+        && m_grabWindow->pressedRegion() == m_grabRegion) {
+        Window *window = m_grabWindow;
+        if (m_grabRegion == deco::Region::CloseButton)
+            window->sendClose();
+        else if (m_grabRegion == deco::Region::ZoomButton)
+            window->setMaximized(!window->isMaximized(), availableFrameRect());
+    }
+
+    finishInteraction();
+    return true;
+}
+
+void WindowManager::cancelInteraction()
+{
+    finishInteraction();
+}
+
+void WindowManager::updateForFrame()
+{
+    placePendingWindows();
+    updatePopupPositions();
+
+    for (Window *window : std::as_const(m_windows))
+        window->flushConfigure();
+}
+
+void WindowManager::beginMove(Window *window, const QPoint &position)
+{
+    if (!window)
+        return;
+
+    m_interaction = Interaction::Move;
+    m_grabWindow = window;
+    m_grabRegion = deco::Region::Tab;
+    m_grabOrigin = position;
+    m_grabRect = window->clientRect();
+    m_grabEdges = {};
+}
+
+void WindowManager::beginResize(Window *window, const QPoint &position, Qt::Edges edges)
+{
+    if (!window || edges == Qt::Edges())
+        return;
+
+    m_interaction = Interaction::Resize;
+    m_grabWindow = window;
+    m_grabRegion = m_decoration->hitTest(window->clientRect(), window->title(), position);
+    m_grabOrigin = position;
+    m_grabRect = window->clientRect();
+    m_grabEdges = edges;
+    window->setInteractive(true, edges);
+}
+
+void WindowManager::updateMove(const QPoint &position)
+{
+    if (!m_grabWindow)
+        return;
+
+    const QPoint delta = position - m_grabOrigin;
+    m_grabWindow->setPosition(constrainFramePosition(m_grabWindow, m_grabRect.topLeft() + delta));
+}
+
+void WindowManager::updateResize(const QPoint &position)
+{
+    if (!m_grabWindow)
+        return;
+
+    const QPoint delta = position - m_grabOrigin;
+    QRect rect = m_grabRect;
+    if (m_grabEdges & Qt::LeftEdge)
+        rect.setLeft(m_grabRect.left() + delta.x());
+    if (m_grabEdges & Qt::RightEdge)
+        rect.setRight(m_grabRect.right() + delta.x());
+    if (m_grabEdges & Qt::TopEdge)
+        rect.setTop(m_grabRect.top() + delta.y());
+    if (m_grabEdges & Qt::BottomEdge)
+        rect.setBottom(m_grabRect.bottom() + delta.y());
+
+    const QSize size = m_grabWindow->constrainClientSize(rect.size());
+    QPoint origin = rect.topLeft();
+    if (m_grabEdges & Qt::LeftEdge)
+        origin.setX(m_grabRect.right() + 1 - size.width());
+    if (m_grabEdges & Qt::TopEdge)
+        origin.setY(m_grabRect.bottom() + 1 - size.height());
+
+    m_grabWindow->setPosition(origin);
+    m_grabWindow->setTargetSize(size);
+}
+
+void WindowManager::finishInteraction()
+{
+    if (m_grabWindow) {
+        m_grabWindow->setInteractive(false);
+        m_grabWindow->setPressedRegion(deco::Region::None);
+    }
+
+    m_interaction = Interaction::None;
+    m_grabWindow = nullptr;
+    m_grabRegion = deco::Region::None;
+    m_grabEdges = {};
+    emit damaged();
+}
+
+void WindowManager::placePendingWindows()
+{
+    for (Window *window : std::as_const(m_windows)) {
+        if (window->isPlaced())
+            continue;
+
+        const QSize committed = window->committedSize();
+        if (committed.isEmpty())
+            continue;
+
+        const QSize frameSize = m_decoration->frameSizeFor(committed);
+        const int cascade = static_cast<int>(m_placementIndex++ % kCascadeCount) * kCascadeStep;
+        const int maximumX = qMax(kCascadeMargin, m_outputSize.width() - frameSize.width() - kCascadeMargin);
+        const int maximumY = qMax(kCascadeMargin, m_outputSize.height() - frameSize.height() - kCascadeMargin);
+        const QPoint frameTopLeft(qMin(kCascadeMargin + cascade, maximumX),
+                                  qMin(kCascadeMargin + cascade, maximumY));
+        const QMargins margins = m_decoration->margins();
+        window->setPosition(frameTopLeft + QPoint(margins.left(), margins.top()));
+        window->markPlaced();
+    }
+}
+
+void WindowManager::updatePopupPositions()
+{
+    for (SurfaceView *view : std::as_const(m_popups)) {
+        QWaylandXdgPopup *popup = view->popup();
+        if (!popup || !popup->parentXdgSurface())
+            continue;
+
+        const SurfaceView *parent = viewForXdgSurface(popup->parentXdgSurface());
+        if (parent)
+            view->setWindowPosition(parent->windowPosition() + popup->unconstrainedPosition());
+    }
+}
+
+SurfaceView *WindowManager::viewForXdgSurface(QWaylandXdgSurface *xdgSurface) const
+{
+    for (Window *window : m_windows) {
+        if (window->view()->xdgSurface() == xdgSurface)
+            return window->view();
+    }
+    for (SurfaceView *view : m_popups) {
+        if (view->xdgSurface() == xdgSurface)
+            return view;
+    }
+    return nullptr;
+}
+
+QPoint WindowManager::constrainFramePosition(Window *window, const QPoint &clientTopLeft) const
+{
+    const QMargins margins = m_decoration->margins();
+    const QSize frameSize = m_decoration->frameSizeFor(window->size());
+    QPoint frameTopLeft = clientTopLeft - QPoint(margins.left(), margins.top());
+
+    const int maximumX = m_outputSize.width() - kMinimumVisible;
+    const int minimumX = kMinimumVisible - frameSize.width();
+    frameTopLeft.setX(qBound(qMin(minimumX, maximumX), frameTopLeft.x(), maximumX));
+    frameTopLeft.setY(qBound(0, frameTopLeft.y(), qMax(0, m_outputSize.height() - kMinimumVisible)));
+
+    return frameTopLeft + QPoint(margins.left(), margins.top());
+}
+
+} // namespace bqs::wm

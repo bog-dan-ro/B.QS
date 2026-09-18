@@ -8,6 +8,47 @@ B.QS is intended to be both the **Wayland compositor/server** and the **desktop 
 
 ---
 
+## Current development build
+
+The current implementation covers Phase 1 and Phase 2: one output, `wl_shm`, stable `xdg-shell`, pointer/keyboard forwarding, and a window manager with stacking, focus, placement, interactive move/resize and compositor-owned BeOS-style decorations. It uses a C++ OpenGL 1.3 compatibility renderer and does not use QML, Qt Quick, QSG, QRhi, or shaders. The experimental `BQSStyle` code is excluded from the default build.
+
+What Phase 2 adds:
+
+- a yellow BeOS title tab with a close widget, a zoom widget and an elided title, painted with `QPainter` and cached until the title, focus or tab width changes;
+- a bevelled frame drawn entirely as solid rectangles, so it costs no texture memory and can follow a drag at frame rate;
+- click-to-focus and click-to-raise, with the active window's tab yellow and inactive tabs grey;
+- move by dragging the tab, resize from any border or corner, with the matching resize cursors;
+- immediate compositor-side interactive resize: the frame takes its new geometry at once and the client is reconfigured at most once per composited frame, with the still-current buffer pinned to the edges the drag is not moving;
+- server-side decoration negotiation (`xdg-decoration`), so clients that support it stop drawing their own frames;
+- maximize/restore through the zoom widget and through the client's own `set_maximized` request.
+
+Build and run it on a Wayland workstation with:
+
+```sh
+cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Debug
+cmake --build build
+QT_QPA_PLATFORM=wayland ./build/bqs --wayland-socket-name bqs-0
+```
+
+Then connect a native Wayland client from another terminal:
+
+```sh
+WAYLAND_DISPLAY=bqs-0 weston-simple-shm
+```
+
+Use `QT_QPA_PLATFORM=xcb` instead when nesting the compositor in an X11 session.
+
+Known gaps at the end of Phase 2, all of them deliberately left to a later phase:
+
+- textures are still full re-uploads of the whole surface and assume non-power-of-two `GL_TEXTURE_2D` support; damage-driven partial uploads and the padded power-of-two fallback belong to Phase 4;
+- composition redraws the whole output on any damage;
+- only `wl_shm` buffers are accepted; dma-buf import is Phase 5;
+- subsurfaces are not composited, and popups are always drawn above every window rather than above their own parent;
+- a client that does not implement `xdg-decoration` (weston-terminal, for instance) still draws its own frame inside the B.QS one;
+- dragging the tab of a maximized window moves it without unmaximizing it.
+
+---
+
 ## Project goals
 
 - Build a complete BeOS-inspired desktop environment on Wayland.

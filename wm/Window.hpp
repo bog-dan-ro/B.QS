@@ -1,0 +1,125 @@
+#pragma once
+
+#include "decorations/BeDecoration.hpp"
+
+#include <QImage>
+#include <QObject>
+#include <QPointer>
+#include <QRect>
+#include <QWaylandXdgShell>
+
+namespace bqs {
+
+class SurfaceView;
+
+namespace wm {
+
+/*!
+ * A managed xdg-shell toplevel: its placement, its decoration state and the
+ * configure bookkeeping needed to keep the client in step with the frame.
+ *
+ * The window manager owns the window's size while the user drags a border, and
+ * the client owns it the rest of the time. That is the whole reason a window
+ * carries both a target size (what the frame draws right now) and the size the
+ * client has actually committed.
+ */
+class Window final : public QObject
+{
+    Q_OBJECT
+
+public:
+    Window(QWaylandXdgToplevel *toplevel, const deco::Decoration *decoration, QObject *parent = nullptr);
+
+    SurfaceView *view() const;
+    QWaylandXdgToplevel *toplevel() const;
+    QString title() const;
+
+    QPoint position() const;
+    void setPosition(const QPoint &position);
+
+    //! The size the frame is drawn at; equal to the committed size when idle.
+    QSize size() const;
+    //! The size the client has actually committed.
+    QSize committedSize() const;
+
+    QRect clientRect() const;
+    QRect frameRect() const;
+    QRect tabRect() const;
+
+    bool isActive() const;
+    void setActive(bool active);
+
+    bool isMaximized() const;
+    void setMaximized(bool maximized, const QRect &availableFrameRect);
+
+    bool isInteractive() const;
+    void setInteractive(bool interactive, Qt::Edges resizeEdges = {});
+
+    /*!
+     * Where the buffer the client has actually committed is presented.
+     *
+     * While the user drags a border the frame already has its new geometry but
+     * the client may still be painting the previous size, so the stale buffer is
+     * pinned to the edges the drag is not moving.
+     */
+    QRect presentationRect() const;
+    //! Output position of the committed surface's origin.
+    QPoint surfaceOrigin() const;
+
+    QSize constrainClientSize(const QSize &size) const;
+    void setTargetSize(const QSize &size);
+
+    //! Push a configure to the client if anything the client cares about moved.
+    void flushConfigure();
+    //! Force the next flushConfigure() to answer the client even if nothing changed.
+    void requestConfigure();
+
+    bool isPlaced() const;
+    void markPlaced();
+
+    deco::Region pressedRegion() const;
+    void setPressedRegion(deco::Region region);
+
+    const QImage &tabImage(qreal devicePixelRatio);
+    quint64 tabRevision() const;
+
+    void sendClose();
+
+Q_SIGNALS:
+    void damaged();
+
+private:
+    void adoptCommittedSize();
+    void invalidateTab();
+
+    QPointer<QWaylandXdgToplevel> m_toplevel;
+    const deco::Decoration *m_decoration = nullptr;
+    SurfaceView *m_view = nullptr;
+
+    QPoint m_position;
+    QSize m_size;
+    QRect m_restoreRect;
+
+    bool m_active = false;
+    bool m_placed = false;
+    bool m_maximized = false;
+    bool m_interactive = false;
+    Qt::Edges m_resizeEdges;
+
+    deco::Region m_pressedRegion = deco::Region::None;
+
+    QSize m_configuredSize;
+    QList<QWaylandXdgToplevel::State> m_configuredStates;
+    bool m_configureSent = false;
+
+    QImage m_tabImage;
+    quint64 m_tabRevision = 0;
+    QString m_tabTitle;
+    QSize m_tabSize;
+    qreal m_tabDevicePixelRatio = 0.0;
+    bool m_tabActive = false;
+    deco::Region m_tabPressedRegion = deco::Region::None;
+};
+
+} // namespace wm
+} // namespace bqs

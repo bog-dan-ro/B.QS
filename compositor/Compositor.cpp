@@ -29,8 +29,14 @@
 namespace bqs {
 namespace {
 
-//! Damage is remembered this far back, which covers any plausible buffer age.
-constexpr int kDamageHistoryDepth = 4;
+/*!
+ * Damage is remembered this far back.
+ *
+ * A frame whose buffer is older than this repaints the whole output, so the
+ * history only has to be deep enough that a normal swap chain does not keep
+ * falling off the end of it.
+ */
+constexpr int kDamageHistoryDepth = 8;
 //! Past this many rectangles a repaint region is cheaper as its bounding box.
 constexpr int kMaximumRepaintRects = 8;
 /*!
@@ -155,10 +161,17 @@ void Compositor::render(Gl13Renderer *renderer, const QSize &logicalSize, qreal 
     if (++m_frameCount > 2)
         renderer->noteBufferAge(age);
     QRegion repaint = damage;
-    if (age <= 0) {
+    if (age <= 0 || age - 1 > m_damageHistory.size()) {
+        /*
+         * Either the age is unknown, or the buffer is older than anything
+         * remembered about it. Stopping at the end of the history instead would
+         * leave whatever is older than that unpainted, which shows as stale
+         * fragments and as flicker when the age varies from frame to frame -
+         * the XVR-1200 reports 2 and 4 in consecutive frames.
+         */
         repaint = QRegion(outputRect);
     } else {
-        for (int index = 0; index < age - 1 && index < m_damageHistory.size(); ++index)
+        for (int index = 0; index < age - 1; ++index)
             repaint |= m_damageHistory.at(index);
     }
 

@@ -69,6 +69,16 @@ public:
     void handleMouseWheel(const QPoint &angleDelta);
     void handleKeyPress(QKeyEvent *event);
     void handleKeyRelease(QKeyEvent *event);
+    /*!
+     * State that B.QS reads the input devices itself.
+     *
+     * Qt keeps the seat's keyboard state - the pressed-key list, the keymap and
+     * the modifiers - in a window system event handler, so it only runs for keys
+     * that arrive through a platform plugin. On a real output there is no
+     * platform plugin delivering anything, and without that bookkeeping a client
+     * is never told that Shift is down: it receives the key and maps it bare.
+     */
+    void setOwnsInput(bool ownsInput);
     void clearPointerFocus();
 
     Qt::CursorShape cursorShape(const QPoint &position) const;
@@ -88,6 +98,7 @@ private:
     void handleToplevelCreated(QWaylandXdgToplevel *toplevel, QWaylandXdgSurface *xdgSurface);
     void handlePopupCreated(QWaylandXdgPopup *popup, QWaylandXdgSurface *xdgSurface);
     void forwardPointerMove(const QPoint &position);
+    void updateKeyboardState(QKeyEvent *event, bool pressed);
 
     QPointer<QWindow> m_window;
     QSize m_configuredOutputSize;
@@ -108,6 +119,7 @@ private:
     bool m_forceFullRepaint = false;
     bool m_debugDamage = false;
     int m_fullRepaintFrames = 0;
+    bool m_ownsInput = false;
     bool m_pointerConsumed = false;
     bool m_initialized = false;
 };

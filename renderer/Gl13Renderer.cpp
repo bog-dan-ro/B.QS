@@ -98,6 +98,7 @@ bool Gl13Renderer::initialize()
             // The XVR-1200 has no arbitrary texture sizes, so the padded path
             // has to be testable on hardware that does.
             && !qEnvironmentVariableIsSet("BQS_FORCE_POT");
+    m_clearWithQuad = !qEnvironmentVariableIsEmpty("BQS_NO_CLEAR");
     m_caps.textureRectangle =
         hasExtension("GL_ARB_texture_rectangle") || hasExtension("GL_NV_texture_rectangle");
     glGetIntegerv(GL_MAX_TEXTURE_SIZE, &m_caps.maxTextureSize);
@@ -154,11 +155,26 @@ void Gl13Renderer::beginFrame(const QSize &logicalSize, qreal devicePixelRatio, 
     glMatrixMode(GL_MODELVIEW);
     glLoadIdentity();
 
-    // The desktop backdrop is cleared only where this frame may draw.
-    glClearColor(clearColor.redF(), clearColor.greenF(), clearColor.blueF(), 1.0F);
-    for (const QRect &rect : m_repaint) {
-        setScissor(rect);
-        glClear(GL_COLOR_BUFFER_BIT);
+    /*
+     * The desktop backdrop is cleared only where this frame may draw.
+     *
+     * BQS_NO_CLEAR paints those same rectangles as geometry instead. On
+     * hardware whose clear is a tag plane covering the whole surface rather
+     * than the scissor box, a partial clear can discard what the rest of the
+     * buffer already held, which looks like the display alternating between a
+     * good frame and a stripped one.
+     */
+    if (m_clearWithQuad) {
+        ColoredRectList backdrop;
+        for (const QRect &rect : m_repaint)
+            backdrop.append({ rect, clearColor });
+        drawSolidRects(backdrop);
+    } else {
+        glClearColor(clearColor.redF(), clearColor.greenF(), clearColor.blueF(), 1.0F);
+        for (const QRect &rect : m_repaint) {
+            setScissor(rect);
+            glClear(GL_COLOR_BUFFER_BIT);
+        }
     }
 }
 

@@ -1,6 +1,7 @@
 #include "platform/input/LibinputSeat.hpp"
 
 #include "compositor/Compositor.hpp"
+#include "platform/SeatSession.hpp"
 
 #include <QDebug>
 #include <QKeyEvent>
@@ -18,14 +19,29 @@
 namespace bqs::platform {
 namespace {
 
-int openRestricted(const char *path, int flags, void *)
+/*!
+ * Open a device for libinput, through the session when there is one.
+ *
+ * A session provider hands out the device and can take it back when another
+ * session gets the seat; opening it directly works only as root and keeps
+ * working after a switch away, which is exactly what it must not do.
+ */
+int openRestricted(const char *path, int flags, void *userData)
 {
+    if (auto *session = static_cast<SeatSession *>(userData)) {
+        const int fd = session->openDevice(QString::fromLocal8Bit(path));
+        if (fd >= 0)
+            return fd;
+    }
+
     const int fd = ::open(path, flags | O_CLOEXEC);
     return fd < 0 ? -errno : fd;
 }
 
-void closeRestricted(int fd, void *)
+void closeRestricted(int fd, void *userData)
 {
+    if (auto *session = static_cast<SeatSession *>(userData))
+        session->closeDevice(fd);
     ::close(fd);
 }
 
@@ -78,8 +94,8 @@ int shellKey(quint32 code)
 
 } // namespace
 
-LibinputSeat::LibinputSeat(Compositor *compositor, QObject *parent)
-    : QObject(parent), m_compositor(compositor),
+LibinputSeat::LibinputSeat(Compositor *compositor, SeatSession *session, QObject *parent)
+    : QObject(parent), m_compositor(compositor), m_session(session),
       m_debug(!qEnvironmentVariableIsEmpty("BQS_INPUT_DEBUG"))
 {
     Q_ASSERT(m_compositor);
@@ -104,7 +120,7 @@ bool LibinputSeat::start(const QRect &outputGeometry)
         return false;
     }
 
-    m_libinput = libinput_udev_create_context(&kInterface, nullptr, m_udev);
+    m_libinput = libinput_udev_create_context(&kInterface, m_session, m_udev);
     if (!m_libinput) {
         qWarning("B.QS could not create a libinput context; there will be no input");
         return false;
@@ -125,6 +141,25 @@ bool LibinputSeat::start(const QRect &outputGeometry)
 QPoint LibinputSeat::pointerPosition() const
 {
     return m_pointer.toPoint();
+}
+
+/*!
+ * Stop reading the devices, or start again.
+ *
+ * libinput drops the device state while suspended, so on resume it re-reads
+ * every device and reports what changed; nothing stays held from before the
+ * switch.
+ */
+void LibinputSeat::setSuspended(bool suspended)
+{
+    if (!m_libinput)
+        return;
+
+    if (suspended) {
+        libinput_suspend(m_libinput);
+    } else if (libinput_resume(m_libinput) != 0) {
+        qWarning("B.QS could not take its input devices back");
+    }
 }
 
 void LibinputSeat::dispatch()

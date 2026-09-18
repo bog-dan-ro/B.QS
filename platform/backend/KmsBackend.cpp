@@ -2,6 +2,7 @@
 
 #include "compositor/Compositor.hpp"
 #include "platform/CursorTheme.hpp"
+#include "platform/SeatSession.hpp"
 #include "platform/input/LibinputSeat.hpp"
 
 #include <QDebug>
@@ -54,6 +55,9 @@ KmsBackend::~KmsBackend()
     destroyCursor();
     restoreMode();
 
+    if (m_session && m_fd >= 0)
+        m_session->closeDevice(m_fd);
+
     if (m_fd >= 0) {
         if (m_master)
             drmDropMaster(m_fd);
@@ -95,7 +99,26 @@ int KmsBackend::refreshRate() const
 
 bool KmsBackend::openDevice(const QString &devicePath)
 {
-    m_fd = ::open(devicePath.toLocal8Bit().constData(), O_RDWR | O_CLOEXEC);
+    /*
+     * Through a session if one will have us. That is what puts the text console
+     * into graphics mode with its keyboard detached - otherwise every keystroke
+     * also reaches the getty behind B.QS - and what makes switching away from
+     * B.QS and back possible at all. Without a session provider B.QS still runs,
+     * as root, with the console live underneath it.
+     */
+    m_session = new platform::SeatSession(this);
+    if (m_session->open()) {
+        m_fd = m_session->openDevice(devicePath);
+        connect(m_session, &platform::SeatSession::activeChanged, this,
+                &KmsBackend::handleSessionActive);
+    } else {
+        qWarning("B.QS has no session; the console keyboard stays live behind it");
+        m_session->deleteLater();
+        m_session = nullptr;
+    }
+
+    if (m_fd < 0)
+        m_fd = ::open(devicePath.toLocal8Bit().constData(), O_RDWR | O_CLOEXEC);
     if (m_fd < 0) {
         qCritical().noquote() << "B.QS could not open" << devicePath << strerror(errno);
         return false;
@@ -321,7 +344,7 @@ void KmsBackend::restoreMode()
  */
 bool KmsBackend::startInput()
 {
-    m_seat = new platform::LibinputSeat(m_compositor, this);
+    m_seat = new platform::LibinputSeat(m_compositor, m_session, this);
     if (!m_seat->start(QRect(QPoint(0, 0), outputSize())))
         return false;
 
@@ -333,6 +356,9 @@ bool KmsBackend::startInput()
         height = kDefaultCursorSize;
     m_cursorSize = QSize(int(width), int(height));
 
+    // B.QS reads the devices itself here, so it also owns the seat's keyboard
+    // state; nothing else is going to maintain it.
+    m_compositor->setOwnsInput(true);
     connect(m_seat, &platform::LibinputSeat::pointerMoved, this, &KmsBackend::updateCursor);
     updateCursor(m_seat->pointerPosition());
     return true;
@@ -440,6 +466,33 @@ void KmsBackend::destroyCursor()
         drmIoctl(m_fd, DRM_IOCTL_MODE_DESTROY_DUMB, &destroy);
     }
     m_cursorBuffers.clear();
+}
+
+/*!
+ * Give the output up, or take it back.
+ *
+ * Another session owning the seat has set its own mode and drawn its own
+ * pixels, so coming back means taking DRM master again, re-applying the mode
+ * and repainting everything; there is nothing left of B.QS's frame to trust.
+ */
+void KmsBackend::handleSessionActive(bool active)
+{
+    m_running = active;
+    if (m_seat)
+        m_seat->setSuspended(!active);
+    if (!active)
+        return;
+
+    if (drmSetMaster(m_fd) == 0)
+        m_master = true;
+    if (drmModeSetCrtc(m_fd, m_crtcId, m_fbId, 0, 0, &m_connectorId, 1, &m_mode) != 0)
+        qWarning("B.QS could not take the output back: %s", std::strerror(errno));
+
+    m_cursorShape = Qt::CustomCursor;
+    if (m_seat)
+        updateCursor(m_seat->pointerPosition());
+    m_compositor->requestFullRepaint();
+    scheduleFrame();
 }
 
 void KmsBackend::scheduleFrame()

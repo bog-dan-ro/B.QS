@@ -20,6 +20,8 @@
 #include <QWaylandOutput>
 #include <QWaylandOutputMode>
 #include <QWaylandSeat>
+
+#include <QtWaylandCompositor/private/qwaylandkeyboard_p.h>
 #include <QWaylandSurface>
 #include <QWaylandXdgDecorationManagerV1>
 #include <QWaylandXdgOutputV1>
@@ -172,7 +174,14 @@ void Compositor::render(Gl13Renderer *renderer, const QSize &logicalSize, qreal 
      * age - 1 frames in between. Without a buffer age there is nothing to base
      * that on, and the whole output is repainted.
      */
-    const int age = m_forceFullRepaint ? 0 : platform::queryBufferAge();
+    /*
+     * BQS_AGE_EXTRA repaints the damage of that many more frames than the
+     * buffer age asks for. If stale content stops appearing with it set, the
+     * swap chain is deeper than EGL_EXT_buffer_age reports on this platform.
+     */
+    int age = m_forceFullRepaint ? 0 : platform::queryBufferAge();
+    if (age > 0)
+        age += qEnvironmentVariableIntValue("BQS_AGE_EXTRA");
     if (++m_frameCount > 2)
         renderer->noteBufferAge(age);
     QRegion repaint = damage;
@@ -365,8 +374,37 @@ void Compositor::handleMouseWheel(const QPoint &angleDelta)
         defaultSeat()->sendMouseWheelEvent(Qt::Vertical, angleDelta.y());
 }
 
+void Compositor::setOwnsInput(bool ownsInput)
+{
+    m_ownsInput = ownsInput;
+}
+
+/*!
+ * Do the keyboard bookkeeping Qt does for platform-delivered keys.
+ *
+ * QtWayland's WindowSystemEventHandler (qwaylandcompositor.cpp) runs this for
+ * every key the platform plugin reports: it keeps the list of held keys that a
+ * surface is given when it takes focus, rebuilds the keymap when it has
+ * changed, and feeds the key to xkb so that wl_keyboard.modifiers goes out.
+ * None of it happens for a key B.QS read from an evdev device itself.
+ */
+void Compositor::updateKeyboardState(QKeyEvent *event, bool pressed)
+{
+    QWaylandKeyboard *keyboard = defaultSeat() ? defaultSeat()->keyboard() : nullptr;
+    if (!m_ownsInput || !keyboard || event->isAutoRepeat())
+        return;
+
+    const uint32_t state =
+        pressed ? uint32_t(WL_KEYBOARD_KEY_STATE_PRESSED) : uint32_t(WL_KEYBOARD_KEY_STATE_RELEASED);
+    QWaylandKeyboardPrivate *state_ = QWaylandKeyboardPrivate::get(keyboard);
+    state_->keyEvent(event->nativeScanCode(), state);
+    state_->maybeUpdateKeymap();
+    state_->updateModifierState(event->nativeScanCode(), state);
+}
+
 void Compositor::handleKeyPress(QKeyEvent *event)
 {
+    updateKeyboardState(event, true);
     if (m_shell->handleKeyPress(event))
         return;
 
@@ -375,6 +413,7 @@ void Compositor::handleKeyPress(QKeyEvent *event)
 
 void Compositor::handleKeyRelease(QKeyEvent *event)
 {
+    updateKeyboardState(event, false);
     defaultSeat()->sendKeyReleaseEvent(event->nativeScanCode());
 }
 

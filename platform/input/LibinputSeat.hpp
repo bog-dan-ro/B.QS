@@ -14,6 +14,8 @@ class Compositor;
 
 namespace platform {
 
+class SeatSession;
+
 /*!
  * Physical input for the DRM/KMS backend.
  *
@@ -29,13 +31,16 @@ class LibinputSeat final : public QObject
     Q_OBJECT
 
 public:
-    explicit LibinputSeat(Compositor *compositor, QObject *parent = nullptr);
+    LibinputSeat(Compositor *compositor, SeatSession *session, QObject *parent = nullptr);
     ~LibinputSeat() override;
 
     //! Open seat0. \a outputGeometry is the area the pointer stays inside.
     bool start(const QRect &outputGeometry);
 
     QPoint pointerPosition() const;
+
+    //! Stop reading the devices while another session holds the seat.
+    void setSuspended(bool suspended);
 
 Q_SIGNALS:
     void pointerMoved(const QPoint &position);
@@ -48,6 +53,7 @@ private:
     void reportRate(quint64 eventTimeUsec);
 
     Compositor *m_compositor = nullptr;
+    SeatSession *m_session = nullptr;
     udev *m_udev = nullptr;
     libinput *m_libinput = nullptr;
     QRect m_bounds;

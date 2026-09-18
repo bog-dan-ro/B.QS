@@ -33,6 +33,9 @@ pkg_check_modules(Libdrm REQUIRED IMPORTED_TARGET libdrm)
 pkg_check_modules(Gbm REQUIRED IMPORTED_TARGET gbm)
 # ... and reads the input devices itself, since there is no X server to do it.
 pkg_check_modules(Libinput REQUIRED IMPORTED_TARGET libinput libudev)
+# ... and takes its seat - the card, the evdev nodes and the VT - from logind,
+# seatd, or libseat's builtin backend; see platform/SeatSession.hpp.
+pkg_check_modules(Libseat REQUIRED IMPORTED_TARGET libseat)
 # XWayland support: B.QS is the X window manager inside it.
 pkg_check_modules(Xcb REQUIRED IMPORTED_TARGET xcb xcb-composite xcb-icccm)
 pkg_get_variable(WAYLAND_PROTOCOLS_DIR wayland-protocols pkgdatadir)
@@ -63,6 +66,8 @@ qt_add_executable(bqs
     platform/BufferAge.hpp
     platform/CursorTheme.cpp
     platform/CursorTheme.hpp
+    platform/SeatSession.cpp
+    platform/SeatSession.hpp
     platform/DmabufImport.cpp
     platform/DmabufImport.hpp
     platform/XWaylandServer.cpp
@@ -133,6 +138,7 @@ target_link_libraries(bqs
         PkgConfig::Egl
         PkgConfig::Gbm
         PkgConfig::Libinput
+        PkgConfig::Libseat
         PkgConfig::Libdrm
         PkgConfig::WaylandServer
         PkgConfig::Xcb

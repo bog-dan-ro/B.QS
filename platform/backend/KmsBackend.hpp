@@ -20,6 +20,7 @@ class Compositor;
 
 namespace platform {
 class LibinputSeat;
+class SeatSession;
 }
 
 /*!
@@ -70,6 +71,7 @@ private:
     bool setMode();
     bool createGraphics();
     bool startInput();
+    void handleSessionActive(bool active);
     const CursorBuffer *cursorBuffer(Qt::CursorShape shape);
     void updateCursor(const QPoint &position);
     void destroyCursor();
@@ -95,6 +97,7 @@ private:
     EGLSurface m_surface = EGL_NO_SURFACE;
     EGLContext m_context = EGL_NO_CONTEXT;
 
+    platform::SeatSession *m_session = nullptr;
     platform::LibinputSeat *m_seat = nullptr;
     QHash<int, CursorBuffer> m_cursorBuffers;
     QSize m_cursorSize;

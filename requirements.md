@@ -125,12 +125,14 @@ not over-read it:
   base allocator, because every target is still rebased onto the same private
   reservation offset.
 
-> ⚠ **B.QS may be running on a 10-bit config.** `KmsBackend.cpp` asks
-> `eglChooseConfig` for `EGL_RED_SIZE 8` and takes what it gets. **EGL config
-> attributes are minimums**, and this driver publishes 24 configs including
-> `XRGB2101010`: the test client asking for 8 was handed `XR30`, which the
-> hardware cannot render, and that alone cost a day. The compositor should
-> enumerate and require `r == g == b == 8` exactly. Unmeasured — one check.
+**B.QS's own config is correct, and checked.** `KmsBackend.cpp` does ask
+`eglChooseConfig` for `EGL_RED_SIZE 8`, which is a **minimum** — the first 8 of
+the 64 matches on this driver are `XR30`/`XB30`, 10 bits per channel. But the
+backend does not take the first match: it then selects the config whose
+`EGL_NATIVE_VISUAL_ID` equals `kFormat` (`GBM_FORMAT_XRGB8888`), and measured on
+the blade that is config [21], `rgba=8880`, `XR24`. Filtering on the scanout
+format is what makes the minimums rule harmless here; a client that only passes
+sizes, as the test client first did, gets `XR30` and cannot render.
 
 ### Why the compositor owns the protocol
 

@@ -1,4 +1,5 @@
 #include "compositor/DmabufClientBuffer.hpp"
+#include <QtCore/QDebug>
 
 #include "compositor/LinuxDmabuf.hpp"
 
@@ -58,6 +59,7 @@ QOpenGLTexture *DmabufClientBuffer::toOpenGlTexture(int plane)
 void DmabufClientBufferIntegration::initializeHardware(struct ::wl_display *display)
 {
     Q_UNUSED(display);
+    qWarning("BQSDIAG: initializeHardware() entered");
     // The protocol object and the EGL import are set up by LinuxDmabuf; this
     // integration only has to recognise the buffers it produced.
 }
@@ -65,6 +67,8 @@ void DmabufClientBufferIntegration::initializeHardware(struct ::wl_display *disp
 QtWayland::ClientBuffer *DmabufClientBufferIntegration::createBufferFor(struct ::wl_resource *buffer)
 {
     const platform::DmabufDescription *description = LinuxDmabuf::descriptionFor(buffer);
+    qWarning("BQSDIAG: createBufferFor(%p) description=%p", (void *)buffer,
+             (const void *)description);
     if (!description)
         return nullptr;
 

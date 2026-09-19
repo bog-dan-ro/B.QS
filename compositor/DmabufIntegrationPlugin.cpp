@@ -11,11 +11,9 @@ QtWayland::ClientBufferIntegration *BqsDmabufIntegrationPlugin::create(const QSt
 {
     Q_UNUSED(paramList);
 
-    qWarning("BQSDIAG: plugin create() entered with key '%s'", qPrintable(key));
     if (key.compare(QLatin1String("bqs-dmabuf"), Qt::CaseInsensitive) != 0)
         return nullptr;
 
-    qWarning("BQSDIAG: returning DmabufClientBufferIntegration");
     return new DmabufClientBufferIntegration;
 }
 

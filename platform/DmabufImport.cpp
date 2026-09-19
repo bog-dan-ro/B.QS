@@ -191,7 +191,19 @@ void *DmabufImporter::createTexture(const DmabufDescription &description, unsign
     }
 
     glBindTexture(GL_TEXTURE_2D, textureId);
+    while (glGetError() != GL_NO_ERROR) { }
     egl.imageTargetTexture(GL_TEXTURE_2D, image);
+    /*
+     * An unchecked bind here is indistinguishable from a working one until you
+     * look at the screen: the texture keeps whatever it had, and a texture that
+     * was never defined samples as solid WHITE rather than failing.
+     */
+    if (const GLenum error = glGetError(); error != GL_NO_ERROR) {
+        qWarning() << "B.QS could not bind an imported dma-buf to a texture: GL error" << Qt::hex
+                   << error << "-- the surface would sample as solid white";
+        egl.destroyImage(display, image);
+        return nullptr;
+    }
     return image;
 }
 

@@ -7,7 +7,9 @@
 namespace bqs::wm {
 
 Window::Window(ShellSurface *shellSurface, const deco::Decoration *decoration, QObject *parent)
-    : QObject(parent), m_shellSurface(shellSurface), m_decoration(decoration),
+    : QObject(parent),
+      m_shellSurface(shellSurface),
+      m_decoration(decoration),
       m_view(new SurfaceView(shellSurface->surface(), this))
 {
     m_shellSurface->setParent(this);
@@ -22,11 +24,11 @@ Window::Window(ShellSurface *shellSurface, const deco::Decoration *decoration, Q
         emit titleChanged();
         emit damaged();
     });
+    connect(m_shellSurface, &ShellSurface::applicationIdChanged, this, &Window::applicationIdChanged);
     connect(m_shellSurface, &ShellSurface::windowGeometryChanged, this, &Window::adoptCommittedSize);
     if (QWaylandSurface *surface = m_view->surface()) {
         connect(surface, &QWaylandSurface::destinationSizeChanged, this, &Window::adoptCommittedSize);
-        connect(surface, &QWaylandSurface::damaged, this,
-                [this](const QRegion &region) { m_contentDamage |= region; });
+        connect(surface, &QWaylandSurface::damaged, this, [this](const QRegion &region) { m_contentDamage |= region; });
         connect(surface, &QWaylandSurface::redraw, this, [this] {
             m_committed = true;
             emit damaged();
@@ -47,6 +49,11 @@ ShellSurface *Window::shellSurface() const
 QString Window::title() const
 {
     return m_shellSurface->title();
+}
+
+QString Window::applicationId() const
+{
+    return m_shellSurface->applicationId();
 }
 
 QPoint Window::position() const
@@ -253,9 +260,8 @@ const QImage &Window::tabImage(qreal devicePixelRatio)
 {
     const QRect tab = tabRect();
     const QString currentTitle = title();
-    if (m_tabImage.isNull() || m_tabSize != tab.size() || m_tabTitle != currentTitle
-        || m_tabActive != m_active || m_tabPressedRegion != m_pressedRegion
-        || !qFuzzyCompare(m_tabDevicePixelRatio, devicePixelRatio)) {
+    if (m_tabImage.isNull() || m_tabSize != tab.size() || m_tabTitle != currentTitle || m_tabActive != m_active
+        || m_tabPressedRegion != m_pressedRegion || !qFuzzyCompare(m_tabDevicePixelRatio, devicePixelRatio)) {
         m_tabSize = tab.size();
         m_tabTitle = currentTitle;
         m_tabActive = m_active;

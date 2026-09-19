@@ -1,0 +1,495 @@
+#include "decorations/BeDecoration.hpp"
+#include "decorations/BeLook.hpp"
+#include "shell/applications/ApplicationLauncher.hpp"
+#include "shell/applications/ApplicationIcon.hpp"
+#include "shell/applications/ApplicationRegistry.hpp"
+#include "shell/MenuView.hpp"
+#include "shell/deskbar/Deskbar.hpp"
+#include "shell/deskbar/DeskbarButton.hpp"
+#include "shell/deskbar/RunningAppWidget.hpp"
+#include "shell/deskbar/TrayWidget.hpp"
+#include "shell/statusnotifier/DBusMenuModel.hpp"
+#include "shell/statusnotifier/StatusNotifierTypes.hpp"
+#include "shell/statusnotifier/StatusNotifierItemProxy.hpp"
+#include "shell/statusnotifier/StatusNotifierWatcher.hpp"
+#include "wm/ShellSurface.hpp"
+#include "wm/Window.hpp"
+#include "wm/WindowManager.hpp"
+
+#include <QDBusConnection>
+#include <QDBusInterface>
+#include <QDBusReply>
+#include <QDBusVariant>
+#include <QDir>
+#include <QFile>
+#include <QSignalSpy>
+#include <QTemporaryDir>
+#include <QTest>
+#include <QTextStream>
+
+using namespace bqs::shell;
+
+namespace {
+
+bool writeFile(const QString &fileName, const QString &contents)
+{
+    QFile file(fileName);
+    if (!file.open(QIODevice::WriteOnly | QIODevice::Text))
+        return false;
+    QTextStream stream(&file);
+    stream << contents;
+    return stream.status() == QTextStream::Ok;
+}
+
+QString desktopEntry(const QString &name, const QString &extra = {})
+{
+    return QStringLiteral("[Desktop Entry]\nType=Application\nName=%1\nExec=/bin/true\n%2").arg(name, extra);
+}
+
+} // namespace
+
+class FakeStatusItem final : public QObject
+{
+    Q_OBJECT
+    Q_CLASSINFO("D-Bus Interface", "org.kde.StatusNotifierItem")
+    Q_PROPERTY(QString Id READ id CONSTANT)
+    Q_PROPERTY(QString Title READ title CONSTANT)
+    Q_PROPERTY(QString Status READ status CONSTANT)
+    Q_PROPERTY(QString Category READ category CONSTANT)
+    Q_PROPERTY(QString IconName READ iconName CONSTANT)
+    Q_PROPERTY(bqs::shell::StatusNotifierPixmapList IconPixmap READ iconPixmap CONSTANT)
+    Q_PROPERTY(bqs::shell::StatusNotifierToolTip ToolTip READ toolTip CONSTANT)
+    Q_PROPERTY(bool ItemIsMenu READ itemIsMenu CONSTANT)
+    Q_PROPERTY(QDBusObjectPath Menu READ menu CONSTANT)
+
+public:
+    QString id() const { return QStringLiteral("bqs-test-item"); }
+    QString title() const { return QStringLiteral("B.QS test item"); }
+    QString status() const { return QStringLiteral("Active"); }
+    QString category() const { return QStringLiteral("ApplicationStatus"); }
+    QString iconName() const { return {}; }
+    StatusNotifierPixmapList iconPixmap() const { return { { 1, 1, QByteArray::fromHex("ff102030") } }; }
+    StatusNotifierToolTip toolTip() const
+    {
+        return { {},
+                 { { 1, 1, QByteArray::fromHex("ff405060") } },
+                 QStringLiteral("Test tooltip"),
+                 QStringLiteral("<b>plain subtitle</b>") };
+    }
+    bool itemIsMenu() const { return false; }
+    QDBusObjectPath menu() const { return QDBusObjectPath(QStringLiteral("/Menu")); }
+
+public Q_SLOTS:
+    Q_SCRIPTABLE void Activate(int x, int y) { emit activated(x, y); }
+    Q_SCRIPTABLE void SecondaryActivate(int x, int y) { emit secondaryActivated(x, y); }
+    Q_SCRIPTABLE void ContextMenu(int x, int y) { emit contextMenuRequested(x, y); }
+    Q_SCRIPTABLE void Scroll(int delta, const QString &orientation) { emit scrolled(delta, orientation); }
+
+Q_SIGNALS:
+    void activated(int x, int y);
+    void secondaryActivated(int x, int y);
+    void contextMenuRequested(int x, int y);
+    void scrolled(int delta, const QString &orientation);
+};
+
+class FakeDBusMenu final : public QObject
+{
+    Q_OBJECT
+    Q_CLASSINFO("D-Bus Interface", "com.canonical.dbusmenu")
+
+public Q_SLOTS:
+    Q_SCRIPTABLE void GetLayout(int parentId, int recursionDepth, const QStringList &propertyNames, uint &revision,
+                                bqs::shell::DBusMenuLayout &layout)
+    {
+        Q_UNUSED(parentId);
+        Q_UNUSED(recursionDepth);
+        Q_UNUSED(propertyNames);
+        revision = 1;
+        layout.id = 0;
+        layout.children = {
+            { 7,
+              { { QStringLiteral("label"), QStringLiteral("_Open") },
+                { QStringLiteral("enabled"), true },
+                { QStringLiteral("visible"), true } },
+              {} },
+            { 8, { { QStringLiteral("type"), QStringLiteral("separator") } }, {} },
+        };
+    }
+
+    Q_SCRIPTABLE bool AboutToShow(int id)
+    {
+        emit aboutToShowCalled(id);
+        return false;
+    }
+
+    Q_SCRIPTABLE void Event(int id, const QString &eventId, const QDBusVariant &data, uint timestamp)
+    {
+        Q_UNUSED(data);
+        Q_UNUSED(timestamp);
+        emit eventCalled(id, eventId);
+    }
+
+Q_SIGNALS:
+    void aboutToShowCalled(int id);
+    void eventCalled(int id, const QString &eventId);
+};
+
+class FakeShellSurface final : public bqs::wm::ShellSurface
+{
+    Q_OBJECT
+
+public:
+    QWaylandSurface *surface() const override { return nullptr; }
+    QString title() const override { return QStringLiteral("Fake window"); }
+    QString applicationId() const override { return QStringLiteral("org.example.Fake"); }
+    bool isMapped() const override { return m_mapped; }
+    QRect windowGeometry() const override { return QRect(0, 0, 320, 200); }
+    void configure(const QSize &, bool, bool, bool) override { }
+    void requestClose() override { }
+
+    void setMapped(bool mapped)
+    {
+        if (m_mapped == mapped)
+            return;
+        m_mapped = mapped;
+        emit mappedChanged(mapped);
+    }
+
+    void setMappedSilently(bool mapped) { m_mapped = mapped; }
+
+    void closeRole() { emit closed(); }
+
+private:
+    bool m_mapped = true;
+};
+
+class ShellServicesTest final : public QObject
+{
+    Q_OBJECT
+
+private Q_SLOTS:
+    void applicationDiscovery();
+    void concurrentLocalizedDiscovery();
+    void execExpansion();
+    void statusPixmapByteOrder();
+    void watcherLifecycle();
+    void deskbarHierarchy();
+    void menuIcons();
+    void applicationIcons();
+    void trayKnobbles();
+    void windowMappingLifecycle();
+};
+
+void ShellServicesTest::applicationDiscovery()
+{
+    QTemporaryDir temporary;
+    QVERIFY(temporary.isValid());
+    const QString user = temporary.filePath(QStringLiteral("user/applications"));
+    const QString system = temporary.filePath(QStringLiteral("system/applications"));
+    QVERIFY(QDir().mkpath(user + QStringLiteral("/nested")));
+    QVERIFY(QDir().mkpath(system));
+
+    QVERIFY(writeFile(system + QStringLiteral("/overridden.desktop"), desktopEntry(QStringLiteral("System copy"))));
+    QVERIFY(writeFile(user + QStringLiteral("/overridden.desktop"), desktopEntry(QStringLiteral("User copy"))));
+    QVERIFY(writeFile(system + QStringLiteral("/hidden.desktop"), desktopEntry(QStringLiteral("Must stay hidden"))));
+    QVERIFY(writeFile(user + QStringLiteral("/hidden.desktop"),
+                      QStringLiteral("[Desktop Entry]\nType=Application\nHidden=true\n")));
+    QVERIFY(writeFile(user + QStringLiteral("/nested/tool.desktop"),
+                      desktopEntry(QStringLiteral("Tool"),
+                                   QStringLiteral("Name[ro]=Unealtă\nCategories=Utility;Development;\n"))));
+    QVERIFY(writeFile(user + QStringLiteral("/internal.desktop"),
+                      desktopEntry(QStringLiteral("Internal"), QStringLiteral("NoDisplay=true\n"))));
+    QVERIFY(writeFile(user + QStringLiteral("/other.desktop"),
+                      desktopEntry(QStringLiteral("Other"), QStringLiteral("OnlyShowIn=OTHER;\n"))));
+    QVERIFY(writeFile(user + QStringLiteral("/missing.desktop"),
+                      desktopEntry(QStringLiteral("Missing"), QStringLiteral("TryExec=bqs-no-such-program\n"))));
+
+    const QLocale previousLocale;
+    QLocale::setDefault(QLocale(QStringLiteral("ro_RO")));
+    ApplicationRegistry registry({ user, system }, { QStringLiteral("BQS") });
+    QLocale::setDefault(previousLocale);
+    QCOMPARE(registry.applications().size(), 3);
+    QCOMPARE(registry.visibleApplications().size(), 2);
+    QVERIFY(!registry.findById(QStringLiteral("hidden.desktop")));
+    QVERIFY(!registry.findById(QStringLiteral("other.desktop")));
+    QVERIFY(!registry.findById(QStringLiteral("missing.desktop")));
+    QCOMPARE(registry.findById(QStringLiteral("overridden.desktop"))->name, QStringLiteral("User copy"));
+    QCOMPARE(registry.findById(QStringLiteral("nested-tool.desktop"))->categories,
+             QStringList({ QStringLiteral("Utility"), QStringLiteral("Development") }));
+    QCOMPARE(registry.findById(QStringLiteral("nested-tool.desktop"))->name, QStringLiteral("Unealtă"));
+    QVERIFY(registry.findById(QStringLiteral("internal.desktop"))->noDisplay);
+
+    QSignalSpy changed(&registry, &ApplicationRegistry::applicationsChanged);
+    QVERIFY(writeFile(user + QStringLiteral("/added.desktop"), desktopEntry(QStringLiteral("Added later"))));
+    QTRY_VERIFY_WITH_TIMEOUT(registry.findById(QStringLiteral("added.desktop")), 3000);
+    QVERIFY(!changed.isEmpty());
+}
+
+void ShellServicesTest::concurrentLocalizedDiscovery()
+{
+    QTemporaryDir temporary;
+    QVERIFY(temporary.isValid());
+    const QString applications = temporary.filePath(QStringLiteral("applications"));
+    QVERIFY(QDir().mkpath(applications));
+
+    constexpr int applicationCount = 384;
+    for (int index = 0; index < applicationCount; ++index) {
+        const QString contents = desktopEntry(
+                QStringLiteral("Application %1").arg(index),
+                QStringLiteral("Name[ro]=Aplicația %1\nGenericName[ro]=Instrument %1\nComment[ro]=Comentariu %1\n")
+                        .arg(index));
+        QVERIFY(writeFile(applications + QStringLiteral("/application-%1.desktop").arg(index), contents));
+    }
+
+    const QLocale previousLocale;
+    QLocale::setDefault(QLocale(QStringLiteral("ro_RO")));
+    ApplicationRegistry registry({ applications }, { QStringLiteral("BQS") });
+    QLocale::setDefault(previousLocale);
+
+    QCOMPARE(registry.applications().size(), applicationCount);
+    for (const ApplicationEntry &application : registry.applications()) {
+        QVERIFY(application.name.startsWith(QStringLiteral("Aplicația ")));
+        QVERIFY(application.genericName.startsWith(QStringLiteral("Instrument ")));
+        QVERIFY(application.comment.startsWith(QStringLiteral("Comentariu ")));
+    }
+}
+
+void ShellServicesTest::execExpansion()
+{
+    ApplicationEntry application;
+    application.id = QStringLiteral("viewer.desktop");
+    application.desktopFile = QStringLiteral("/tmp/viewer.desktop");
+    application.name = QStringLiteral("Image Viewer");
+    application.icon = QStringLiteral("viewer-icon");
+    application.exec = QStringLiteral("viewer --title \"%c\" %i %F %%");
+
+    const QList<QUrl> urls{ QUrl::fromLocalFile(QStringLiteral("/tmp/a file.png")),
+                            QUrl(QStringLiteral("https://example.invalid/image.png")) };
+    const auto command = ApplicationLauncher::commandFor(application, urls);
+    QVERIFY(command);
+    QCOMPARE(command->program, QStringLiteral("viewer"));
+    QCOMPARE(command->arguments,
+             QStringList({ QStringLiteral("--title"), QStringLiteral("Image Viewer"), QStringLiteral("--icon"),
+                           QStringLiteral("viewer-icon"), QStringLiteral("/tmp/a file.png"), QStringLiteral("%") }));
+
+    application.exec = QStringLiteral("viewer %Z");
+    QVERIFY(!ApplicationLauncher::commandFor(application));
+    application.exec = QStringLiteral("viewer \"unterminated");
+    QVERIFY(!ApplicationLauncher::commandFor(application));
+}
+
+void ShellServicesTest::statusPixmapByteOrder()
+{
+    StatusNotifierPixmap pixel;
+    pixel.width = 1;
+    pixel.height = 1;
+    pixel.data = QByteArray::fromHex("80402010"); // A, R, G, B in D-Bus/network byte order.
+    const QImage image = statusNotifierImage(pixel);
+    QCOMPARE(image.size(), QSize(1, 1));
+    QCOMPARE(qAlpha(image.pixel(0, 0)), 0x80);
+    QCOMPARE(qRed(image.pixel(0, 0)), 0x40);
+    QCOMPARE(qGreen(image.pixel(0, 0)), 0x20);
+    QCOMPARE(qBlue(image.pixel(0, 0)), 0x10);
+
+    StatusNotifierPixmap small{ 16, 16, QByteArray(16 * 16 * 4, '\0') };
+    StatusNotifierPixmap large{ 32, 32, QByteArray(32 * 32 * 4, '\0') };
+    QCOMPARE(bestStatusNotifierImage({ small, large }, QSize(24, 24)).size(), QSize(16, 16));
+}
+
+void ShellServicesTest::watcherLifecycle()
+{
+    StatusNotifierWatcher watcher;
+    QVERIFY(watcher.isAvailable());
+    QDBusConnection bus = QDBusConnection::sessionBus();
+
+    const QString itemService = QStringLiteral("org.example.BqsTestItem");
+    QVERIFY(bus.registerService(itemService));
+    FakeStatusItem fakeItem;
+    FakeDBusMenu fakeMenu;
+    QVERIFY(bus.registerObject(QStringLiteral("/StatusNotifierItem"), &fakeItem,
+                               QDBusConnection::ExportAllProperties | QDBusConnection::ExportAllSlots));
+    QVERIFY(bus.registerObject(QStringLiteral("/Menu"), &fakeMenu, QDBusConnection::ExportAllSlots));
+    QSignalSpy registered(&watcher, &StatusNotifierWatcher::StatusNotifierItemRegistered);
+    QDBusInterface watcherInterface(QStringLiteral("org.kde.StatusNotifierWatcher"),
+                                    QStringLiteral("/StatusNotifierWatcher"),
+                                    QStringLiteral("org.kde.StatusNotifierWatcher"), bus);
+    QVERIFY(watcherInterface.isValid());
+    const QDBusReply<void> registration =
+            watcherInterface.call(QStringLiteral("RegisterStatusNotifierItem"), itemService);
+    QVERIFY2(registration.isValid(), qPrintable(registration.error().message()));
+    QCOMPARE(registered.count(), 1);
+
+    StatusNotifierItemProxy proxy({ itemService, QDBusObjectPath(QStringLiteral("/StatusNotifierItem")) });
+    QSignalSpy ready(&proxy, &StatusNotifierItemProxy::readyChanged);
+    QTRY_COMPARE(ready.count(), 1);
+    QCOMPARE(proxy.id(), QStringLiteral("bqs-test-item"));
+    QCOMPARE(proxy.title(), QStringLiteral("B.QS test item"));
+    QVERIFY(!proxy.icon().isNull());
+    QVERIFY(!proxy.toolTipIcon().isNull());
+    QCOMPARE(proxy.toolTipTitle(), QStringLiteral("Test tooltip"));
+    QCOMPARE(proxy.toolTipSubTitle(), QStringLiteral("plain subtitle"));
+    DBusMenuModel *menu = proxy.menuModel();
+    QVERIFY(menu);
+    QSignalSpy menuChanged(menu, &DBusMenuModel::layoutChanged);
+    QTRY_VERIFY(!menuChanged.isEmpty());
+    QCOMPARE(menu->actions().size(), 2);
+    QCOMPARE(menu->actions().first().id, 7);
+    QCOMPARE(menu->actions().first().label, QStringLiteral("Open"));
+    QCOMPARE(watcher.registeredStatusNotifierItems(), QStringList(itemService + QStringLiteral("/StatusNotifierItem")));
+    watcherInterface.call(QDBus::NoBlock, QStringLiteral("RegisterStatusNotifierItem"), itemService);
+    QTest::qWait(25);
+    QCOMPARE(registered.count(), 1);
+
+    QSignalSpy activated(&fakeItem, &FakeStatusItem::activated);
+    QSignalSpy secondaryActivated(&fakeItem, &FakeStatusItem::secondaryActivated);
+    QSignalSpy contextMenuRequested(&fakeItem, &FakeStatusItem::contextMenuRequested);
+    QSignalSpy scrolled(&fakeItem, &FakeStatusItem::scrolled);
+    proxy.activate(QPoint(11, 12));
+    proxy.secondaryActivate(QPoint(13, 14));
+    proxy.contextMenu(QPoint(15, 16));
+    proxy.scroll(120, Qt::Vertical);
+    QTRY_COMPARE(activated.count(), 1);
+    QTRY_COMPARE(secondaryActivated.count(), 1);
+    QTRY_COMPARE(contextMenuRequested.count(), 1);
+    QTRY_COMPARE(scrolled.count(), 1);
+    QCOMPARE(activated.first(), QVariantList({ 11, 12 }));
+    QCOMPARE(scrolled.first(), QVariantList({ 120, QStringLiteral("vertical") }));
+
+    QSignalSpy aboutToShow(&fakeMenu, &FakeDBusMenu::aboutToShowCalled);
+    QSignalSpy menuEvent(&fakeMenu, &FakeDBusMenu::eventCalled);
+    menu->aboutToShow();
+    menu->trigger(7);
+    QTRY_COMPARE(aboutToShow.count(), 1);
+    QTRY_COMPARE(menuEvent.count(), 1);
+    QCOMPARE(menuEvent.first(), QVariantList({ 7, QStringLiteral("clicked") }));
+
+    bus.unregisterObject(QStringLiteral("/StatusNotifierItem"));
+    bus.unregisterObject(QStringLiteral("/Menu"));
+    QVERIFY(bus.unregisterService(itemService));
+    QTRY_VERIFY(watcher.registeredStatusNotifierItems().isEmpty());
+
+    const QString hostService = QStringLiteral("org.example.BqsTestHost");
+    QVERIFY(bus.registerService(hostService));
+    watcher.RegisterStatusNotifierHost(hostService);
+    QVERIFY(watcher.isStatusNotifierHostRegistered());
+    QVERIFY(bus.unregisterService(hostService));
+    QTRY_VERIFY(!watcher.isStatusNotifierHostRegistered());
+}
+
+void ShellServicesTest::deskbarHierarchy()
+{
+    Deskbar deskbar(nullptr);
+    deskbar.resize(136, 600);
+    deskbar.setApplications({ { QStringLiteral("org.example.One"), QStringLiteral("One"), {}, 1, true },
+                              { QStringLiteral("org.example.Two"), QStringLiteral("Two"), {}, 2, false } });
+    const QList<RunningAppWidget *> appWidgets = deskbar.findChildren<RunningAppWidget *>();
+    QCOMPARE(appWidgets.size(), 2);
+    RunningAppWidget *groupedWidget = nullptr;
+    for (RunningAppWidget *widget : appWidgets) {
+        if (widget->applicationId() == QLatin1String("org.example.Two"))
+            groupedWidget = widget;
+    }
+    QVERIFY(groupedWidget);
+    QCOMPARE(groupedWidget->groupCount(), 2);
+    DeskbarButton *startButton = deskbar.findChild<DeskbarButton *>(QStringLiteral("deskbarStartButton"));
+    QVERIFY(startButton);
+    QCOMPARE(startButton->role(), DeskbarButton::Role::Header);
+    const QImage image = deskbar.backingImage(1.0);
+    QVERIFY(!image.isNull());
+    QCOMPARE(image.size(), deskbar.size());
+    QCOMPARE(image.pixelColor(50, 45), bqs::look::selectionTop());
+    QCOMPARE(image.pixelColor(50, 66), bqs::look::selectionEdge());
+    QCOMPARE(image.pixelColor(50, 67), bqs::look::deskbarRowTop());
+    QCOMPARE(image.pixelColor(50, 88), bqs::look::deskbarRowSeparator());
+    const quint64 populatedRevision = deskbar.revision();
+
+    deskbar.setApplications({ { QStringLiteral("org.example.One"), QStringLiteral("One"), {}, 1, false },
+                              { QStringLiteral("org.example.Two"), QStringLiteral("Two"), {}, 2, true } });
+    const QImage switchedImage = deskbar.backingImage(1.0);
+    QCOMPARE(switchedImage.pixelColor(50, 45), bqs::look::deskbarRowTop());
+    QCOMPARE(switchedImage.pixelColor(50, 67), bqs::look::selectionTop());
+
+    deskbar.setApplications({});
+    QCoreApplication::processEvents();
+    QCOMPARE(deskbar.findChildren<RunningAppWidget *>().size(), 0);
+    QCOMPARE(deskbar.size(), QSize(136, 600));
+    const QImage emptyImage = deskbar.backingImage(1.0);
+    QVERIFY(deskbar.revision() > populatedRevision);
+    QVERIFY(emptyImage != image);
+}
+
+void ShellServicesTest::menuIcons()
+{
+    QPixmap pixmap(16, 16);
+    pixmap.fill(QColor(255, 0, 255));
+
+    MenuView menu;
+    menu.setItems({ MenuItem::action(QStringLiteral("Application"), 1, true, false, 0, QIcon(pixmap)) });
+    menu.resize(menu.preferredSize());
+    const QImage &image = menu.backingImage(1.0);
+    bool foundIconPixel = false;
+    for (int y = 0; y < image.height() && !foundIconPixel; ++y) {
+        for (int x = 0; x < image.width(); ++x) {
+            if (image.pixelColor(x, y) == QColor(255, 0, 255)) {
+                foundIconPixel = true;
+                break;
+            }
+        }
+    }
+    QVERIFY(foundIconPixel);
+}
+
+void ShellServicesTest::applicationIcons()
+{
+    configureApplicationIconTheme();
+    QVERIFY(QIcon::themeSearchPaths().contains(QStringLiteral("/usr/share/icons")));
+    QVERIFY(!applicationIcon(QStringLiteral("system-file-manager")).isNull());
+    QVERIFY(!applicationIcon(QStringLiteral("idle")).isNull());
+}
+
+void ShellServicesTest::trayKnobbles()
+{
+    TrayWidget tray(nullptr);
+    tray.resize(136, 24);
+    QImage image(tray.size(), QImage::Format_ARGB32_Premultiplied);
+    image.fill(Qt::transparent);
+    tray.render(&image);
+
+    QCOMPARE(image.pixelColor(3, 4), bqs::look::light(bqs::look::deskbarTray()));
+    QCOMPARE(image.pixelColor(4, 4), bqs::look::shadow(bqs::look::deskbarTray()));
+}
+
+void ShellServicesTest::windowMappingLifecycle()
+{
+    bqs::deco::Decoration decoration(QApplication::font());
+    bqs::wm::WindowManager manager(&decoration);
+    auto *surface = new FakeShellSurface;
+    QPointer<bqs::wm::Window> window = manager.addWindow(surface);
+    QCOMPARE(manager.windowsInCreationOrder().size(), 1);
+
+    surface->setMapped(false);
+    QVERIFY(manager.windowsInCreationOrder().isEmpty());
+    QVERIFY(window);
+
+    surface->setMapped(true);
+    QCOMPARE(manager.windowsInCreationOrder().size(), 1);
+    QCOMPARE(manager.windowsInCreationOrder().first(), window.data());
+
+    // Some QtWayland teardown paths update hasContent() without forwarding its
+    // change signal. The frame reconciliation must still remove the final app.
+    surface->setMappedSilently(false);
+    manager.updateForFrame();
+    QVERIFY(manager.windowsInCreationOrder().isEmpty());
+    surface->setMappedSilently(true);
+    manager.updateForFrame();
+    QCOMPARE(manager.windowsInCreationOrder().size(), 1);
+
+    surface->closeRole();
+    QVERIFY(manager.windowsInCreationOrder().isEmpty());
+    QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+    QVERIFY(window.isNull());
+}
+
+QTEST_MAIN(ShellServicesTest)
+
+#include "tst_shellservices.moc"

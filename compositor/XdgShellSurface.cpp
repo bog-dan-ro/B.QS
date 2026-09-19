@@ -7,20 +7,29 @@ namespace bqs {
 XdgShellSurface::XdgShellSurface(QWaylandXdgToplevel *toplevel, QObject *parent)
     : wm::ShellSurface(parent), m_toplevel(toplevel)
 {
+    connect(m_toplevel, &QObject::destroyed, this, &ShellSurface::closed);
     connect(m_toplevel, &QWaylandXdgToplevel::titleChanged, this, &ShellSurface::titleChanged);
+    connect(m_toplevel, &QWaylandXdgToplevel::appIdChanged, this, &ShellSurface::applicationIdChanged);
     connect(m_toplevel->xdgSurface(), &QWaylandXdgSurface::windowGeometryChanged, this,
             &ShellSurface::windowGeometryChanged);
     connect(m_toplevel, &QWaylandXdgToplevel::startMove, this, [this] { emit moveRequested(); });
     connect(m_toplevel, &QWaylandXdgToplevel::startResize, this,
             [this](QWaylandSeat *, Qt::Edges edges) { emit resizeRequested(edges); });
     connect(m_toplevel, &QWaylandXdgToplevel::setMaximized, this, [this] { emit maximizeRequested(true); });
-    connect(m_toplevel, &QWaylandXdgToplevel::unsetMaximized, this,
-            [this] { emit maximizeRequested(false); });
-    connect(m_toplevel, &QWaylandXdgToplevel::setFullscreen, this,
-            [this] { emit stateRequestUnhandled(); });
-    connect(m_toplevel, &QWaylandXdgToplevel::unsetFullscreen, this,
-            [this] { emit stateRequestUnhandled(); });
+    connect(m_toplevel, &QWaylandXdgToplevel::unsetMaximized, this, [this] { emit maximizeRequested(false); });
+    connect(m_toplevel, &QWaylandXdgToplevel::setFullscreen, this, [this] { emit stateRequestUnhandled(); });
+    connect(m_toplevel, &QWaylandXdgToplevel::unsetFullscreen, this, [this] { emit stateRequestUnhandled(); });
     connect(m_toplevel, &QWaylandXdgToplevel::setMinimized, this, [this] { emit stateRequestUnhandled(); });
+
+    if (QWaylandSurface *waylandSurface = surface()) {
+        // QWaylandSurface outlives its wl_surface resource.  Watching QObject
+        // destruction therefore leaves the final application in the Deskbar
+        // after its client disconnects.  surfaceDestroyed() tracks the
+        // protocol resource lifetime that defines the window's lifetime.
+        connect(waylandSurface, &QWaylandSurface::surfaceDestroyed, this, &ShellSurface::closed);
+        connect(waylandSurface, &QWaylandSurface::hasContentChanged, this,
+                [this, waylandSurface] { emit mappedChanged(waylandSurface->hasContent()); });
+    }
 }
 
 QWaylandSurface *XdgShellSurface::surface() const
@@ -31,6 +40,17 @@ QWaylandSurface *XdgShellSurface::surface() const
 QString XdgShellSurface::title() const
 {
     return m_toplevel ? m_toplevel->title() : QString();
+}
+
+QString XdgShellSurface::applicationId() const
+{
+    return m_toplevel ? m_toplevel->appId() : QString();
+}
+
+bool XdgShellSurface::isMapped() const
+{
+    QWaylandSurface *waylandSurface = surface();
+    return waylandSurface && waylandSurface->hasContent();
 }
 
 QRect XdgShellSurface::windowGeometry() const

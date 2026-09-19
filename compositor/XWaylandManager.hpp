@@ -22,7 +22,7 @@ class XWaylandServer;
 namespace wm {
 class Window;
 class WindowManager;
-}
+} // namespace wm
 
 class XWaylandManager;
 
@@ -32,13 +32,13 @@ class XShellSurface final : public wm::ShellSurface
     Q_OBJECT
 
 public:
-    XShellSurface(XWaylandManager *manager, xcb_window_t window, QWaylandSurface *surface,
-                  QObject *parent = nullptr);
+    XShellSurface(XWaylandManager *manager, xcb_window_t window, QWaylandSurface *surface, QObject *parent = nullptr);
 
     xcb_window_t xWindow() const;
 
     QWaylandSurface *surface() const override;
     QString title() const override;
+    QString applicationId() const override;
     QRect windowGeometry() const override;
     QSize minimumSize() const override;
     QSize maximumSize() const override;
@@ -49,6 +49,7 @@ public:
 
     //! Called by the manager when X told it something changed.
     void updateTitle(const QString &title);
+    void updateApplicationId(const QString &applicationId);
     void updateSizeHints(const QSize &minimum, const QSize &maximum);
 
 private:
@@ -56,6 +57,7 @@ private:
     xcb_window_t m_window = XCB_WINDOW_NONE;
     QPointer<QWaylandSurface> m_surface;
     QString m_title;
+    QString m_applicationId;
     QSize m_minimumSize;
     QSize m_maximumSize;
     QPoint m_position;
@@ -81,8 +83,8 @@ class XWaylandManager : public QObject
     Q_OBJECT
 
 public:
-    XWaylandManager(QWaylandCompositor *compositor, wm::WindowManager *windowManager,
-                    platform::XWaylandServer *server, QObject *parent = nullptr);
+    XWaylandManager(QWaylandCompositor *compositor, wm::WindowManager *windowManager, platform::XWaylandServer *server,
+                    QObject *parent = nullptr);
     ~XWaylandManager() override;
 
     bool start();
@@ -102,6 +104,7 @@ private:
         WmChangeState,
         WmNormalHints,
         WmName,
+        WmClass,
         NetWmName,
         NetWmState,
         NetWmStateFullscreen,
@@ -132,6 +135,7 @@ private:
         xcb_window_t window = XCB_WINDOW_NONE;
         QRect geometry;
         QString title;
+        QString applicationId;
         QSize minimumSize;
         QSize maximumSize;
         quint32 pendingSurfaceId = 0;
@@ -162,6 +166,7 @@ private:
     void handleClientMessage(xcb_client_message_event_t *event);
 
     void readTitle(XWindow *entry);
+    void readApplicationId(XWindow *entry);
     void readSizeHints(XWindow *entry);
     void readProtocols(XWindow *entry);
     void readWindowType(XWindow *entry);

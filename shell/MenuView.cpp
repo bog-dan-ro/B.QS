@@ -13,6 +13,8 @@ constexpr int kFrameWidth = 2;
 constexpr int kTextMargin = 14;
 constexpr int kRightMargin = 20;
 constexpr int kSeparatorHeight = 7;
+constexpr int kIconSize = 16;
+constexpr int kLeadingSlotWidth = 22;
 
 } // namespace
 
@@ -34,15 +36,18 @@ QSize MenuView::preferredSize() const
     const QFontMetrics metrics(font());
     int width = 0;
     int height = 2 * kFrameWidth;
+    bool hasLeadingItems = false;
     for (const MenuItem &item : m_items) {
         if (item.separator) {
             height += kSeparatorHeight;
             continue;
         }
         width = qMax(width, metrics.horizontalAdvance(item.label));
+        hasLeadingItems |= item.checked || !item.icon.isNull();
         height += m_itemHeight;
     }
-    return QSize(width + kTextMargin + kRightMargin + 2 * kFrameWidth, height);
+    return QSize(width + kTextMargin + (hasLeadingItems ? kLeadingSlotWidth : 0) + kRightMargin + 2 * kFrameWidth,
+                 height);
 }
 
 void MenuView::clearHighlight()
@@ -96,6 +101,10 @@ void MenuView::paintEvent(QPaintEvent *event)
     painter.fillRect(QRect(frame.left() + 1, frame.bottom() - 1, frame.width() - 2, 1), look::menuInnerShadow());
     painter.fillRect(QRect(frame.right() - 1, frame.top() + 1, 1, frame.height() - 2), look::menuInnerShadow());
 
+    bool hasLeadingItems = false;
+    for (const MenuItem &item : std::as_const(m_items))
+        hasLeadingItems |= item.checked || !item.icon.isNull();
+
     for (int index = 0; index < m_items.size(); ++index) {
         const MenuItem &item = m_items.at(index);
         const QRect itemArea = itemRect(index);
@@ -109,12 +118,21 @@ void MenuView::paintEvent(QPaintEvent *event)
         if (index == m_highlight) {
             look::paintVerticalGradient(&painter, itemArea.adjusted(0, 0, 0, -1), look::selectionTop(),
                                         look::selectionBottom());
-            painter.fillRect(QRect(itemArea.left(), itemArea.bottom(), itemArea.width(), 1),
-                             look::selectionEdge());
+            painter.fillRect(QRect(itemArea.left(), itemArea.bottom(), itemArea.width(), 1), look::selectionEdge());
         }
 
-        painter.setPen(look::text());
-        painter.drawText(itemArea.adjusted(kTextMargin, 0, -kRightMargin, 0),
+        painter.setPen(item.enabled ? look::text() : palette().color(QPalette::Disabled, QPalette::Text));
+        const int indent = item.depth * 12;
+        if (item.checked) {
+            painter.drawText(itemArea.adjusted(4 + indent, 0, 0, 0), Qt::AlignVCenter | Qt::AlignLeft,
+                             QStringLiteral("✓"));
+        } else if (!item.icon.isNull()) {
+            const QRect iconArea(itemArea.left() + 4 + indent, itemArea.center().y() - kIconSize / 2, kIconSize,
+                                 kIconSize);
+            item.icon.paint(&painter, iconArea, Qt::AlignCenter, item.enabled ? QIcon::Normal : QIcon::Disabled);
+        }
+        const int leadingWidth = hasLeadingItems ? kLeadingSlotWidth : 0;
+        painter.drawText(itemArea.adjusted(kTextMargin + leadingWidth + indent, 0, -kRightMargin, 0),
                          Qt::AlignVCenter | Qt::AlignLeft, item.label);
     }
 }
@@ -136,7 +154,8 @@ void MenuView::mouseReleaseEvent(QMouseEvent *event)
         emit dismissed();
         return;
     }
-    emit triggered(m_items.at(index).id);
+    if (m_items.at(index).enabled)
+        emit triggered(m_items.at(index).id);
 }
 
 void MenuView::leaveEvent(QEvent *event)
@@ -160,7 +179,7 @@ QRect MenuView::itemRect(int index) const
 int MenuView::itemAt(const QPoint &position) const
 {
     for (int index = 0; index < m_items.size(); ++index) {
-        if (m_items.at(index).separator)
+        if (m_items.at(index).separator || !m_items.at(index).enabled)
             continue;
         if (itemRect(index).contains(position))
             return index;
@@ -189,7 +208,7 @@ int MenuView::nextSelectable(int from, int direction) const
             index = m_items.size() - 1;
         else if (index >= m_items.size())
             index = 0;
-        if (!m_items.at(index).separator)
+        if (!m_items.at(index).separator && m_items.at(index).enabled)
             return index;
     }
     return -1;

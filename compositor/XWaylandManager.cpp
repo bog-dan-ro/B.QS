@@ -27,6 +27,7 @@ constexpr const char *kAtomNames[] = {
     "WM_CHANGE_STATE",
     "WM_NORMAL_HINTS",
     "WM_NAME",
+    "WM_CLASS",
     "_NET_WM_NAME",
     "_NET_WM_STATE",
     "_NET_WM_STATE_FULLSCREEN",
@@ -66,8 +67,7 @@ constexpr quint32 kStateToggle = 2;
 
 } // namespace
 
-XShellSurface::XShellSurface(XWaylandManager *manager, xcb_window_t window, QWaylandSurface *surface,
-                             QObject *parent)
+XShellSurface::XShellSurface(XWaylandManager *manager, xcb_window_t window, QWaylandSurface *surface, QObject *parent)
     : wm::ShellSurface(parent), m_manager(manager), m_window(window), m_surface(surface)
 {
 }
@@ -85,6 +85,11 @@ QWaylandSurface *XShellSurface::surface() const
 QString XShellSurface::title() const
 {
     return m_title;
+}
+
+QString XShellSurface::applicationId() const
+{
+    return m_applicationId;
 }
 
 QRect XShellSurface::windowGeometry() const
@@ -145,6 +150,14 @@ void XShellSurface::updateTitle(const QString &title)
     emit titleChanged();
 }
 
+void XShellSurface::updateApplicationId(const QString &applicationId)
+{
+    if (m_applicationId == applicationId)
+        return;
+    m_applicationId = applicationId;
+    emit applicationIdChanged();
+}
+
 void XShellSurface::updateSizeHints(const QSize &minimum, const QSize &maximum)
 {
     m_minimumSize = minimum;
@@ -183,8 +196,8 @@ bool XWaylandManager::start()
     if (!initializeAtoms())
         return false;
 
-    const quint32 rootEvents = XCB_EVENT_MASK_SUBSTRUCTURE_NOTIFY | XCB_EVENT_MASK_SUBSTRUCTURE_REDIRECT
-            | XCB_EVENT_MASK_PROPERTY_CHANGE;
+    const quint32 rootEvents =
+            XCB_EVENT_MASK_SUBSTRUCTURE_NOTIFY | XCB_EVENT_MASK_SUBSTRUCTURE_REDIRECT | XCB_EVENT_MASK_PROPERTY_CHANGE;
     if (xcb_generic_error_t *error = xcb_request_check(
                 m_connection,
                 xcb_change_window_attributes_checked(m_connection, m_root, XCB_CW_EVENT_MASK, &rootEvents))) {
@@ -256,16 +269,20 @@ void XWaylandManager::announceWindowManager()
                       XCB_WINDOW_CLASS_INPUT_OUTPUT, m_screen->root_visual, 0, nullptr);
 
     const char *name = "B.QS";
-    xcb_change_property(m_connection, XCB_PROP_MODE_REPLACE, m_wmCheckWindow, m_atoms[NetWmName],
-                        m_atoms[Utf8String], 8, quint32(qstrlen(name)), name);
+    xcb_change_property(m_connection, XCB_PROP_MODE_REPLACE, m_wmCheckWindow, m_atoms[NetWmName], m_atoms[Utf8String],
+                        8, quint32(qstrlen(name)), name);
     xcb_change_property(m_connection, XCB_PROP_MODE_REPLACE, m_wmCheckWindow, m_atoms[NetSupportingWmCheck],
                         XCB_ATOM_WINDOW, 32, 1, &m_wmCheckWindow);
-    xcb_change_property(m_connection, XCB_PROP_MODE_REPLACE, m_root, m_atoms[NetSupportingWmCheck],
-                        XCB_ATOM_WINDOW, 32, 1, &m_wmCheckWindow);
+    xcb_change_property(m_connection, XCB_PROP_MODE_REPLACE, m_root, m_atoms[NetSupportingWmCheck], XCB_ATOM_WINDOW, 32,
+                        1, &m_wmCheckWindow);
 
     const xcb_atom_t supported[] = {
-        m_atoms[NetWmName],          m_atoms[NetWmState],   m_atoms[NetWmStateMaximizedHorizontal],
-        m_atoms[NetWmStateMaximizedVertical], m_atoms[NetActiveWindow], m_atoms[NetWmWindowType],
+        m_atoms[NetWmName],
+        m_atoms[NetWmState],
+        m_atoms[NetWmStateMaximizedHorizontal],
+        m_atoms[NetWmStateMaximizedVertical],
+        m_atoms[NetActiveWindow],
+        m_atoms[NetWmWindowType],
     };
     xcb_change_property(m_connection, XCB_PROP_MODE_REPLACE, m_root, m_atoms[NetSupported], XCB_ATOM_ATOM, 32,
                         quint32(std::size(supported)), supported);
@@ -339,6 +356,7 @@ void XWaylandManager::handleCreateNotify(xcb_create_notify_event_t *event)
     xcb_change_window_attributes(m_connection, event->window, XCB_CW_EVENT_MASK, &events);
 
     readTitle(entry);
+    readApplicationId(entry);
     readSizeHints(entry);
     readProtocols(entry);
     readWindowType(entry);
@@ -439,8 +457,8 @@ void XWaylandManager::handleConfigureNotify(xcb_configure_notify_event_t *event)
         return;
 
     if (debugEnabled()) {
-        qInfo() << "XWM configure notify" << Qt::hex << event->window << Qt::dec << event->width << "x"
-                << event->height << "at" << event->x << event->y;
+        qInfo() << "XWM configure notify" << Qt::hex << event->window << Qt::dec << event->width << "x" << event->height
+                << "at" << event->x << event->y;
     }
 
     entry->geometry = QRect(event->x, event->y, event->width, event->height);
@@ -456,6 +474,8 @@ void XWaylandManager::handlePropertyNotify(xcb_property_notify_event_t *event)
 
     if (event->atom == m_atoms[NetWmName] || event->atom == m_atoms[WmName])
         readTitle(entry);
+    else if (event->atom == m_atoms[WmClass])
+        readApplicationId(entry);
     else if (event->atom == m_atoms[WmNormalHints])
         readSizeHints(entry);
     else if (event->atom == m_atoms[WmProtocols])
@@ -469,8 +489,8 @@ void XWaylandManager::handleClientMessage(xcb_client_message_event_t *event)
     if (event->type == m_atoms[WlSurfaceId] || event->type == m_atoms[WlSurfaceSerial]) {
         XWindow *entry = m_windows.value(event->window);
         if (debugEnabled()) {
-            qInfo() << "XWM surface id" << event->data.data32[0] << "for window" << Qt::hex
-                    << event->window << "known:" << (entry != nullptr);
+            qInfo() << "XWM surface id" << event->data.data32[0] << "for window" << Qt::hex << event->window
+                    << "known:" << (entry != nullptr);
         }
         if (!entry)
             return;
@@ -488,12 +508,11 @@ void XWaylandManager::handleClientMessage(xcb_client_message_event_t *event)
         const quint32 action = event->data.data32[0];
         for (int index = 1; index <= 2; ++index) {
             const xcb_atom_t state = event->data.data32[index];
-            if (state != m_atoms[NetWmStateMaximizedHorizontal]
-                && state != m_atoms[NetWmStateMaximizedVertical])
+            if (state != m_atoms[NetWmStateMaximizedHorizontal] && state != m_atoms[NetWmStateMaximizedVertical])
                 continue;
 
-            const bool maximized = action == kStateAdd
-                    || (action == kStateToggle && !entry->managedWindow->isMaximized());
+            const bool maximized =
+                    action == kStateAdd || (action == kStateToggle && !entry->managedWindow->isMaximized());
             if (action == kStateRemove || action == kStateAdd || action == kStateToggle) {
                 entry->managedWindow->setMaximized(maximized, m_windowManager->availableFrameRect());
                 break;
@@ -506,7 +525,7 @@ void XWaylandManager::readTitle(XWindow *entry)
 {
     const auto read = [this, entry](xcb_atom_t property, xcb_atom_t type) {
         const xcb_get_property_cookie_t cookie =
-            xcb_get_property(m_connection, 0, entry->window, property, type, 0, 1024);
+                xcb_get_property(m_connection, 0, entry->window, property, type, 0, 1024);
         xcb_get_property_reply_t *reply = xcb_get_property_reply(m_connection, cookie, nullptr);
         if (!reply)
             return QString();
@@ -528,6 +547,20 @@ void XWaylandManager::readTitle(XWindow *entry)
     entry->title = title;
     if (entry->shellSurface)
         entry->shellSurface->updateTitle(title);
+}
+
+void XWaylandManager::readApplicationId(XWindow *entry)
+{
+    xcb_icccm_get_wm_class_reply_t wmClass = {};
+    const xcb_get_property_cookie_t cookie = xcb_icccm_get_wm_class(m_connection, entry->window);
+    if (!xcb_icccm_get_wm_class_reply(m_connection, cookie, &wmClass, nullptr))
+        return;
+
+    const char *identifier = wmClass.class_name && *wmClass.class_name ? wmClass.class_name : wmClass.instance_name;
+    entry->applicationId = identifier ? QString::fromUtf8(identifier).toLower() : QString();
+    xcb_icccm_get_wm_class_reply_wipe(&wmClass);
+    if (entry->shellSurface)
+        entry->shellSurface->updateApplicationId(entry->applicationId);
 }
 
 void XWaylandManager::readSizeHints(XWindow *entry)
@@ -554,7 +587,7 @@ void XWaylandManager::readProtocols(XWindow *entry)
     entry->supportsTakeFocus = false;
 
     const xcb_get_property_cookie_t cookie =
-        xcb_get_property(m_connection, 0, entry->window, m_atoms[WmProtocols], XCB_ATOM_ATOM, 0, 64);
+            xcb_get_property(m_connection, 0, entry->window, m_atoms[WmProtocols], XCB_ATOM_ATOM, 0, 64);
     xcb_get_property_reply_t *reply = xcb_get_property_reply(m_connection, cookie, nullptr);
     if (!reply)
         return;
@@ -575,7 +608,7 @@ void XWaylandManager::readWindowType(XWindow *entry)
     entry->decorate = !entry->overrideRedirect;
 
     const xcb_get_property_cookie_t cookie =
-        xcb_get_property(m_connection, 0, entry->window, m_atoms[NetWmWindowType], XCB_ATOM_ATOM, 0, 64);
+            xcb_get_property(m_connection, 0, entry->window, m_atoms[NetWmWindowType], XCB_ATOM_ATOM, 0, 64);
     xcb_get_property_reply_t *reply = xcb_get_property_reply(m_connection, cookie, nullptr);
     if (!reply)
         return;
@@ -626,22 +659,21 @@ void XWaylandManager::retryPendingAssociations()
 void XWaylandManager::present(XWindow *entry)
 {
     if (debugEnabled()) {
-        qInfo() << "XWM present window" << Qt::hex << entry->window << Qt::dec << "mapped"
-                << entry->mapped << "surface" << (entry->surface != nullptr) << "decorate"
-                << entry->decorate;
+        qInfo() << "XWM present window" << Qt::hex << entry->window << Qt::dec << "mapped" << entry->mapped << "surface"
+                << (entry->surface != nullptr) << "decorate" << entry->decorate;
     }
     if (!entry->mapped || !entry->surface || entry->managedWindow || entry->unmanagedView)
         return;
 
     if (!entry->decorate) {
         // Placed by the client, drawn above the window stack, never decorated.
-        entry->unmanagedView = m_windowManager->addUnmanagedSurface(entry->surface,
-                                                                    entry->geometry.topLeft());
+        entry->unmanagedView = m_windowManager->addUnmanagedSurface(entry->surface, entry->geometry.topLeft());
         return;
     }
 
     auto *shellSurface = new XShellSurface(this, entry->window, entry->surface);
     shellSurface->updateTitle(entry->title);
+    shellSurface->updateApplicationId(entry->applicationId);
     shellSurface->updateSizeHints(entry->minimumSize, entry->maximumSize);
     entry->shellSurface = shellSurface;
     entry->managedWindow = m_windowManager->addWindow(shellSurface);
@@ -664,8 +696,7 @@ void XWaylandManager::withdraw(XWindow *entry)
 void XWaylandManager::setWmState(xcb_window_t window, quint32 state)
 {
     const quint32 value[2] = { state, XCB_WINDOW_NONE };
-    xcb_change_property(m_connection, XCB_PROP_MODE_REPLACE, window, m_atoms[WmState], m_atoms[WmState], 32,
-                        2, value);
+    xcb_change_property(m_connection, XCB_PROP_MODE_REPLACE, window, m_atoms[WmState], m_atoms[WmState], 32, 2, value);
 }
 
 void XWaylandManager::resizeWindow(xcb_window_t window, const QPoint &position, const QSize &size)
@@ -679,8 +710,8 @@ void XWaylandManager::resizeWindow(xcb_window_t window, const QPoint &position, 
     const quint32 values[5] = { quint32(position.x()), quint32(position.y()), quint32(size.width()),
                                 quint32(size.height()), 0 };
     xcb_configure_window(m_connection, window,
-                         XCB_CONFIG_WINDOW_X | XCB_CONFIG_WINDOW_Y | XCB_CONFIG_WINDOW_WIDTH
-                                 | XCB_CONFIG_WINDOW_HEIGHT | XCB_CONFIG_WINDOW_BORDER_WIDTH,
+                         XCB_CONFIG_WINDOW_X | XCB_CONFIG_WINDOW_Y | XCB_CONFIG_WINDOW_WIDTH | XCB_CONFIG_WINDOW_HEIGHT
+                                 | XCB_CONFIG_WINDOW_BORDER_WIDTH,
                          values);
     xcb_flush(m_connection);
 }
@@ -699,13 +730,12 @@ void XWaylandManager::focusWindow(xcb_window_t window)
         message.type = m_atoms[WmProtocols];
         message.data.data32[0] = m_atoms[WmTakeFocus];
         message.data.data32[1] = XCB_TIME_CURRENT_TIME;
-        xcb_send_event(m_connection, 0, window, XCB_EVENT_MASK_NO_EVENT,
-                       reinterpret_cast<const char *>(&message));
+        xcb_send_event(m_connection, 0, window, XCB_EVENT_MASK_NO_EVENT, reinterpret_cast<const char *>(&message));
     }
 
     xcb_set_input_focus(m_connection, XCB_INPUT_FOCUS_POINTER_ROOT, window, XCB_TIME_CURRENT_TIME);
-    xcb_change_property(m_connection, XCB_PROP_MODE_REPLACE, m_root, m_atoms[NetActiveWindow],
-                        XCB_ATOM_WINDOW, 32, 1, &window);
+    xcb_change_property(m_connection, XCB_PROP_MODE_REPLACE, m_root, m_atoms[NetActiveWindow], XCB_ATOM_WINDOW, 32, 1,
+                        &window);
     xcb_flush(m_connection);
 }
 
@@ -723,8 +753,7 @@ void XWaylandManager::closeWindow(xcb_window_t window)
         message.type = m_atoms[WmProtocols];
         message.data.data32[0] = m_atoms[WmDeleteWindow];
         message.data.data32[1] = XCB_TIME_CURRENT_TIME;
-        xcb_send_event(m_connection, 0, window, XCB_EVENT_MASK_NO_EVENT,
-                       reinterpret_cast<const char *>(&message));
+        xcb_send_event(m_connection, 0, window, XCB_EVENT_MASK_NO_EVENT, reinterpret_cast<const char *>(&message));
     } else {
         // A client that does not take WM_DELETE_WINDOW can only be killed.
         xcb_kill_client(m_connection, window);
@@ -738,10 +767,9 @@ void XWaylandManager::setMaximizedState(xcb_window_t window, bool maximized)
         return;
 
     if (maximized) {
-        const xcb_atom_t states[] = { m_atoms[NetWmStateMaximizedHorizontal],
-                                      m_atoms[NetWmStateMaximizedVertical] };
-        xcb_change_property(m_connection, XCB_PROP_MODE_REPLACE, window, m_atoms[NetWmState], XCB_ATOM_ATOM,
-                            32, quint32(std::size(states)), states);
+        const xcb_atom_t states[] = { m_atoms[NetWmStateMaximizedHorizontal], m_atoms[NetWmStateMaximizedVertical] };
+        xcb_change_property(m_connection, XCB_PROP_MODE_REPLACE, window, m_atoms[NetWmState], XCB_ATOM_ATOM, 32,
+                            quint32(std::size(states)), states);
     } else {
         xcb_delete_property(m_connection, window, m_atoms[NetWmState]);
     }

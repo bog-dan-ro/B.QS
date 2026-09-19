@@ -1,10 +1,16 @@
 #include "shell/Shell.hpp"
 
 #include "decorations/BeLook.hpp"
-#include "shell/Deskbar.hpp"
 #include "shell/MenuView.hpp"
 #include "shell/Session.hpp"
 #include "shell/ShellWidget.hpp"
+#include "shell/ToolTipView.hpp"
+#include "shell/applications/ApplicationIcon.hpp"
+#include "shell/applications/ApplicationRegistry.hpp"
+#include "shell/deskbar/Deskbar.hpp"
+#include "shell/statusnotifier/DBusMenuModel.hpp"
+#include "shell/statusnotifier/StatusNotifierItemProxy.hpp"
+#include "shell/statusnotifier/StatusNotifierManager.hpp"
 #include "wm/Window.hpp"
 #include "wm/WindowManager.hpp"
 
@@ -24,15 +30,22 @@ Shell::Shell(wm::WindowManager *windowManager, const QString &waylandSocket, QOb
     : QObject(parent), m_windowManager(windowManager)
 {
     m_session = new Session(waylandSocket, this);
+    m_statusNotifierManager = new StatusNotifierManager(this);
 
-    m_deskbar = new Deskbar;
+    m_deskbar = new Deskbar(m_statusNotifierManager);
     m_menu = new MenuView;
     m_menu->hide();
+    m_toolTip = new ToolTipView;
+    m_toolTip->hide();
 
     connect(m_deskbar, &ShellWidget::damaged, this, [this] { addDamage(QRegion(m_deskbarGeometry)); });
     connect(m_menu, &ShellWidget::damaged, this, [this] {
         if (m_menuVisible)
             addDamage(QRegion(m_menuGeometry));
+    });
+    connect(m_toolTip, &ShellWidget::damaged, this, [this] {
+        if (m_toolTipVisible)
+            addDamage(QRegion(m_toolTipGeometry));
     });
     connect(m_deskbar, &Deskbar::logoClicked, this, [this] {
         if (m_menuVisible) {
@@ -42,15 +55,28 @@ Shell::Shell(wm::WindowManager *windowManager, const QString &waylandSocket, QOb
         // The reference opens the Be menu beside the Deskbar, not over it.
         openMenu(m_deskbarGeometry.topLeft(), MenuCorner::TopRight);
     });
-    connect(m_deskbar, &Deskbar::entryActivated, this, [this](int index) {
-        const QList<wm::Window *> &windows = m_windowManager->windowsInCreationOrder();
-        if (index >= 0 && index < windows.size())
-            m_windowManager->activate(windows.at(index));
+    connect(m_deskbar, &Deskbar::applicationActivated, this, [this](const QString &applicationId) {
+        const QList<QPointer<wm::Window>> windows = m_runningApplications.value(applicationId);
+        for (auto it = windows.crbegin(); it != windows.crend(); ++it) {
+            if (*it) {
+                m_windowManager->activate(*it);
+                return;
+            }
+        }
     });
+    connect(m_deskbar, &Deskbar::statusMenuRequested, this, &Shell::openStatusMenu);
+    connect(m_deskbar, &Deskbar::statusToolTipRequested, this, &Shell::showStatusToolTip);
+    connect(m_deskbar, &Deskbar::statusToolTipHidden, this, &Shell::hideStatusToolTip);
     connect(m_menu, &MenuView::triggered, this, &Shell::activateMenuItem);
     connect(m_menu, &MenuView::dismissed, this, &Shell::closeMenu);
     connect(m_windowManager, &wm::WindowManager::windowListChanged, this, &Shell::syncWindowList);
+    connect(m_session, &Session::applicationsChanged, this, [this] {
+        reloadMenu();
+        if (m_menuVisible && !m_activeDBusMenu)
+            openMenu(m_menuAnchor, m_menuCorner);
+    });
 
+    reloadMenu();
     syncWindowList();
 }
 
@@ -80,11 +106,14 @@ QList<Shell::Layer> Shell::layers() const
         result.append({ m_deskbar, m_deskbarGeometry });
     if (m_menuVisible)
         result.append({ m_menu, m_menuGeometry });
+    if (m_toolTipVisible)
+        result.append({ m_toolTip, m_toolTipGeometry, true, false });
     return result;
 }
 
 bool Shell::handlePointerPress(const QPoint &position, Qt::MouseButton button)
 {
+    hideStatusToolTip();
     QPoint local;
     ShellWidget *layer = layerAt(position, &local);
 
@@ -101,8 +130,8 @@ bool Shell::handlePointerPress(const QPoint &position, Qt::MouseButton button)
     m_pointerLayer = layer;
     QWidget *child = layer->childAt(local);
     m_pointerTarget = child ? child : static_cast<QWidget *>(layer);
-    deliverMouse(m_pointerTarget, QEvent::MouseButtonPress, m_pointerTarget->mapFrom(layer, local), position,
-                 button, button);
+    deliverMouse(m_pointerTarget, QEvent::MouseButtonPress, m_pointerTarget->mapFrom(layer, local), position, button,
+                 button);
     return true;
 }
 
@@ -111,6 +140,12 @@ bool Shell::handlePointerMove(const QPoint &position)
     QPoint local;
     ShellWidget *layer = layerAt(position, &local);
     setHoverLayer(layer);
+    QWidget *hoverTarget = nullptr;
+    if (layer) {
+        QWidget *child = layer->childAt(local);
+        hoverTarget = child ? child : static_cast<QWidget *>(layer);
+    }
+    setHoverTarget(hoverTarget);
 
     // An open menu takes over a drag as soon as the pointer enters it, so the
     // BeOS press-drag-release gesture picks an item.
@@ -121,8 +156,8 @@ bool Shell::handlePointerMove(const QPoint &position)
 
     if (m_pointerTarget && m_pointerLayer) {
         QPoint layerLocal = position - (m_pointerLayer == m_menu ? m_menuGeometry : m_deskbarGeometry).topLeft();
-        deliverMouse(m_pointerTarget, QEvent::MouseMove, m_pointerTarget->mapFrom(m_pointerLayer, layerLocal),
-                     position, Qt::NoButton, Qt::LeftButton);
+        deliverMouse(m_pointerTarget, QEvent::MouseMove, m_pointerTarget->mapFrom(m_pointerLayer, layerLocal), position,
+                     Qt::NoButton, Qt::LeftButton);
         return true;
     }
 
@@ -224,9 +259,8 @@ void Shell::relayout()
         return;
 
     const QRect previousDeskbar = m_deskbarGeometry;
-    const QSize preferred = m_deskbar->preferredSize();
-    const int height = qMin(preferred.height(), m_outputSize.height());
-    m_deskbarGeometry = QRect(m_outputSize.width() - preferred.width(), 0, preferred.width(), height);
+    const int width = qMin(m_deskbar->preferredWidth(), m_outputSize.width());
+    m_deskbarGeometry = QRect(m_outputSize.width() - width, 0, width, m_outputSize.height());
     m_deskbar->resize(m_deskbarGeometry.size());
     if (previousDeskbar != m_deskbarGeometry)
         m_damage |= QRegion(previousDeskbar) | QRegion(m_deskbarGeometry);
@@ -234,37 +268,112 @@ void Shell::relayout()
     // The Deskbar floats above the window stack, so a zoomed window stops at its
     // edge instead of disappearing underneath it.
     m_windowManager->setAvailableFrameRect(
-        QRect(0, 0, m_outputSize.width() - m_deskbarGeometry.width(), m_outputSize.height()));
+            QRect(0, 0, m_outputSize.width() - m_deskbarGeometry.width(), m_outputSize.height()));
 
-    if (m_menuVisible)
-        openMenu(m_menuAnchor, m_menuCorner);
+    if (m_menuVisible) {
+        if (m_activeDBusMenu)
+            showStatusMenu();
+        else
+            openMenu(m_menuAnchor, m_menuCorner);
+    }
 
     emit damaged();
 }
 
 void Shell::syncWindowList()
 {
-    QList<Deskbar::Entry> entries;
+    QList<RunningAppsArea::Application> applications;
+    QHash<QString, qsizetype> indexById;
+    m_runningApplications.clear();
+
+    const auto registryEntry = [this](const QString &applicationId) -> const ApplicationEntry * {
+        ApplicationRegistry *registry = m_session->applicationRegistry();
+        if (const ApplicationEntry *entry = registry->findById(applicationId))
+            return entry;
+        if (!applicationId.endsWith(QLatin1String(".desktop"))) {
+            if (const ApplicationEntry *entry = registry->findById(applicationId + QStringLiteral(".desktop")))
+                return entry;
+        }
+        for (const ApplicationEntry &entry : registry->applications()) {
+            if (entry.id.compare(applicationId, Qt::CaseInsensitive) == 0
+                || entry.id.compare(applicationId + QStringLiteral(".desktop"), Qt::CaseInsensitive) == 0) {
+                return &entry;
+            }
+        }
+        return nullptr;
+    };
+
     for (wm::Window *window : m_windowManager->windowsInCreationOrder()) {
-        const QString title = window->title();
-        entries.append({ title.isEmpty() ? QStringLiteral("Untitled") : title,
-                         window == m_windowManager->activeWindow() });
+        QString id = window->applicationId();
+        if (id.isEmpty())
+            id = QStringLiteral("window:%1").arg(quintptr(window), 0, 16);
+        m_runningApplications[id].append(window);
+
+        const auto found = indexById.constFind(id);
+        if (found != indexById.cend()) {
+            RunningAppsArea::Application &application = applications[*found];
+            ++application.windowCount;
+            application.active |= window == m_windowManager->activeWindow();
+            continue;
+        }
+
+        const ApplicationEntry *entry = registryEntry(id);
+        QString name = entry ? entry->name : window->title();
+        if (name.isEmpty())
+            name = id.startsWith(QLatin1String("window:")) ? QStringLiteral("Untitled") : id;
+        const QIcon icon = entry ? applicationIcon(entry->icon) : QIcon();
+        indexById.insert(id, applications.size());
+        applications.append({ id, name, icon, 1, window == m_windowManager->activeWindow() });
     }
 
-    m_deskbar->setEntries(entries);
+    m_deskbar->setApplications(applications);
     relayout();
 }
 
 void Shell::openMenu(const QPoint &anchor, MenuCorner corner)
 {
-    QList<MenuItem> items;
-    const QList<Session::Application> &applications = m_session->applications();
-    for (int index = 0; index < applications.size(); ++index)
-        items.append(MenuItem::action(applications.at(index).label, index));
-    if (!applications.isEmpty())
-        items.append(MenuItem::divider());
-    items.append(MenuItem::action(QStringLiteral("Quit B.QS"), kQuitItemId));
+    m_activeDBusMenu = nullptr;
+    showMenuItems(m_menuItems, anchor, corner, true);
+}
 
+void Shell::openStatusMenu(StatusNotifierItemProxy *item, const QPoint &anchor)
+{
+    if (!item)
+        return;
+    DBusMenuModel *model = item->menuModel();
+    if (!model) {
+        item->contextMenu(anchor);
+        return;
+    }
+
+    m_activeDBusMenu = model;
+    m_statusMenuAnchor = anchor;
+    connect(model, &DBusMenuModel::layoutChanged, this, &Shell::showStatusMenu, Qt::UniqueConnection);
+    model->aboutToShow();
+    if (!model->actions().isEmpty())
+        showStatusMenu();
+}
+
+void Shell::showStatusMenu()
+{
+    if (!m_activeDBusMenu)
+        return;
+    QList<MenuItem> items;
+    for (const DBusMenuModel::Action &action : m_activeDBusMenu->actions()) {
+        if (action.separator)
+            items.append(MenuItem::divider());
+        else
+            items.append(MenuItem::action(action.label, action.id, action.enabled, action.checked, action.depth,
+                                          QIcon::fromTheme(action.iconName)));
+    }
+    if (items.isEmpty())
+        return;
+    showMenuItems(items, m_statusMenuAnchor, MenuCorner::TopRight, false);
+}
+
+void Shell::showMenuItems(const QList<MenuItem> &items, const QPoint &anchor, MenuCorner corner, bool applicationMenu)
+{
+    hideStatusToolTip();
     m_menu->setItems(items);
     const QSize size = m_menu->preferredSize();
     m_menu->resize(size);
@@ -282,7 +391,36 @@ void Shell::openMenu(const QPoint &anchor, MenuCorner corner)
     m_damage |= QRegion(m_menuGeometry);
     m_menuVisible = true;
     m_menu->clearHighlight();
-    m_deskbar->setMenuOpen(true);
+    m_deskbar->setMenuOpen(applicationMenu);
+    emit damaged();
+}
+
+void Shell::showStatusToolTip(StatusNotifierItemProxy *item, const QPoint &anchor)
+{
+    if (!item || m_menuVisible)
+        return;
+    m_toolTip->setContent(item->toolTipIcon(), item->toolTipTitle(), item->toolTipSubTitle());
+    const QSize size = m_toolTip->preferredSize();
+    QPoint topLeft = anchor + QPoint(12, 18);
+    topLeft.setX(qBound(0, topLeft.x(), qMax(0, m_outputSize.width() - size.width())));
+    topLeft.setY(qBound(0, topLeft.y(), qMax(0, m_outputSize.height() - size.height())));
+    const QRect geometry(topLeft, size);
+    if (m_toolTipVisible && geometry == m_toolTipGeometry)
+        return;
+    m_damage |= QRegion(m_toolTipGeometry);
+    m_toolTipGeometry = geometry;
+    m_toolTip->resize(size);
+    m_toolTipVisible = true;
+    m_damage |= QRegion(m_toolTipGeometry);
+    emit damaged();
+}
+
+void Shell::hideStatusToolTip()
+{
+    if (!m_toolTipVisible)
+        return;
+    m_toolTipVisible = false;
+    m_damage |= QRegion(m_toolTipGeometry);
     emit damaged();
 }
 
@@ -296,6 +434,7 @@ void Shell::closeMenu()
     m_damage |= QRegion(m_menuGeometry);
     m_menu->clearHighlight();
     m_deskbar->setMenuOpen(false);
+    m_activeDBusMenu = nullptr;
     if (m_pointerLayer == m_menu) {
         m_pointerLayer = nullptr;
         m_pointerTarget = nullptr;
@@ -307,14 +446,20 @@ void Shell::closeMenu()
 
 void Shell::activateMenuItem(int id)
 {
+    QPointer<DBusMenuModel> dbusMenu = m_activeDBusMenu;
     closeMenu();
+
+    if (dbusMenu) {
+        dbusMenu->trigger(id);
+        return;
+    }
 
     if (id == kQuitItemId) {
         emit quitRequested();
         return;
     }
 
-    const QList<Session::Application> &applications = m_session->applications();
+    const QList<ApplicationEntry> &applications = m_session->applications();
     if (id >= 0 && id < applications.size())
         m_session->launch(applications.at(id));
 }
@@ -323,6 +468,8 @@ ShellWidget *Shell::layerAt(const QPoint &position, QPoint *layerLocal) const
 {
     const QList<Layer> stack = layers();
     for (auto it = stack.crbegin(); it != stack.crend(); ++it) {
+        if (!it->acceptsInput)
+            continue;
         if (!it->geometry.contains(position))
             continue;
         if (layerLocal)
@@ -348,6 +495,7 @@ void Shell::setHoverLayer(ShellWidget *layer)
         return;
 
     if (m_hoverLayer) {
+        setHoverTarget(nullptr);
         QEvent leave(QEvent::Leave);
         QCoreApplication::sendEvent(m_hoverLayer, &leave);
     }
@@ -355,6 +503,34 @@ void Shell::setHoverLayer(ShellWidget *layer)
     if (m_hoverLayer) {
         QEvent enter(QEvent::Enter);
         QCoreApplication::sendEvent(m_hoverLayer, &enter);
+    }
+}
+
+void Shell::setHoverTarget(QWidget *target)
+{
+    if (m_hoverTarget == target)
+        return;
+    if (m_hoverTarget) {
+        QEvent leave(QEvent::Leave);
+        QCoreApplication::sendEvent(m_hoverTarget, &leave);
+    }
+    m_hoverTarget = target;
+    if (m_hoverTarget) {
+        QEvent enter(QEvent::Enter);
+        QCoreApplication::sendEvent(m_hoverTarget, &enter);
+    }
+}
+
+void Shell::reloadMenu()
+{
+    m_menuItems.clear();
+    m_menuItems.append(MenuItem::action(QStringLiteral("Quit B.QS"), kQuitItemId));
+    m_menuItems.append(MenuItem::divider());
+    const QList<ApplicationEntry> &applications = m_session->applications();
+    for (int index = 0; index < applications.size(); ++index) {
+        const ApplicationEntry &application = applications.at(index);
+        m_menuItems.append(
+                MenuItem::action(application.name, index, true, false, 0, applicationIcon(application.icon)));
     }
 }
 

@@ -260,8 +260,12 @@ void Compositor::render(Gl13Renderer *renderer, const QSize &logicalSize, qreal 
         SurfaceView *view = window->view();
         const QRect clientRect = window->clientRect();
         renderer->drawSolidRects(m_decoration->borderRects(clientRect));
-        renderer->drawImage(window, window->tabImage(devicePixelRatio), window->tabRevision(),
-                            window->tabRect());
+        // tabImage() can regenerate the image and advance its revision. Keep
+        // that order explicit: function argument evaluation order must not let
+        // the renderer see new pixels with the previous cache revision.
+        const QImage &tabImage = window->tabImage(devicePixelRatio);
+        const quint64 tabRevision = window->tabRevision();
+        renderer->drawImage(window, tabImage, tabRevision, window->tabRect());
 
         // While a drag resizes the frame ahead of the client, the part of the
         // new client area the old buffer does not reach shows the frame colour.
@@ -285,8 +289,9 @@ void Compositor::render(Gl13Renderer *renderer, const QSize &logicalSize, qreal 
     // The shell is composited above every window, the way the Deskbar is always
     // reachable in BeOS.
     for (const shell::Shell::Layer &layer : layers) {
-        renderer->drawImage(layer.widget, layer.widget->backingImage(devicePixelRatio),
-                            layer.widget->revision(), layer.geometry);
+        const QImage &backingImage = layer.widget->backingImage(devicePixelRatio);
+        const quint64 revision = layer.widget->revision();
+        renderer->drawImage(layer.widget, backingImage, revision, layer.geometry);
     }
 
     renderer->endFrame();
@@ -299,6 +304,12 @@ void Compositor::requestFullRepaint()
 {
     m_fullRepaintFrames = kFullRepaintFrames;
     emit renderRequested();
+}
+
+void Compositor::setFullRepaint(bool enabled)
+{
+    Q_ASSERT(!m_initialized);
+    m_forceFullRepaint = enabled || qEnvironmentVariableIsSet("BQS_FULL_REPAINT");
 }
 
 void Compositor::handleMousePress(const QPoint &position, Qt::MouseButton button)

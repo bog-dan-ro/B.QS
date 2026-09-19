@@ -2,6 +2,7 @@
 
 #include "shell/ShellWidget.hpp"
 
+#include <QIcon>
 #include <QList>
 #include <QString>
 
@@ -12,9 +13,17 @@ struct MenuItem
     QString label;
     int id = -1;
     bool separator = false;
+    bool enabled = true;
+    bool checked = false;
+    int depth = 0;
+    QIcon icon;
 
-    static MenuItem action(const QString &label, int id) { return { label, id, false }; }
-    static MenuItem divider() { return { QString(), -1, true }; }
+    static MenuItem action(const QString &label, int id, bool enabled = true, bool checked = false, int depth = 0,
+                           const QIcon &icon = {})
+    {
+        return { label, id, false, enabled, checked, depth, icon };
+    }
+    static MenuItem divider() { return { QString(), -1, true, false, false, 0, {} }; }
 };
 
 /*!

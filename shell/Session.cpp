@@ -1,52 +1,19 @@
 #include "shell/Session.hpp"
 
+#include "shell/applications/ApplicationLauncher.hpp"
+#include "shell/applications/ApplicationRegistry.hpp"
+
 #include <QDebug>
 #include <QDir>
-#include <QProcess>
-#include <QStandardPaths>
 
 namespace bqs::shell {
-namespace {
-
-struct Candidate
-{
-    const char *label;
-    const char *executable;
-};
-
-//! One terminal is enough; the first one found wins.
-constexpr Candidate kTerminals[] = {
-    { "Terminal", "weston-terminal" },
-    { "Terminal", "foot" },
-    { "Terminal", "alacritty" },
-    { "Terminal", "kgx" },
-};
-
-/*!
- * Every demo that is installed gets an entry.
- *
- * The OpenGL ones are deliberately split by API. Fixed-function hardware like
- * the XVR-1200 has no OpenGL ES at all, so weston-simple-egl's GLES2 lands on a
- * software rasteriser while eglgears, which asks for desktop OpenGL, runs on the
- * card - and glxgears takes the same path through XWayland. Which of them draws
- * quickly is a straight answer to whether a client reached the hardware.
- */
-constexpr Candidate kDemos[] = {
-    { "Shared memory demo", "weston-simple-shm" },
-    { "OpenGL demo", "eglgears_wayland" },
-    { "OpenGL demo (X11)", "glxgears" },
-    { "OpenGL ES demo", "weston-simple-egl" },
-    { "GTK demo", "gtk3-demo" },
-    { "GTK 4 demo", "gtk4-demo" },
-};
-
-} // namespace
 
 Session::Session(const QString &waylandSocket, QObject *parent)
     : QObject(parent), m_waylandSocket(waylandSocket), m_environment(QProcessEnvironment::systemEnvironment())
 {
     m_environment.insert(QStringLiteral("WAYLAND_DISPLAY"), m_waylandSocket);
     m_environment.insert(QStringLiteral("XDG_SESSION_TYPE"), QStringLiteral("wayland"));
+    m_environment.insert(QStringLiteral("XDG_CURRENT_DESKTOP"), QStringLiteral("BQS"));
     m_environment.insert(QStringLiteral("QT_QPA_PLATFORM"), QStringLiteral("wayland"));
 #ifdef BQS_HAVE_STYLE
     m_environment.insert(QStringLiteral("QT_STYLE_OVERRIDE"), QStringLiteral("BQS"));
@@ -72,12 +39,19 @@ Session::Session(const QString &waylandSocket, QObject *parent)
     // XWayland, and it is set once XWayland reports it.
     m_environment.remove(QStringLiteral("DISPLAY"));
 
-    discoverApplications();
+    m_applicationRegistry = new ApplicationRegistry(this);
+    m_applicationLauncher = new ApplicationLauncher(this);
+    m_applicationLauncher->setEnvironment(m_environment);
+    connect(m_applicationRegistry, &ApplicationRegistry::applicationsChanged, this, &Session::applicationsChanged);
+    connect(m_applicationLauncher, &ApplicationLauncher::launchFailed, this,
+            [](const QString &desktopId, const QString &message) {
+                qWarning().noquote() << "B.QS could not launch" << desktopId << message;
+            });
 }
 
-const QList<Session::Application> &Session::applications() const
+const QList<ApplicationEntry> &Session::applications() const
 {
-    return m_applications;
+    return m_applicationRegistry->visibleApplications();
 }
 
 const QProcessEnvironment &Session::environment() const
@@ -85,21 +59,14 @@ const QProcessEnvironment &Session::environment() const
     return m_environment;
 }
 
-void Session::launch(const Application &application)
+ApplicationRegistry *Session::applicationRegistry() const
 {
-    auto *process = new QProcess(this);
-    process->setProgram(application.executable);
-    process->setArguments(application.arguments);
-    process->setProcessEnvironment(m_environment);
-    process->setProcessChannelMode(QProcess::ForwardedChannels);
+    return m_applicationRegistry;
+}
 
-    connect(process, &QProcess::errorOccurred, this, [application](QProcess::ProcessError error) {
-        qWarning() << "B.QS could not launch" << application.executable << error;
-    });
-    connect(process, &QProcess::finished, process, &QProcess::deleteLater);
-
-    process->start();
-    qInfo().noquote() << "B.QS launched" << application.executable;
+void Session::launch(const ApplicationEntry &application)
+{
+    m_applicationLauncher->launch(application);
 }
 
 void Session::setX11Display(const QString &display)
@@ -109,30 +76,7 @@ void Session::setX11Display(const QString &display)
     else
         m_environment.insert(QStringLiteral("DISPLAY"), display);
 
-    // An X11 application may now be launchable where none was before.
-    m_applications.clear();
-    discoverApplications();
-}
-
-void Session::discoverApplications()
-{
-    const auto add = [this](const Candidate &candidate) {
-        const QString path = QStandardPaths::findExecutable(QString::fromLatin1(candidate.executable));
-        if (path.isEmpty())
-            return false;
-        m_applications.append({ QString::fromLatin1(candidate.label), path, {} });
-        return true;
-    };
-
-    for (const Candidate &candidate : kTerminals) {
-        if (add(candidate))
-            break;
-    }
-    for (const Candidate &candidate : kDemos)
-        add(candidate);
-
-    if (m_applications.isEmpty())
-        qWarning() << "B.QS found no launchable applications";
+    m_applicationLauncher->setEnvironment(m_environment);
 }
 
 } // namespace bqs::shell

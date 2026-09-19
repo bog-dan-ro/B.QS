@@ -10,6 +10,21 @@
 # --wayland-socket-name work as usual: startbqs --size 1280x1024
 set -e
 
+# A desktop session owns its message bus. In particular, inheriting Plasma's or
+# GNOME's bus would make their StatusNotifierWatcher win the well-known name and
+# route applications launched by B.QS into the host panel. Re-exec once under a
+# fresh bus and pass its address to B.QS and every application it launches.
+if [ -z "$BQS_SESSION_BUS_STARTED" ]; then
+	if command -v dbus-run-session >/dev/null 2>&1; then
+		BQS_SESSION_BUS_STARTED=1
+		export BQS_SESSION_BUS_STARTED
+		unset DBUS_SESSION_BUS_ADDRESS
+		exec dbus-run-session -- "$0" "$@"
+	fi
+	echo "startbqs: dbus-run-session is required for the B.QS desktop bus" >&2
+	exit 1
+fi
+
 nested=0
 case "$1" in
 --nested)
@@ -29,6 +44,8 @@ else
 	: "${QT_QPA_PLATFORM:=xcb}"
 fi
 export QT_QPA_PLATFORM
+XDG_CURRENT_DESKTOP=BQS
+export XDG_CURRENT_DESKTOP
 
 # The Wayland socket B.QS serves on lives here, and clients find it here.
 #
@@ -53,6 +70,14 @@ export XDG_RUNTIME_DIR
 # needed to find it.
 : "${QT_STYLE_OVERRIDE:=BQS}"
 export QT_STYLE_OVERRIDE
+
+# SDL 2/3 env vars
+SDL_VIDEODRIVER=wayland
+export SDL_VIDEODRIVER
+SDL_VIDEO_DRIVER=wayland
+export SDL_VIDEO_DRIVER
+SDL_VIDEO_WAYLAND_MODE_EMULATION=0
+export SDL_VIDEO_WAYLAND_MODE_EMULATION
 
 if [ "$nested" = 1 ]; then
 	exec bqs "$@"

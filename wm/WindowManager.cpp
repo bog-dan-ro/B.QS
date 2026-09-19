@@ -18,6 +18,12 @@ constexpr int kCascadeMargin = 16;
 //! How much of a window's frame must stay reachable on the output.
 constexpr int kMinimumVisible = 64;
 
+bool hasMappedContent(Window *window)
+{
+    SurfaceView *view = window->view();
+    return view->surface() ? view->hasContent() : window->shellSurface()->isMapped();
+}
+
 } // namespace
 
 WindowManager::WindowManager(const deco::Decoration *decoration, QObject *parent)
@@ -60,34 +66,53 @@ Window *WindowManager::addWindow(ShellSurface *shellSurface)
 {
     auto *window = new Window(shellSurface, m_decoration, this);
     window->view()->setOutput(m_output);
-    m_windows.append(window);
-    m_creationOrder.append(window);
+    m_knownWindows.insert(window);
 
     connect(window, &Window::damaged, this, &WindowManager::damaged);
     connect(window, &Window::titleChanged, this, &WindowManager::windowListChanged);
+    connect(window, &Window::applicationIdChanged, this, &WindowManager::windowListChanged);
+    connect(shellSurface, &ShellSurface::mappedChanged, this,
+            [this, window](bool mapped) { mapped ? mapWindow(window) : unmapWindow(window); });
+    connect(shellSurface, &ShellSurface::closed, this, [this, window] { removeWindow(window); });
     // A client that goes away takes its window with it, whichever protocol it
     // spoke; XWayland destroys a surface without unmapping the X window first.
-    connect(window->view(), &QWaylandView::surfaceDestroyed, this,
-            [this, window] { removeWindow(window); });
-    connect(shellSurface, &ShellSurface::moveRequested, this,
-            [this, window] { beginMove(window, m_pointerPosition); });
+    connect(window->view(), &QWaylandView::surfaceDestroyed, this, [this, window] { removeWindow(window); });
+    connect(shellSurface, &ShellSurface::moveRequested, this, [this, window] { beginMove(window, m_pointerPosition); });
     connect(shellSurface, &ShellSurface::resizeRequested, this,
             [this, window](Qt::Edges edges) { beginResize(window, m_pointerPosition, edges); });
     connect(shellSurface, &ShellSurface::maximizeRequested, this,
             [this, window](bool maximized) { window->setMaximized(maximized, availableFrameRect()); });
     // Fullscreen and minimise are Phase 6 and Phase 8 features. Answering the
     // request with a plain configure is the protocol-correct way to decline.
-    connect(shellSurface, &ShellSurface::stateRequestUnhandled, this,
-            [window] { window->requestConfigure(); });
+    connect(shellSurface, &ShellSurface::stateRequestUnhandled, this, [window] { window->requestConfigure(); });
 
-    activate(window);
-    emit windowListChanged();
+    if (hasMappedContent(window))
+        mapWindow(window);
     return window;
 }
 
 void WindowManager::removeWindow(Window *window)
 {
-    if (!m_windows.removeOne(window))
+    if (!window || !m_knownWindows.remove(window))
+        return;
+
+    unmapWindow(window);
+    window->deleteLater();
+}
+
+void WindowManager::mapWindow(Window *window)
+{
+    if (!window || !m_knownWindows.contains(window) || m_windows.contains(window))
+        return;
+
+    m_windows.append(window);
+    m_creationOrder.append(window);
+    activate(window);
+}
+
+void WindowManager::unmapWindow(Window *window)
+{
+    if (!window || !m_windows.removeOne(window))
         return;
 
     m_creationOrder.removeOne(window);
@@ -99,10 +124,18 @@ void WindowManager::removeWindow(Window *window)
 
     if (m_activeWindow == window) {
         m_activeWindow = nullptr;
-        activate(m_windows.isEmpty() ? nullptr : m_windows.last());
+        window->setActive(false);
+        if (!m_windows.isEmpty()) {
+            activate(m_windows.last());
+        } else {
+            emit keyboardFocusRequested(nullptr);
+            emit activeWindowChanged(nullptr);
+            emit windowListChanged();
+            emit damaged();
+        }
+        return;
     }
 
-    window->deleteLater();
     emit windowListChanged();
     emit damaged();
 }
@@ -314,7 +347,7 @@ bool WindowManager::pointerMove(const QPoint &position)
     case Interaction::Button:
         if (m_grabWindow) {
             const deco::Region region =
-                m_decoration->hitTest(m_grabWindow->clientRect(), m_grabWindow->title(), position);
+                    m_decoration->hitTest(m_grabWindow->clientRect(), m_grabWindow->title(), position);
             m_grabWindow->setPressedRegion(region == m_grabRegion ? m_grabRegion : deco::Region::None);
         }
         return true;
@@ -334,8 +367,7 @@ bool WindowManager::pointerRelease(const QPoint &position, Qt::MouseButton butto
     if (button != Qt::LeftButton)
         return true;
 
-    if (m_interaction == Interaction::Button && m_grabWindow
-        && m_grabWindow->pressedRegion() == m_grabRegion) {
+    if (m_interaction == Interaction::Button && m_grabWindow && m_grabWindow->pressedRegion() == m_grabRegion) {
         Window *window = m_grabWindow;
         if (m_grabRegion == deco::Region::CloseButton)
             window->sendClose();
@@ -354,6 +386,20 @@ void WindowManager::cancelInteraction()
 
 void WindowManager::updateForFrame()
 {
+    /*
+     * QWaylandSurface can lose its resource without emitting
+     * hasContentChanged(). Reconcile with the role's current state before the
+     * shell reads the window list, otherwise the final closed application can
+     * remain in the Deskbar even though it is no longer composited.
+     */
+    const QList<Window *> knownWindows = m_knownWindows.values();
+    for (Window *window : knownWindows) {
+        if (hasMappedContent(window))
+            mapWindow(window);
+        else
+            unmapWindow(window);
+    }
+
     placePendingWindows();
     updatePopupPositions();
 

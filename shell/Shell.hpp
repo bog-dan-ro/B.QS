@@ -2,6 +2,7 @@
 
 #include <QColor>
 #include <QEvent>
+#include <QHash>
 #include <QList>
 #include <QObject>
 #include <QPointer>
@@ -15,14 +16,19 @@ namespace bqs {
 namespace wm {
 class Window;
 class WindowManager;
-}
+} // namespace wm
 
 namespace shell {
 
 class Deskbar;
+class DBusMenuModel;
+struct MenuItem;
 class MenuView;
 class Session;
 class ShellWidget;
+class StatusNotifierItemProxy;
+class StatusNotifierManager;
+class ToolTipView;
 
 /*!
  * The BeOS-like desktop shell, running inside the compositor process.
@@ -45,6 +51,7 @@ public:
         QRect geometry;
         //! Shell layers fill every pixel of their rectangle, so they occlude.
         bool opaque = true;
+        bool acceptsInput = true;
     };
 
     Shell(wm::WindowManager *windowManager, const QString &waylandSocket, QObject *parent = nullptr);
@@ -82,30 +89,46 @@ private:
     void addDamage(const QRegion &region);
     void syncWindowList();
     void openMenu(const QPoint &anchor, MenuCorner corner);
+    void openStatusMenu(StatusNotifierItemProxy *item, const QPoint &anchor);
+    void showStatusMenu();
+    void showMenuItems(const QList<MenuItem> &items, const QPoint &anchor, MenuCorner corner, bool applicationMenu);
+    void showStatusToolTip(StatusNotifierItemProxy *item, const QPoint &anchor);
+    void hideStatusToolTip();
     void closeMenu();
     void activateMenuItem(int id);
     ShellWidget *layerAt(const QPoint &position, QPoint *layerLocal) const;
     void deliverMouse(QWidget *target, QEvent::Type type, const QPoint &local, const QPoint &global,
                       Qt::MouseButton button, Qt::MouseButtons buttons);
     void setHoverLayer(ShellWidget *layer);
+    void setHoverTarget(QWidget *target);
+    void reloadMenu();
 
     wm::WindowManager *m_windowManager = nullptr;
     Session *m_session = nullptr;
+    StatusNotifierManager *m_statusNotifierManager = nullptr;
     Deskbar *m_deskbar = nullptr;
     MenuView *m_menu = nullptr;
+    ToolTipView *m_toolTip = nullptr;
 
     QSize m_outputSize;
     QRect m_deskbarGeometry;
     QRect m_menuGeometry;
+    QRect m_toolTipGeometry;
     QPoint m_menuAnchor;
     MenuCorner m_menuCorner = MenuCorner::TopLeft;
     bool m_menuVisible = false;
+    bool m_toolTipVisible = false;
     bool m_desktopMenuPending = false;
+    QPointer<DBusMenuModel> m_activeDBusMenu;
+    QPoint m_statusMenuAnchor;
+    QHash<QString, QList<QPointer<wm::Window>>> m_runningApplications;
 
     QRegion m_damage;
     QPointer<QWidget> m_pointerTarget;
     ShellWidget *m_pointerLayer = nullptr;
     ShellWidget *m_hoverLayer = nullptr;
+    QPointer<QWidget> m_hoverTarget;
+    QList<MenuItem> m_menuItems;
 };
 
 } // namespace shell

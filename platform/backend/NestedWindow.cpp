@@ -16,6 +16,13 @@ NestedWindow::NestedWindow(Compositor *compositor)
     : QOpenGLWindow(QOpenGLWindow::NoPartialUpdate), m_compositor(compositor)
 {
     Q_ASSERT(m_compositor);
+    /*
+     * NoPartialUpdate draws directly into a native back buffer whose previous
+     * contents Qt does not preserve. Repaint every requested frame completely
+     * so double and triple-buffer rotation cannot expose stale shell pixels.
+     * An idle compositor still requests no frames at all.
+     */
+    m_compositor->setFullRepaint(true);
     connect(m_compositor, &Compositor::renderRequested, this, &NestedWindow::requestUpdate);
 }
 

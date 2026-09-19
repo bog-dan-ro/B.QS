@@ -8,6 +8,7 @@
 #include <QPoint>
 #include <QPointer>
 #include <QRegion>
+#include <QSet>
 #include <QSize>
 
 class QWaylandOutput;
@@ -108,6 +109,8 @@ private:
     enum class Interaction { None, Move, Resize, Button };
 
     void beginMove(Window *window, const QPoint &position);
+    void mapWindow(Window *window);
+    void unmapWindow(Window *window);
     void beginResize(Window *window, const QPoint &position, Qt::Edges edges);
     void updateMove(const QPoint &position);
     void updateResize(const QPoint &position);
@@ -124,6 +127,7 @@ private:
     QRegion m_damage;
     QList<Window *> m_windows;
     QList<Window *> m_creationOrder;
+    QSet<Window *> m_knownWindows;
     QHash<SurfaceView *, QWaylandXdgPopup *> m_popupShells;
     QList<SurfaceView *> m_popups;
     QPointer<Window> m_activeWindow;

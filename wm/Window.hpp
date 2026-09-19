@@ -37,6 +37,7 @@ public:
     SurfaceView *view() const;
     ShellSurface *shellSurface() const;
     QString title() const;
+    QString applicationId() const;
 
     QPoint position() const;
     void setPosition(const QPoint &position);
@@ -104,6 +105,7 @@ public:
 Q_SIGNALS:
     void damaged();
     void titleChanged();
+    void applicationIdChanged();
 
 private:
     void adoptCommittedSize();

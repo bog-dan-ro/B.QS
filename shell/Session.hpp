@@ -1,12 +1,15 @@
 #pragma once
 
-#include <QList>
 #include <QObject>
 #include <QProcessEnvironment>
 #include <QString>
-#include <QStringList>
+
+#include "shell/applications/ApplicationEntry.hpp"
 
 namespace bqs::shell {
+
+class ApplicationLauncher;
+class ApplicationRegistry;
 
 /*!
  * The desktop session: what B.QS launches and the environment it launches into.
@@ -20,29 +23,25 @@ class Session final : public QObject
     Q_OBJECT
 
 public:
-    struct Application
-    {
-        QString label;
-        QString executable;
-        QStringList arguments;
-    };
-
     explicit Session(const QString &waylandSocket, QObject *parent = nullptr);
 
-    const QList<Application> &applications() const;
+    const QList<ApplicationEntry> &applications() const;
     const QProcessEnvironment &environment() const;
+    ApplicationRegistry *applicationRegistry() const;
 
-    void launch(const Application &application);
+    void launch(const ApplicationEntry &application);
 
     //! Tell launched clients about the X display, once XWayland has one.
     void setX11Display(const QString &display);
 
-private:
-    void discoverApplications();
+Q_SIGNALS:
+    void applicationsChanged();
 
+private:
     QString m_waylandSocket;
     QProcessEnvironment m_environment;
-    QList<Application> m_applications;
+    ApplicationRegistry *m_applicationRegistry = nullptr;
+    ApplicationLauncher *m_applicationLauncher = nullptr;
 };
 
 } // namespace bqs::shell

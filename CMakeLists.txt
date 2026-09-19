@@ -8,18 +8,24 @@ project(BQS
 )
 
 include(GNUInstallDirs)
+include(CTest)
 
 set(CMAKE_CXX_STANDARD 23)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 
 find_package(Qt6 6.10 REQUIRED COMPONENTS
+    Concurrent
     Core
+    DBus
     Gui
     OpenGL
     WaylandCompositor
     Widgets
 )
+if(BUILD_TESTING)
+    find_package(Qt6 6.10 REQUIRED COMPONENTS Test)
+endif()
 # Accelerated client buffers need a client buffer integration of our own, which
 # lives in Qt's private compositor API. See compositor/DmabufClientBuffer.hpp.
 find_package(Qt6 6.10 REQUIRED COMPONENTS WaylandCompositorPrivate)
@@ -82,16 +88,51 @@ qt_add_executable(bqs
     renderer/Gl13Renderer.cpp
     renderer/Gl13Renderer.hpp
     renderer/RendererCaps.hpp
-    shell/Deskbar.cpp
-    shell/Deskbar.hpp
     shell/MenuView.cpp
     shell/MenuView.hpp
     shell/Session.cpp
     shell/Session.hpp
+    shell/applications/ApplicationEntry.hpp
+    shell/applications/ApplicationIcon.cpp
+    shell/applications/ApplicationIcon.hpp
+    shell/applications/ApplicationLauncher.cpp
+    shell/applications/ApplicationLauncher.hpp
+    shell/applications/ApplicationRegistry.cpp
+    shell/applications/ApplicationRegistry.hpp
+    shell/applications/DesktopEntry.cpp
+    shell/applications/DesktopEntry.hpp
+    shell/deskbar/Deskbar.cpp
+    shell/deskbar/Deskbar.hpp
+    shell/deskbar/DeskbarButton.cpp
+    shell/deskbar/DeskbarButton.hpp
+    shell/deskbar/RunningAppsArea.cpp
+    shell/deskbar/RunningAppsArea.hpp
+    shell/deskbar/RunningAppWidget.cpp
+    shell/deskbar/RunningAppWidget.hpp
+    shell/deskbar/TrayWidget.cpp
+    shell/deskbar/TrayWidget.hpp
+    shell/deskbar/status/StatusAreaWidget.cpp
+    shell/deskbar/status/StatusAreaWidget.hpp
+    shell/deskbar/status/StatusNotifierWidget.cpp
+    shell/deskbar/status/StatusNotifierWidget.hpp
+    shell/statusnotifier/DBusMenuModel.cpp
+    shell/statusnotifier/DBusMenuModel.hpp
+    shell/statusnotifier/StatusNotifierHost.cpp
+    shell/statusnotifier/StatusNotifierHost.hpp
+    shell/statusnotifier/StatusNotifierItemProxy.cpp
+    shell/statusnotifier/StatusNotifierItemProxy.hpp
+    shell/statusnotifier/StatusNotifierManager.cpp
+    shell/statusnotifier/StatusNotifierManager.hpp
+    shell/statusnotifier/StatusNotifierTypes.cpp
+    shell/statusnotifier/StatusNotifierTypes.hpp
+    shell/statusnotifier/StatusNotifierWatcher.cpp
+    shell/statusnotifier/StatusNotifierWatcher.hpp
     shell/Shell.cpp
     shell/Shell.hpp
     shell/ShellWidget.cpp
     shell/ShellWidget.hpp
+    shell/ToolTipView.cpp
+    shell/ToolTipView.hpp
     wm/ShellSurface.hpp
     wm/Window.cpp
     wm/Window.hpp
@@ -129,6 +170,8 @@ target_compile_definitions(bqs PRIVATE QT_STATICPLUGIN)
 target_link_libraries(bqs
     PRIVATE
         Qt6::Core
+        Qt6::Concurrent
+        Qt6::DBus
         Qt6::Gui
         Qt6::OpenGL
         Qt6::WaylandCompositor
@@ -170,4 +213,8 @@ endif()
 
 if(BQS_BUILD_STYLE_GALLERY)
     add_subdirectory(tools/stylegallery)
+endif()
+
+if(BUILD_TESTING)
+    add_subdirectory(tests)
 endif()

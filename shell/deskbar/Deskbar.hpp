@@ -1,0 +1,47 @@
+#pragma once
+
+#include "shell/ShellWidget.hpp"
+#include "shell/deskbar/RunningAppsArea.hpp"
+#include "shell/statusnotifier/StatusNotifierItemProxy.hpp"
+
+#include <QList>
+
+namespace bqs::shell {
+
+class DeskbarButton;
+class StatusNotifierManager;
+class TrayWidget;
+
+class Deskbar final : public ShellWidget
+{
+    Q_OBJECT
+
+public:
+    explicit Deskbar(StatusNotifierManager *statusNotifierManager, QWidget *parent = nullptr);
+
+    void setApplications(const QList<RunningAppsArea::Application> &applications);
+    void setMenuOpen(bool open);
+    void setOrientation(Qt::Orientation orientation);
+
+    int preferredWidth() const;
+    QSize preferredSize() const;
+    QPoint menuAnchor() const;
+
+Q_SIGNALS:
+    void logoClicked();
+    void applicationActivated(const QString &applicationId);
+    void statusMenuRequested(bqs::shell::StatusNotifierItemProxy *item, const QPoint &globalPosition);
+    void statusToolTipRequested(bqs::shell::StatusNotifierItemProxy *item, const QPoint &globalPosition);
+    void statusToolTipHidden();
+
+protected:
+    void paintEvent(QPaintEvent *event) override;
+
+private:
+    DeskbarButton *m_startButton = nullptr;
+    TrayWidget *m_tray = nullptr;
+    RunningAppsArea *m_apps = nullptr;
+    Qt::Orientation m_orientation = Qt::Vertical;
+};
+
+} // namespace bqs::shell

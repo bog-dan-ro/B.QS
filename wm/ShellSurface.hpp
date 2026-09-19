@@ -28,6 +28,9 @@ public:
 
     virtual QWaylandSurface *surface() const = 0;
     virtual QString title() const = 0;
+    virtual QString applicationId() const { return {}; }
+    //! Whether the role currently has a buffer and belongs in the visible window stack.
+    virtual bool isMapped() const { return true; }
     //! The visible window inside the committed surface.
     virtual QRect windowGeometry() const = 0;
     virtual QSize minimumSize() const { return {}; }
@@ -58,6 +61,10 @@ public:
 
 Q_SIGNALS:
     void titleChanged();
+    void applicationIdChanged();
+    void mappedChanged(bool mapped);
+    //! The shell role was destroyed even if its underlying wl_surface remains alive.
+    void closed();
     void windowGeometryChanged();
     //! The client asked for an interactive move or resize itself.
     void moveRequested();

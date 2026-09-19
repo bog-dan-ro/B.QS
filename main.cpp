@@ -1,6 +1,7 @@
 #include "compositor/Compositor.hpp"
 #include "platform/backend/KmsBackend.hpp"
 #include "platform/backend/NestedWindow.hpp"
+#include "shell/applications/ApplicationIcon.hpp"
 #ifdef BQS_HAVE_STYLE
 #  include <bqs/style/BQSStyle.hpp>
 #endif
@@ -57,6 +58,8 @@ QSize nestedOutputSize(const QSize &requested)
 
 int main(int argc, char *argv[])
 {
+    qputenv("XDG_CURRENT_DESKTOP", "BQS");
+
     QSurfaceFormat format;
     format.setRenderableType(QSurfaceFormat::OpenGL);
     format.setVersion(1, 3);
@@ -75,25 +78,25 @@ int main(int argc, char *argv[])
 #endif
     QCoreApplication::setApplicationName(QStringLiteral("B.QS"));
     QCoreApplication::setApplicationVersion(QStringLiteral("0.1.0"));
+    bqs::shell::configureApplicationIconTheme();
 
     QCommandLineParser parser;
-    parser.setApplicationDescription(
-        QStringLiteral("B.QS - a BeOS-inspired Wayland compositor and desktop shell"));
+    parser.setApplicationDescription(QStringLiteral("B.QS - a BeOS-inspired Wayland compositor and desktop shell"));
     parser.addHelpOption();
     parser.addVersionOption();
     const QCommandLineOption sizeOption(
-        QStringLiteral("size"),
-        QStringLiteral("Output size, for example 1024x768. Nested: as much of the screen as fits. "
-                       "On DRM/KMS: the mode to set, defaulting to the connector's preferred one."),
-        QStringLiteral("WIDTHxHEIGHT"));
+            QStringLiteral("size"),
+            QStringLiteral("Output size, for example 1024x768. Nested: as much of the screen as fits. "
+                           "On DRM/KMS: the mode to set, defaulting to the connector's preferred one."),
+            QStringLiteral("WIDTHxHEIGHT"));
     parser.addOption(sizeOption);
     const QCommandLineOption kmsOption(
-        QStringLiteral("kms"),
-        QStringLiteral("Drive a DRM/KMS output directly instead of nesting in another session."));
+            QStringLiteral("kms"),
+            QStringLiteral("Drive a DRM/KMS output directly instead of nesting in another session."));
     parser.addOption(kmsOption);
     const QCommandLineOption deviceOption(QStringLiteral("device"),
-                                          QStringLiteral("The DRM device to drive with --kms."),
-                                          QStringLiteral("PATH"), QStringLiteral("/dev/dri/card0"));
+                                          QStringLiteral("The DRM device to drive with --kms."), QStringLiteral("PATH"),
+                                          QStringLiteral("/dev/dri/card0"));
     parser.addOption(deviceOption);
     // QWaylandCompositor reads this one itself; it is declared so that --help
     // lists it and an unknown-option error does not fire.

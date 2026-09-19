@@ -1,0 +1,96 @@
+#include "shell/deskbar/Deskbar.hpp"
+
+#include "decorations/BeLook.hpp"
+#include "shell/deskbar/DeskbarButton.hpp"
+#include "shell/deskbar/TrayWidget.hpp"
+
+#include <QBoxLayout>
+#include <QIcon>
+#include <QPainter>
+
+namespace bqs::shell {
+namespace {
+
+constexpr int kDeskbarWidth = 136;
+
+} // namespace
+
+Deskbar::Deskbar(StatusNotifierManager *statusNotifierManager, QWidget *parent) : ShellWidget(parent)
+{
+    auto *layout = new QBoxLayout(QBoxLayout::TopToBottom, this);
+    layout->setContentsMargins(0, 0, 0, 0);
+    layout->setSpacing(0);
+
+    m_startButton = new DeskbarButton(DeskbarButton::Role::Header, this);
+    m_startButton->setObjectName(QStringLiteral("deskbarStartButton"));
+    m_startButton->setCheckable(true);
+    m_startButton->setIcon(QIcon(QStringLiteral(":/bqs/bqs-logo.png")));
+    m_startButton->setIconSize(QSize(63, 22));
+    m_startButton->setAccessibleName(tr("B.QS applications"));
+    m_startButton->setFixedHeight(24);
+
+    m_tray = new TrayWidget(statusNotifierManager, this);
+    m_tray->setFixedHeight(21);
+    m_apps = new RunningAppsArea(this);
+
+    layout->addWidget(m_startButton);
+    layout->addWidget(m_tray);
+    layout->addWidget(m_apps);
+    layout->addStretch(1);
+
+    connect(m_startButton, &QAbstractButton::clicked, this, &Deskbar::logoClicked);
+    connect(m_apps, &RunningAppsArea::applicationActivated, this, &Deskbar::applicationActivated);
+    connect(m_tray, &TrayWidget::statusMenuRequested, this, &Deskbar::statusMenuRequested);
+    connect(m_tray, &TrayWidget::statusToolTipRequested, this, &Deskbar::statusToolTipRequested);
+    connect(m_tray, &TrayWidget::statusToolTipHidden, this, &Deskbar::statusToolTipHidden);
+}
+
+void Deskbar::setApplications(const QList<RunningAppsArea::Application> &applications)
+{
+    m_apps->setApplications(applications);
+    updateGeometry();
+    invalidate();
+}
+
+void Deskbar::setMenuOpen(bool open)
+{
+    m_startButton->setChecked(open);
+}
+
+void Deskbar::setOrientation(Qt::Orientation orientation)
+{
+    if (m_orientation == orientation)
+        return;
+    m_orientation = orientation;
+    auto *layout = qobject_cast<QBoxLayout *>(this->layout());
+    layout->setDirection(orientation == Qt::Vertical ? QBoxLayout::TopToBottom : QBoxLayout::LeftToRight);
+    m_apps->setOrientation(orientation);
+    m_tray->setOrientation(orientation == Qt::Vertical ? Qt::Horizontal : Qt::Vertical);
+    updateGeometry();
+    invalidate();
+}
+
+int Deskbar::preferredWidth() const
+{
+    return m_orientation == Qt::Vertical ? kDeskbarWidth : sizeHint().width();
+}
+
+QSize Deskbar::preferredSize() const
+{
+    QSize preferred = layout()->sizeHint();
+    if (m_orientation == Qt::Vertical)
+        preferred.setWidth(kDeskbarWidth);
+    return preferred;
+}
+
+QPoint Deskbar::menuAnchor() const
+{
+    return QPoint(width(), m_startButton->geometry().bottom() + 1);
+}
+
+void Deskbar::paintEvent(QPaintEvent *event)
+{
+    Q_UNUSED(event);
+}
+
+} // namespace bqs::shell

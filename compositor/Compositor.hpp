@@ -84,6 +84,8 @@ public:
     Qt::CursorShape cursorShape(const QPoint &position) const;
     //! The next frame repaints the whole output, after a resize or an expose.
     void requestFullRepaint();
+    //! Repaint all of each requested frame when the backend cannot preserve it.
+    void setFullRepaint(bool enabled);
     /*!
      * Repaint \a bias frames of damage more than the buffer age asks for.
      *

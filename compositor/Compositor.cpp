@@ -378,6 +378,9 @@ void Compositor::handleMouseWheel(const QPoint &angleDelta)
     if (m_windowManager->isInteracting() || m_pointerConsumed)
         return;
 
+    if (m_shell->handleMouseWheel(angleDelta))
+        return;
+
     if (angleDelta.x() != 0)
         defaultSeat()->sendMouseWheelEvent(Qt::Horizontal, angleDelta.x());
     if (angleDelta.y() != 0)

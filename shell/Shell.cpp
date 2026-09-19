@@ -206,6 +206,11 @@ bool Shell::handlePointerRelease(const QPoint &position, Qt::MouseButton button)
     return true;
 }
 
+bool Shell::handleMouseWheel(const QPoint &angleDelta)
+{
+    return m_menuVisible && m_hoverLayer == m_menu && m_menu->scroll(angleDelta.y());
+}
+
 bool Shell::handleDesktopPress(const QPoint &position, Qt::MouseButton button)
 {
     Q_UNUSED(position);
@@ -227,7 +232,7 @@ bool Shell::handleKeyPress(QKeyEvent *event)
     if (!m_menuVisible)
         return false;
 
-    return m_menu->handleKey(event->key());
+    return m_menu->handleKey(event);
 }
 
 bool Shell::isPointerGrabbed() const
@@ -374,7 +379,10 @@ void Shell::showStatusMenu()
 void Shell::showMenuItems(const QList<MenuItem> &items, const QPoint &anchor, MenuCorner corner, bool applicationMenu)
 {
     hideStatusToolTip();
-    m_menu->setItems(items);
+    if (applicationMenu)
+        m_menu->setLauncherItems(items);
+    else
+        m_menu->setItems(items);
     const QSize size = m_menu->preferredSize();
     m_menu->resize(size);
 
@@ -524,13 +532,12 @@ void Shell::setHoverTarget(QWidget *target)
 void Shell::reloadMenu()
 {
     m_menuItems.clear();
-    m_menuItems.append(MenuItem::action(QStringLiteral("Quit B.QS"), kQuitItemId));
-    m_menuItems.append(MenuItem::divider());
     const QList<ApplicationEntry> &applications = m_session->applications();
     for (int index = 0; index < applications.size(); ++index) {
         const ApplicationEntry &application = applications.at(index);
-        m_menuItems.append(
-                MenuItem::action(application.name, index, true, false, 0, applicationIcon(application.icon)));
+        const QString description = application.comment.isEmpty() ? application.genericName : application.comment;
+        m_menuItems.append(MenuItem::launcher(application.name, description, index, application.categories,
+                                              application.keywords, applicationIcon(application.icon)));
     }
 }
 

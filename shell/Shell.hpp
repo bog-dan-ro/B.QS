@@ -69,6 +69,7 @@ public:
     bool handlePointerPress(const QPoint &position, Qt::MouseButton button);
     bool handlePointerMove(const QPoint &position);
     bool handlePointerRelease(const QPoint &position, Qt::MouseButton button);
+    bool handleMouseWheel(const QPoint &angleDelta);
     //! A press that reached the desktop, i.e. no shell layer and no window.
     bool handleDesktopPress(const QPoint &position, Qt::MouseButton button);
     bool handleKeyPress(QKeyEvent *event);

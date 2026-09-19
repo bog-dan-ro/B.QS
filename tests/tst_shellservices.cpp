@@ -437,6 +437,25 @@ void ShellServicesTest::menuIcons()
         }
     }
     QVERIFY(foundIconPixel);
+
+    QPixmap secondPixmap(16, 16);
+    secondPixmap.fill(QColor(0, 255, 255));
+    menu.setLauncherItems(
+            { MenuItem::launcher(QStringLiteral("Alpha Editor"), QStringLiteral("Edit text"), 10,
+                                 { QStringLiteral("Utility") }, {}, QIcon(pixmap)),
+              MenuItem::launcher(QStringLiteral("Database Browser"), QStringLiteral("Browse databases"), 11,
+                                 { QStringLiteral("Development") }, {}, QIcon(secondPixmap)) });
+    QCOMPARE(menu.preferredSize(), QSize(620, 520));
+    menu.resize(menu.preferredSize());
+    QVERIFY(!menu.backingImage(1.0).isNull());
+
+    QSignalSpy launched(&menu, &MenuView::triggered);
+    QKeyEvent search(QEvent::KeyPress, Qt::Key_B, Qt::NoModifier, QStringLiteral("b"));
+    QVERIFY(menu.handleKey(&search));
+    QKeyEvent enter(QEvent::KeyPress, Qt::Key_Return, Qt::NoModifier);
+    QVERIFY(menu.handleKey(&enter));
+    QCOMPARE(launched.count(), 1);
+    QCOMPARE(launched.first(), QVariantList({ 11 }));
 }
 
 void ShellServicesTest::applicationIcons()

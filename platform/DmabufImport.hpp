@@ -60,11 +60,16 @@ public:
     static QList<DmabufFormat> supportedFormats();
 
     /*!
-     * Attach \a description to the texture name \a textureId, which must be a
-     * GL_TEXTURE_2D name and is left bound. Returns the EGLImage on success, or
-     * nullptr; the caller owns it and releases it with destroyImage().
+     * Attach \a description to the texture name \a textureId, bound to \a target,
+     * which is left bound. Returns the EGLImage on success, or nullptr; the
+     * caller owns it and releases it with destroyImage().
+     *
+     * \a target is GL_TEXTURE_2D or GL_TEXTURE_RECTANGLE: Mesa creates every
+     * imported dma-buf as a RECT resource on a driver without non-power-of-two
+     * textures, and binding one to GL_TEXTURE_2D fails.
      */
-    static void *createTexture(const DmabufDescription &description, unsigned int textureId);
+    static void *createTexture(const DmabufDescription &description, unsigned int textureId,
+                               unsigned int target);
     static void destroyImage(void *image);
 
     /*!

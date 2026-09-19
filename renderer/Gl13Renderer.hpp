@@ -107,6 +107,14 @@ private:
         //! False for a texture imported from a client, which B.QS must not free.
         bool owned = true;
         /*!
+         * GL_TEXTURE_2D, or GL_TEXTURE_RECTANGLE for an imported buffer on a
+         * driver without non-power-of-two textures: Mesa creates every imported
+         * dma-buf as a RECT resource there (dri_screen.c picks the target from
+         * caps.npot_textures), and binding one to GL_TEXTURE_2D is an error.
+         * A rectangle texture also takes UNNORMALISED coordinates.
+         */
+        GLenum target = GL_TEXTURE_2D;
+        /*!
          * The EGLImage a dma-buf import is bound to, or null. It is a view of
          * the client's buffer, so B.QS frees the image but never its memory.
          */
@@ -126,7 +134,7 @@ private:
     //! The scissor rectangles a draw into \a target has to be repeated for.
     PassList passes(const QRect &target) const;
     void setScissor(const QRect &rect);
-    void setTexturingEnabled(bool enabled);
+    void setTexturingEnabled(bool enabled, GLenum target = GL_TEXTURE_2D);
     void destroyTexture(Texture &texture);
     void collectGarbage();
 
@@ -140,6 +148,7 @@ private:
     bool m_initialized = false;
     bool m_clearWithQuad = false;
     bool m_texturingEnabled = false;
+    GLenum m_texturingTarget = GL_TEXTURE_2D;
     bool m_scissorEnabled = false;
     bool m_bufferAgeNoted = false;
 };

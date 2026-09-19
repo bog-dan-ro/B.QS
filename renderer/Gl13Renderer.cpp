@@ -320,9 +320,26 @@ bool Gl13Renderer::importBuffer(Texture &texture, const QWaylandBufferRef &buffe
         texture.owned = true;
     }
 
-    texture.image = platform::DmabufImporter::createTexture(*description, texture.id);
+    /*
+     * GL_TEXTURE_2D first, GL_TEXTURE_RECTANGLE if the driver will not have it.
+     * Mesa gives every imported dma-buf the RECT target on a driver without
+     * non-power-of-two textures (dri_screen.c chooses it from
+     * caps.npot_textures), and binding such a resource to GL_TEXTURE_2D fails
+     * in st_bind_egl_image with GL_INVALID_OPERATION. The XVR-1200 is such a
+     * driver, which is why this worked on a desktop GPU and showed an empty
+     * window there. Asking rather than assuming keeps both kinds working.
+     */
+    texture.target = GL_TEXTURE_2D;
+    texture.image = platform::DmabufImporter::createTexture(*description, texture.id,
+                                                            texture.target);
     if (!texture.image) {
-        // DmabufImporter has already said which format it refused.
+        texture.target = GL_TEXTURE_RECTANGLE;
+        texture.image = platform::DmabufImporter::createTexture(*description, texture.id,
+                                                                texture.target);
+    }
+    if (!texture.image) {
+        // DmabufImporter has already said which target and format it refused.
+        texture.target = GL_TEXTURE_2D;
         return false;
     }
     texture.contentSize = buffer.size();
@@ -333,12 +350,12 @@ bool Gl13Renderer::importBuffer(Texture &texture, const QWaylandBufferRef &buffe
     if (adopted) {
         // The filters are the importing client's business, not ours, but a
         // texture without a usable minification filter samples as black.
-        setTexturingEnabled(true);
-        glBindTexture(GL_TEXTURE_2D, texture.id);
-        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
-        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
-        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
-        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+        setTexturingEnabled(true, texture.target);
+        glBindTexture(texture.target, texture.id);
+        glTexParameteri(texture.target, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+        glTexParameteri(texture.target, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+        glTexParameteri(texture.target, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+        glTexParameteri(texture.target, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
     }
 
     if (!m_caps.bufferImport) {
@@ -507,19 +524,24 @@ void Gl13Renderer::drawTexturedQuad(const Texture &texture, const QRect &rect, c
     if (scissors.isEmpty() || texture.allocatedSize.isEmpty())
         return;
 
-    setTexturingEnabled(true);
-    glBindTexture(GL_TEXTURE_2D, texture.id);
+    setTexturingEnabled(true, texture.target);
+    glBindTexture(texture.target, texture.id);
     glColor4f(1.0F, 1.0F, 1.0F, 1.0F);
 
     // Texture coordinates are relative to the allocated size, which is larger
     // than the content when the texture had to be padded to a power of two.
+    // A rectangle texture is the exception: it is addressed in texels, so the
+    // divisor is one and the content rectangle is already the coordinates.
     const QRectF content = source.isEmpty() ? QRectF(QPointF(0, 0), QSizeF(texture.contentSize))
                                             : source.intersected(QRectF(QPointF(0, 0),
                                                                         QSizeF(texture.contentSize)));
-    const GLfloat left = GLfloat(content.left() / texture.allocatedSize.width());
-    const GLfloat right = GLfloat(content.right() / texture.allocatedSize.width());
-    const GLfloat near = GLfloat(content.top() / texture.allocatedSize.height());
-    const GLfloat far = GLfloat(content.bottom() / texture.allocatedSize.height());
+    const QSizeF divisor = texture.target == GL_TEXTURE_RECTANGLE
+            ? QSizeF(1.0, 1.0)
+            : QSizeF(texture.allocatedSize);
+    const GLfloat left = GLfloat(content.left() / divisor.width());
+    const GLfloat right = GLfloat(content.right() / divisor.width());
+    const GLfloat near = GLfloat(content.top() / divisor.height());
+    const GLfloat far = GLfloat(content.bottom() / divisor.height());
     const GLfloat topV = texture.originTopLeft ? near : far;
     const GLfloat bottomV = texture.originTopLeft ? far : near;
 
@@ -571,16 +593,19 @@ void Gl13Renderer::setScissor(const QRect &rect)
     glScissor(left, bottom, right - left, top - bottom);
 }
 
-void Gl13Renderer::setTexturingEnabled(bool enabled)
+void Gl13Renderer::setTexturingEnabled(bool enabled, GLenum target)
 {
-    if (m_texturingEnabled == enabled)
+    if (m_texturingEnabled == enabled && (!enabled || m_texturingTarget == target))
         return;
 
+    // Only one target may be enabled at a time, so a switch disables the other.
+    if (m_texturingEnabled && (!enabled || m_texturingTarget != target))
+        glDisable(m_texturingTarget);
+
     m_texturingEnabled = enabled;
+    m_texturingTarget = target;
     if (enabled)
-        glEnable(GL_TEXTURE_2D);
-    else
-        glDisable(GL_TEXTURE_2D);
+        glEnable(target);
 }
 
 void Gl13Renderer::destroyTexture(Texture &texture)

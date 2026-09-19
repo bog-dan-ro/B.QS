@@ -156,7 +156,8 @@ QList<DmabufFormat> DmabufImporter::supportedFormats()
     return result;
 }
 
-void *DmabufImporter::createTexture(const DmabufDescription &description, unsigned int textureId)
+void *DmabufImporter::createTexture(const DmabufDescription &description, unsigned int textureId,
+                                    unsigned int target)
 {
     const Functions &egl = functions();
     if (!egl.dmabufImport || description.planeCount <= 0 || description.size.isEmpty())
@@ -190,9 +191,9 @@ void *DmabufImporter::createTexture(const DmabufDescription &description, unsign
         return nullptr;
     }
 
-    glBindTexture(GL_TEXTURE_2D, textureId);
+    glBindTexture(target, textureId);
     while (glGetError() != GL_NO_ERROR) { }
-    egl.imageTargetTexture(GL_TEXTURE_2D, image);
+    egl.imageTargetTexture(target, image);
     /*
      * An unchecked bind here is indistinguishable from a working one until you
      * look at the screen: the texture keeps whatever it had, and a texture that

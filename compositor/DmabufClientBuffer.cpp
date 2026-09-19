@@ -47,7 +47,7 @@ QOpenGLTexture *DmabufClientBuffer::toOpenGlTexture(int plane)
     // The EGLImage is bound once: it is a view of the client's buffer, so the
     // client rendering into it needs no further work from the compositor.
     if (!m_image) {
-        m_image = platform::DmabufImporter::createTexture(*m_description, m_texture->textureId());
+        m_image = platform::DmabufImporter::createTexture(*m_description, m_texture->textureId(), GL_TEXTURE_2D);
         if (!m_image)
             return nullptr;
     }

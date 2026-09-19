@@ -159,9 +159,18 @@ is usually within tens of microseconds of done, and sleeping on the first poll
 costs more than it saves - and then sleeps, on the ring's completion interrupt
 and on a bounded poll for the rasterizer. Measured on a 1920x1080 fill arm: the
 frame rate is unchanged and the client's CPU time falls from 15.0 s to 0.65 s for
-the same 15 s of drawing. The drag itself has not been re-profiled against this;
-it is the measurement that opened the question and should be the one that closes
-it.
+the same 15 s of drawing.
+
+Re-profiled on the drag that opened the question - the same maximized window at
+1920x1080 - the submit ioctl went from **73.8% to 14.8%** of the compositor
+process and `Compositor::render` from 14.8% to 36.4%: what the compositor is
+doing is now the largest thing in its own profile, and a drag at 26.7 fps leaves
+three quarters of the CPU alone. This requirement is met.
+
+What it exposes next is B.QS's own: a quarter of the drag is memory copies, the
+largest of them Mesa syncing the surface texture inside the draw. Whether that is
+a re-upload caused by the window moving - which the hot-path properties below
+forbid - is not yet established.
 
 ## Optional capabilities
 

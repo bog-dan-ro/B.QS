@@ -75,6 +75,37 @@ For this path, B.QS requires:
 and it must implement `zwp_linux_dmabuf_v1` itself, including the version 4
 feedback interface.
 
+### What the XVR-1200 can and cannot do with that path — measured 2026-09-19
+
+This diagram stays as the contract, because it is what every other GPU does and
+what keeps the renderer portable. On the XVR-1200 the middle of it cannot be the
+client's rendered pixels, and that is a property of the silicon, not of the
+driver:
+
+- **A colour target is split across the two Cougars; a sampled texture must be
+  mirrored in both.** A Cougar asked to sample a render target holds half of it.
+  This is true for any target, at any size, in any format, so *render-to-sample in
+  place is impossible on this board.*
+- **The target's memory is not mappable.** The private reservation sits at
+  framebuffer offset `0x02000000` and the BAR0 aperture decodes only about 30 MiB.
+- **No modifier can describe it.** `DRM_FORMAT_MOD_*` names a tiling; it has no way
+  to say "half of this image lives in the other rasteriser".
+
+So a `dma-buf` on this hardware cannot be the rendered storage itself. What the
+hardware *does* have is an engine-side copy from the framebuffer into texture
+memory — the vendor's `ICDCopyTexels`, which "copies live hardware framebuffer
+contents directly into texture memory and never reads a CPU color shadow", and
+whose texture-load frame performs the split-to-mirrored transform in silicon.
+
+**What this means for B.QS: nothing changes in this document's requirements, and
+one thing changes in what "zero-copy" will mean on this card.** The compositor
+still imports a dma-buf through `EGLImage` and still samples a GL texture; what
+crosses the boundary is a handle whose contents this driver's Mesa resolves with an
+engine-side copy, instead of memory the sampler reads in place. No CPU copy and no
+RAM round trip either way — which is what the performance contract below actually
+asks for. Detail and evidence:
+`findings/phase7_dri/w2_5_direct_import_feasibility_2026-09-19.md`.
+
 ### Why the compositor owns the protocol
 
 This was measured, not assumed, on Mesa 26.1:
@@ -361,6 +392,11 @@ B.QS must support the complete desktop workload, not only compositor-owned UI. T
 
 The performance objective is to minimize compositor overhead relative to the client workload. B.QS should never introduce a GPU -> CPU -> GPU round trip for an accelerated client when the same buffer can be imported directly.
 
+> On the XVR-1200 "imported directly" cannot mean "sampled in place" — see *What
+> the XVR-1200 can and cannot do with that path* above. The requirement is
+> unchanged and is still met by an engine-side copy; it is the *implementation*
+> that may not assume the sampler can read the client's target.
+
 Desired hot-path properties:
 
 ```text
@@ -436,6 +472,12 @@ application
 ```
 
 The compositor should avoid GPU → RAM → GPU round trips whenever direct buffer import is available.
+
+On the XVR-1200 direct buffer import in the sampler sense is not available at all,
+so this is the driver's obligation rather than the compositor's: the round trip has
+to be removed inside Mesa and the kernel, by the engine-side copy, not by B.QS
+choosing a different import. B.QS's side of it is unchanged - import the buffer,
+sample the texture, do not read pixels back.
 
 ---
 

@@ -106,6 +106,32 @@ RAM round trip either way — which is what the performance contract below actua
 asks for. Detail and evidence:
 `findings/phase7_dri/w2_5_direct_import_feasibility_2026-09-19.md`.
 
+### An accelerated client is real — measured 2026-09-19
+
+A Wayland EGL client on the render node now draws with the geometry engine while
+B.QS holds the display: `10 draws (10 triangles) on the geometry engine, 0 fell
+back`, no softpipe divert, `PASS: 10 frames swapped`. It needed kernel ABI 1.59
+(two live render destinations, `docs/12-buffers-and-presentation.md` §12.2.6) and
+three Mesa fixes. Account:
+`findings/phase7_dri/w4_render_node_native_2026-09-19.md`.
+
+Two things this does **not** yet establish, stated plainly so the next reader does
+not over-read it:
+
+- **No pixel has been compared against a reference.** Frames swapped and native
+  draws counted are not the same as the right image on the glass.
+- **One accelerated client at a time.** Exactly one explicit render target may be
+  bound device-wide; a second gets `-EBUSY`. Multi-client needs the per-object
+  base allocator, because every target is still rebased onto the same private
+  reservation offset.
+
+> ⚠ **B.QS may be running on a 10-bit config.** `KmsBackend.cpp` asks
+> `eglChooseConfig` for `EGL_RED_SIZE 8` and takes what it gets. **EGL config
+> attributes are minimums**, and this driver publishes 24 configs including
+> `XRGB2101010`: the test client asking for 8 was handed `XR30`, which the
+> hardware cannot render, and that alone cost a day. The compositor should
+> enumerate and require `r == g == b == 8` exactly. Unmeasured — one check.
+
 ### Why the compositor owns the protocol
 
 This was measured, not assumed, on Mesa 26.1:

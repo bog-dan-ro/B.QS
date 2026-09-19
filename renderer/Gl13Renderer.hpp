@@ -106,6 +106,11 @@ private:
         bool smooth = false;
         //! False for a texture imported from a client, which B.QS must not free.
         bool owned = true;
+        /*!
+         * The EGLImage a dma-buf import is bound to, or null. It is a view of
+         * the client's buffer, so B.QS frees the image but never its memory.
+         */
+        void *image = nullptr;
         quint64 lastUsedFrame = 0;
     };
 

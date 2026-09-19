@@ -1,6 +1,8 @@
 #include "renderer/Gl13Renderer.hpp"
 
+#include "compositor/LinuxDmabuf.hpp"
 #include "compositor/SurfaceView.hpp"
+#include "platform/DmabufImport.hpp"
 
 #include <QByteArray>
 #include <QDebug>
@@ -284,24 +286,45 @@ void Gl13Renderer::syncSurface(SurfaceView *view)
 
 bool Gl13Renderer::importBuffer(Texture &texture, const QWaylandBufferRef &buffer)
 {
-    QOpenGLTexture *imported = const_cast<QWaylandBufferRef &>(buffer).toOpenGLTexture();
-    if (!imported || imported->textureId() == 0) {
-        qWarning() << "B.QS could not import an accelerated client buffer; the platform has no "
-                      "client buffer integration";
-        return false;
-    }
-    if (imported->target() != QOpenGLTexture::Target2D) {
-        qWarning() << "B.QS can only sample a two-dimensional imported texture, not target"
-                   << imported->target();
+    /*
+     * Deliberately NOT QWaylandBufferRef::toOpenGLTexture(). That returns a
+     * QOpenGLTexture, and QOpenGLTexture::create() needs a current
+     * QOpenGLContext -- which B.QS does not have and does not want: the DRM/KMS
+     * backend makes its EGL context current directly (see the note at the top
+     * of this file). So every accelerated buffer failed with "Requires a valid
+     * current OpenGL context", textureId() stayed 0, and the compositor showed
+     * an empty window for a client that was rendering perfectly well.
+     *
+     * The importer binds an EGLImage to a texture NAME, so no Qt GL wrapper is
+     * needed anywhere on this path.
+     */
+    struct ::wl_resource *resource = const_cast<QWaylandBufferRef &>(buffer).wl_buffer();
+    const platform::DmabufDescription *description = LinuxDmabuf::descriptionFor(resource);
+    if (!description) {
+        qWarning() << "B.QS was handed an accelerated client buffer it did not create";
         return false;
     }
 
-    if (texture.owned && texture.id != 0)
-        glDeleteTextures(1, &texture.id);
+    // A client commits a new wl_buffer per frame, so the previous import is
+    // this view's to release before the next one replaces it.
+    if (texture.image) {
+        platform::DmabufImporter::destroyImage(texture.image);
+        texture.image = nullptr;
+    }
 
-    const bool adopted = texture.id != imported->textureId();
-    texture.id = imported->textureId();
-    texture.owned = false;
+    const bool adopted = !texture.owned || texture.id == 0;
+    if (adopted) {
+        if (texture.id != 0 && !texture.owned)
+            texture.id = 0;
+        glGenTextures(1, &texture.id);
+        texture.owned = true;
+    }
+
+    texture.image = platform::DmabufImporter::createTexture(*description, texture.id);
+    if (!texture.image) {
+        // DmabufImporter has already said which format it refused.
+        return false;
+    }
     texture.contentSize = buffer.size();
     texture.allocatedSize = buffer.size();
     texture.originTopLeft = buffer.origin() == QWaylandSurface::OriginTopLeft;
@@ -562,6 +585,10 @@ void Gl13Renderer::setTexturingEnabled(bool enabled)
 
 void Gl13Renderer::destroyTexture(Texture &texture)
 {
+    if (texture.image) {
+        platform::DmabufImporter::destroyImage(texture.image);
+        texture.image = nullptr;
+    }
     if (texture.owned && texture.id != 0 && m_initialized)
         glDeleteTextures(1, &texture.id);
 

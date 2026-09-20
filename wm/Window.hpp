@@ -61,6 +61,18 @@ public:
     void setMaximized(bool maximized, const QRect &availableFrameRect);
 
     bool isFullscreen() const;
+
+    /*!
+     * A fullscreen request that arrived before the client had committed a size.
+     *
+     * It cannot be answered then: the size the client had before it asked is
+     * what names the hardware mode, and until the first commit there is no such
+     * size.  Granting fullscreen anyway hands it the CURRENT output, which SDL
+     * then adopts for good -- so the request is remembered and applied when the
+     * window maps.
+     */
+    bool isFullscreenPending() const;
+    void setFullscreenPending(bool pending);
     /*!
      * Give the window the whole output, or give it back what it had.
      *
@@ -142,6 +154,7 @@ private:
     bool m_placed = false;
     bool m_maximized = false;
     bool m_fullscreen = false;
+    bool m_fullscreenPending = false;
     bool m_minimized = false;
     bool m_interactive = false;
     Qt::Edges m_resizeEdges;

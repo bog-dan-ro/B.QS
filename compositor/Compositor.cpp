@@ -181,9 +181,25 @@ bool Compositor::requestOutputMode(const QSize &size)
             break;
         }
     }
+    /*
+     * PREFERRED, not merely present.  A client sizing a fullscreen window does
+     * not ask which mode is current -- SDL takes the output's preferred mode,
+     * the one a desktop would return to -- so advertising the new mode as an
+     * alternative left the client still building a 1920x1080 surface for a
+     * 640x480 screen, and the kernel refused a render target larger than the
+     * display.  While this mode is the one the hardware is in, it IS the
+     * output's mode.
+     */
     if (!known)
-        m_output->addMode(mode, false);
+        m_output->addMode(mode, true);
     m_output->setCurrentMode(mode);
+    /*
+     * And say so through xdg-output in the same breath: toolkits read the
+     * logical size from there, and leaving it to the next frame is a window in
+     * which a client can size itself to the mode that just went away.
+     */
+    if (m_xdgOutput && m_xdgOutput->logicalSize() != achieved)
+        m_xdgOutput->setLogicalSize(achieved);
 
     m_windowManager->setOutputSize(achieved);
     m_shell->setOutputSize(achieved);

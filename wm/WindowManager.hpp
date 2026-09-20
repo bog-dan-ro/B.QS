@@ -127,6 +127,9 @@ Q_SIGNALS:
     void keyboardFocusRequested(SurfaceView *view);
 
 private:
+    //! Grant or withdraw exclusive fullscreen, setting the hardware mode first.
+    void applyFullscreen(Window *window, bool fullscreen);
+
     enum class Interaction { None, Move, Resize, Button };
 
     void beginMove(Window *window, const QPoint &position);

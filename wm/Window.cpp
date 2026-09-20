@@ -170,15 +170,41 @@ bool Window::isFullscreen() const
     return m_fullscreen;
 }
 
+bool Window::isFullscreenPending() const
+{
+    return m_fullscreenPending;
+}
+
+void Window::setFullscreenPending(bool pending)
+{
+    m_fullscreenPending = pending;
+}
+
 void Window::setFullscreen(bool fullscreen, const QRect &outputRect)
 {
-    if (m_fullscreen == fullscreen)
+    /*
+     * The RECTANGLE matters as much as the flag.  A client asks for fullscreen
+     * before it has committed its real size -- SDL asks twice -- so the first
+     * request makes the window fullscreen at whatever the output is then, and
+     * the second is what finally names the mode it wanted.  Returning early on
+     * the flag alone left the window at the old output's size on the new
+     * output: a 1920x1080 window on a 640x480 screen, whose render target the
+     * kernel then refused as larger than the display, so the game drew nothing
+     * at all.
+     */
+    if (m_fullscreen == fullscreen &&
+        (!fullscreen || clientRect() == outputRect))
         return;
 
     const QRect previousFrame = frameRect();
+    const bool wasFullscreen = m_fullscreen;
+
     m_fullscreen = fullscreen;
     if (fullscreen) {
-        m_fullscreenRestoreRect = clientRect();
+        // Only the FIRST entry records where to go back to; a later one is the
+        // output moving under a window that is already fullscreen.
+        if (!wasFullscreen)
+            m_fullscreenRestoreRect = clientRect();
         setPosition(outputRect.topLeft());
         setTargetSize(outputRect.size());
     } else if (m_fullscreenRestoreRect.isValid()) {
@@ -347,8 +373,24 @@ void Window::adoptCommittedSize()
 {
     m_view->setWindowGeometry(m_shellSurface->windowGeometry());
 
+    /*
+     * A FULLSCREEN WINDOW'S SIZE IS THE COMPOSITOR'S, NOT THE CLIENT'S.
+     *
+     * Adopting it here echoed the client's own idea straight back out as a
+     * configure, and that is what defeated the exclusive-fullscreen modeset:
+     * B.QS switched the screen to 640x480 and told the client so, the client
+     * rendered 640x480 for twelve seconds, then SDL declared a window geometry
+     * of 1920x1080 -- and B.QS adopted it, configured 1920x1080 back, and only
+     * THEN did the client build a 1920x1080 surface for a 640x480 screen, whose
+     * render target the kernel refused as larger than the display.
+     *
+     * The protocol is clear about which way this goes: a compositor tells a
+     * fullscreen client what size it gets.  The client's geometry is still
+     * recorded above, because the surface's own extent is its business; only
+     * the WINDOW's size is not.
+     */
     const QSize committed = committedSize();
-    if (!m_interactive && !committed.isEmpty() && committed != m_size) {
+    if (!m_fullscreen && !m_interactive && !committed.isEmpty() && committed != m_size) {
         const QRect previousFrame = frameRect();
         m_size = committed;
         invalidateTab();

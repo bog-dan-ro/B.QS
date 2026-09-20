@@ -124,6 +124,8 @@ Compositor::Compositor(QObject *parent)
     m_fullRepaintFrames = kFullRepaintFrames;
 
     m_windowManager = new wm::WindowManager(m_decoration.get(), this);
+    m_windowManager->setOutputModeRequester(
+            [this](const QSize &size) { return requestOutputMode(size); });
     connect(m_windowManager, &wm::WindowManager::damaged, this, &Compositor::renderRequested);
     connect(m_windowManager, &wm::WindowManager::keyboardFocusRequested, this, [this](SurfaceView *view) {
         defaultSeat()->setKeyboardFocus(view ? view->surface() : nullptr);
@@ -147,6 +149,46 @@ void Compositor::setOutputSize(const QSize &size, int refreshRate)
     Q_ASSERT(!m_initialized);
     m_configuredOutputSize = size;
     m_configuredRefreshRate = refreshRate;
+}
+
+void Compositor::setOutputModeSetter(std::function<QSize(const QSize &)> setter)
+{
+    m_outputModeSetter = std::move(setter);
+}
+
+bool Compositor::requestOutputMode(const QSize &size)
+{
+    if (!m_outputModeSetter || !m_output)
+        return false;
+
+    const QSize achieved = m_outputModeSetter(size);
+    if (achieved.isEmpty())
+        return false;
+    if (achieved == m_output->geometry().size())
+        return true;
+
+    /*
+     * Republish the output at the new mode.  A client reads its size from
+     * wl_output, and the window manager and the shell lay out against it, so
+     * changing the CRTC without saying so leaves every one of them describing
+     * a screen that no longer exists.
+     */
+    const QWaylandOutputMode mode(achieved, m_configuredRefreshRate);
+    bool known = false;
+    for (const QWaylandOutputMode &existing : m_output->modes()) {
+        if (existing.size() == achieved) {
+            known = true;
+            break;
+        }
+    }
+    if (!known)
+        m_output->addMode(mode, false);
+    m_output->setCurrentMode(mode);
+
+    m_windowManager->setOutputSize(achieved);
+    m_shell->setOutputSize(achieved);
+    requestFullRepaint();
+    return true;
 }
 
 void Compositor::initialize()

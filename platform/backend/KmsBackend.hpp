@@ -57,6 +57,23 @@ public:
     QSize outputSize() const;
     int refreshRate() const;
 
+    //! Every mode the connector offers, deduplicated, largest first.
+    QList<QSize> availableModes() const;
+
+    /*!
+     * Switch the CRTC to a mode of \a size, or back to the desktop mode when
+     * \a size is empty.
+     *
+     * This is a REAL modeset, which is what an exclusive-fullscreen game wants
+     * and what scaling a game to the desktop mode is not: on fill-rate-bound
+     * hardware, rendering 640x480 into a 640x480 CRTC is a different workload
+     * from rendering it into a 1024x768 one.
+     *
+     * Returns false and changes nothing if no such mode exists, so the caller
+     * falls back to composited fullscreen at the current mode.
+     */
+    bool setOutputMode(const QSize &size);
+
 private:
     //! A cursor image in a dumb buffer, ready for the DRM cursor plane.
     struct CursorBuffer
@@ -69,7 +86,12 @@ private:
     bool openDevice(const QString &devicePath);
     bool selectMode(const QSize &requested);
     bool setMode();
+    bool createScanoutFb();
+    void destroyScanoutFb();
+    bool applyMode(const drmModeModeInfo &mode);
     bool createGraphics();
+    bool createDrawSurface();
+    void destroyDrawSurface();
     bool startInput();
     void handleSessionActive(bool active);
     const CursorBuffer *cursorBuffer(Qt::CursorShape shape);
@@ -86,6 +108,9 @@ private:
     bool m_master = false;
     drmModeCrtc *m_savedCrtc = nullptr;
     drmModeModeInfo m_mode = {};
+    //! Every mode the connector offers, and the one the desktop runs at.
+    QList<drmModeModeInfo> m_modes;
+    drmModeModeInfo m_desktopMode = {};
     quint32 m_connectorId = 0;
     quint32 m_crtcId = 0;
     quint32 m_fbId = 0;
@@ -94,6 +119,7 @@ private:
     gbm_device *m_gbm = nullptr;
     gbm_surface *m_gbmSurface = nullptr;
     EGLDisplay m_display = EGL_NO_DISPLAY;
+    EGLConfig m_config = nullptr;
     EGLSurface m_surface = EGL_NO_SURFACE;
     EGLContext m_context = EGL_NO_CONTEXT;
 

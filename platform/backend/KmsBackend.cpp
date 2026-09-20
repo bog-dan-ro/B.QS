@@ -5,6 +5,8 @@
 #include "platform/SeatSession.hpp"
 #include "platform/input/LibinputSeat.hpp"
 
+#include <algorithm>
+
 #include <QDebug>
 #include <QTimer>
 
@@ -67,6 +69,11 @@ KmsBackend::~KmsBackend()
 
 bool KmsBackend::start(const QString &devicePath, const QSize &requestedMode)
 {
+    // The compositor grants exclusive fullscreen; the hardware mode behind it
+    // is this backend's to set, so hand it the lever rather than the card.
+    m_compositor->setOutputModeSetter([this](const QSize &size) {
+        return setOutputMode(size) ? outputSize() : QSize();
+    });
     if (!openDevice(devicePath) || !selectMode(requestedMode) || !setMode() || !createGraphics())
         return false;
 
@@ -179,6 +186,13 @@ bool KmsBackend::selectMode(const QSize &requested)
 
             if (chosen >= 0) {
                 m_mode = connector->modes[chosen];
+                m_desktopMode = m_mode;
+                // Keep the whole list: an exclusive-fullscreen client may ask
+                // for a different one later, and the connector is not
+                // re-enumerated after start().
+                m_modes.clear();
+                for (int i = 0; i < connector->count_modes; ++i)
+                    m_modes.append(connector->modes[i]);
                 m_connectorId = connector->connector_id;
                 found = true;
             } else {
@@ -200,16 +214,13 @@ bool KmsBackend::selectMode(const QSize &requested)
     return found;
 }
 
-bool KmsBackend::setMode()
+/*
+ * The mode is set through a dumb framebuffer rather than a GBM one: the kernel
+ * binds its scanout images from this, and the driver's native draw path then
+ * renders straight into them. Nothing is ever drawn into this buffer.
+ */
+bool KmsBackend::createScanoutFb()
 {
-    m_savedCrtc = drmModeGetCrtc(m_fd, m_crtcId);
-
-    /*
-     * The mode is set through a dumb framebuffer rather than a GBM one: the
-     * kernel binds its scanout images from this, and the driver's native draw
-     * path then renders straight into them. Nothing is ever drawn into this
-     * buffer.
-     */
     struct drm_mode_create_dumb create = {};
     create.width = m_mode.hdisplay;
     create.height = m_mode.vdisplay;
@@ -225,10 +236,123 @@ bool KmsBackend::setMode()
         qCritical() << "B.QS could not add a framebuffer:" << strerror(errno);
         return false;
     }
+    return true;
+}
+
+void KmsBackend::destroyScanoutFb()
+{
+    if (m_fbId != 0) {
+        drmModeRmFB(m_fd, m_fbId);
+        m_fbId = 0;
+    }
+    if (m_dumbHandle != 0) {
+        struct drm_mode_destroy_dumb destroy = {};
+        destroy.handle = m_dumbHandle;
+        drmIoctl(m_fd, DRM_IOCTL_MODE_DESTROY_DUMB, &destroy);
+        m_dumbHandle = 0;
+    }
+}
+
+bool KmsBackend::setMode()
+{
+    m_savedCrtc = drmModeGetCrtc(m_fd, m_crtcId);
+
+    if (!createScanoutFb())
+        return false;
     if (drmModeSetCrtc(m_fd, m_crtcId, m_fbId, 0, 0, &m_connectorId, 1, &m_mode) != 0) {
         qCritical() << "B.QS could not set the mode:" << strerror(errno);
         return false;
     }
+    return true;
+}
+
+QList<QSize> KmsBackend::availableModes() const
+{
+    QList<QSize> sizes;
+
+    for (const drmModeModeInfo &mode : m_modes) {
+        const QSize size(mode.hdisplay, mode.vdisplay);
+
+        // The connector lists a mode once per refresh rate; the caller is
+        // choosing a resolution, and the refresh is ours to pick.
+        if (!sizes.contains(size))
+            sizes.append(size);
+    }
+    std::sort(sizes.begin(), sizes.end(), [](const QSize &a, const QSize &b) {
+        return qint64(a.width()) * a.height() > qint64(b.width()) * b.height();
+    });
+    return sizes;
+}
+
+bool KmsBackend::setOutputMode(const QSize &size)
+{
+    const bool desktop = size.isEmpty();
+    const drmModeModeInfo *wanted = nullptr;
+
+    if (desktop) {
+        wanted = &m_desktopMode;
+    } else {
+        // Highest refresh first among equals: the connector lists them in
+        // descending order, so the first match is the fastest.
+        for (const drmModeModeInfo &mode : m_modes) {
+            if (mode.hdisplay == size.width() && mode.vdisplay == size.height()) {
+                wanted = &mode;
+                break;
+            }
+        }
+    }
+    if (!wanted) {
+        qInfo() << "B.QS has no" << size << "mode on this connector; keeping"
+                << QSize(m_mode.hdisplay, m_mode.vdisplay);
+        return false;
+    }
+    if (wanted->hdisplay == m_mode.hdisplay && wanted->vdisplay == m_mode.vdisplay
+        && wanted->vrefresh == m_mode.vrefresh)
+        return true;
+
+    return applyMode(*wanted);
+}
+
+/*
+ * A live mode change, with the GL context kept.
+ *
+ * The context outlives the surface deliberately: it owns every imported client
+ * texture and the shell's backing images, and dropping it would throw away the
+ * whole desktop's GPU state to change a resolution.  Only the drawing surface
+ * is tied to the mode, because the GBM surface is allocated at the mode's size.
+ */
+bool KmsBackend::applyMode(const drmModeModeInfo &mode)
+{
+    const drmModeModeInfo previous = m_mode;
+
+    destroyDrawSurface();
+    destroyScanoutFb();
+
+    m_mode = mode;
+    if (!createScanoutFb() ||
+        drmModeSetCrtc(m_fd, m_crtcId, m_fbId, 0, 0, &m_connectorId, 1, &m_mode) != 0) {
+        qCritical() << "B.QS could not switch to" << QSize(mode.hdisplay, mode.vdisplay)
+                    << "-- going back to" << QSize(previous.hdisplay, previous.vdisplay);
+        destroyScanoutFb();
+        m_mode = previous;
+        if (!createScanoutFb() ||
+            drmModeSetCrtc(m_fd, m_crtcId, m_fbId, 0, 0, &m_connectorId, 1, &m_mode) != 0) {
+            qCritical() << "B.QS could not restore the previous mode either";
+            return false;
+        }
+        createDrawSurface();
+        return false;
+    }
+
+    if (!createDrawSurface()) {
+        qCritical() << "B.QS set the mode but could not draw at it";
+        return false;
+    }
+
+    // The cursor plane's sprite is per-CRTC state and a modeset drops it.
+    m_cursorShape = Qt::CustomCursor;
+    qInfo() << "B.QS output mode is now" << QSize(m_mode.hdisplay, m_mode.vdisplay) << "@"
+            << m_mode.vrefresh << "Hz";
     return true;
 }
 
@@ -281,20 +405,31 @@ bool KmsBackend::createGraphics()
         return false;
     }
 
-    EGLConfig config = nullptr;
+    m_config = nullptr;
     for (EGLConfig candidate : configs) {
         EGLint visual = 0;
         if (eglGetConfigAttrib(m_display, candidate, EGL_NATIVE_VISUAL_ID, &visual)
             && quint32(visual) == kFormat) {
-            config = candidate;
+            m_config = candidate;
             break;
         }
     }
-    if (!config) {
+    if (!m_config) {
         qCritical() << "B.QS found no EGL config matching the scanout format";
         return false;
     }
 
+    m_context = eglCreateContext(m_display, m_config, EGL_NO_CONTEXT, nullptr);
+    if (m_context == EGL_NO_CONTEXT) {
+        qCritical() << "B.QS could not create the OpenGL context";
+        return false;
+    }
+    return createDrawSurface();
+}
+
+//! The drawing surface for the CURRENT mode; the context is not touched.
+bool KmsBackend::createDrawSurface()
+{
     // No GBM_BO_USE_SCANOUT: the driver presents these buffers itself.
     m_gbmSurface = gbm_surface_create(m_gbm, m_mode.hdisplay, m_mode.vdisplay, kFormat,
                                       GBM_BO_USE_RENDERING);
@@ -303,15 +438,9 @@ bool KmsBackend::createGraphics()
         return false;
     }
 
-    m_surface = eglCreatePlatformWindowSurface(m_display, config, m_gbmSurface, nullptr);
+    m_surface = eglCreatePlatformWindowSurface(m_display, m_config, m_gbmSurface, nullptr);
     if (m_surface == EGL_NO_SURFACE) {
         qCritical() << "B.QS could not create the EGL window surface";
-        return false;
-    }
-
-    m_context = eglCreateContext(m_display, config, EGL_NO_CONTEXT, nullptr);
-    if (m_context == EGL_NO_CONTEXT) {
-        qCritical() << "B.QS could not create the OpenGL context";
         return false;
     }
     if (!eglMakeCurrent(m_display, m_surface, m_surface, m_context)) {
@@ -319,6 +448,24 @@ bool KmsBackend::createGraphics()
         return false;
     }
     return true;
+}
+
+void KmsBackend::destroyDrawSurface()
+{
+    if (m_display == EGL_NO_DISPLAY)
+        return;
+
+    // Release the surface before destroying it, keeping the context alive so
+    // every texture and buffer object survives the mode change.
+    eglMakeCurrent(m_display, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT);
+    if (m_surface != EGL_NO_SURFACE) {
+        eglDestroySurface(m_display, m_surface);
+        m_surface = EGL_NO_SURFACE;
+    }
+    if (m_gbmSurface) {
+        gbm_surface_destroy(m_gbmSurface);
+        m_gbmSurface = nullptr;
+    }
 }
 
 void KmsBackend::restoreMode()

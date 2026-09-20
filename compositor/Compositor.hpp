@@ -6,6 +6,8 @@
 #include <QRegion>
 #include <QWaylandCompositor>
 
+#include <functional>
+
 #include <memory>
 
 class QWaylandOutput;
@@ -61,6 +63,18 @@ public:
      * backend lets the output follow its window instead.
      */
     void setOutputSize(const QSize &size, int refreshRate);
+
+    /*!
+     * Install the backend's real modeset.
+     *
+     * It is given the size a client wants, or an empty size for the desktop
+     * mode, and returns the size actually achieved -- empty when the connector
+     * has no such mode, which is the caller's signal to fall back to
+     * composited fullscreen at the current one.
+     */
+    void setOutputModeSetter(std::function<QSize(const QSize &)> setter);
+    //! Ask the backend for a mode and, if it lands, republish the output at it.
+    bool requestOutputMode(const QSize &size);
     void initialize();
 
     void render(Gl13Renderer *renderer, const QSize &logicalSize, qreal devicePixelRatio);
@@ -131,6 +145,7 @@ private:
     QSize m_lastOutputSize;
     quint64 m_frameCount = 0;
     bool m_forceFullRepaint = false;
+    std::function<QSize(const QSize &)> m_outputModeSetter;
     bool m_exclusiveAnnounced = false;
     //! The client with the pointer asked for a null cursor surface.
     bool m_clientHidCursor = false;

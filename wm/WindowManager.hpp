@@ -11,6 +11,8 @@
 #include <QSet>
 #include <QSize>
 
+#include <functional>
+
 class QWaylandOutput;
 class QWaylandSurface;
 class QWaylandXdgPopup;
@@ -61,6 +63,15 @@ public:
     //! The area windows may be placed and zoomed into, i.e. minus the Deskbar.
     void setAvailableFrameRect(const QRect &rect);
     QRect availableFrameRect() const;
+
+    /*!
+     * Install the compositor's real modeset.
+     *
+     * An exclusive-fullscreen client is offered the mode it was sized for
+     * before it asked; the requester answers whether the hardware took it.  An
+     * empty size means the desktop mode.
+     */
+    void setOutputModeRequester(std::function<bool(const QSize &)> requester);
 
     //! Take ownership of \a shellSurface and manage it as a window.
     Window *addWindow(ShellSurface *shellSurface);
@@ -132,6 +143,7 @@ private:
 
     const deco::Decoration *m_decoration = nullptr;
     QWaylandOutput *m_output = nullptr;
+    std::function<bool(const QSize &)> m_outputModeRequester;
     QSize m_outputSize;
     QRect m_availableFrameRect;
     QRegion m_damage;

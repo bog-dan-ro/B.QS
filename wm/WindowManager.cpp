@@ -55,6 +55,11 @@ void WindowManager::setAvailableFrameRect(const QRect &rect)
     emit damaged();
 }
 
+void WindowManager::setOutputModeRequester(std::function<bool(const QSize &)> requester)
+{
+    m_outputModeRequester = std::move(requester);
+}
+
 QRect WindowManager::availableFrameRect() const
 {
     if (m_availableFrameRect.isValid())
@@ -91,6 +96,31 @@ Window *WindowManager::addWindow(ShellSurface *shellSurface)
                  * keeps compositing the desktop underneath -- which is the
                  * whole cost this exists to remove.
                  */
+                /*
+                 * EXCLUSIVE FULLSCREEN ASKS THE HARDWARE FIRST.
+                 *
+                 * A client is sized for the mode it wants before it asks to go
+                 * fullscreen -- SDL creates the window at the game's chosen
+                 * resolution and only then requests it -- so the size it had
+                 * before is the mode it is really asking for.  Wayland has no
+                 * way for it to say so: xdg_toplevel::set_fullscreen carries no
+                 * size, and the protocol's model is that the compositor hands
+                 * out the output's own mode.
+                 *
+                 * That model scales the game instead of switching the screen,
+                 * and on fill-rate-bound hardware the difference is the whole
+                 * game: rendering 640x480 into a 640x480 CRTC is not the same
+                 * workload as rendering it into a 1024x768 one.  So offer the
+                 * mode, and if the connector has it, the client gets a real
+                 * screen at its own resolution.
+                 *
+                 * A connector without that mode simply keeps the current one
+                 * and the client is composited fullscreen, which is the
+                 * documented fallback rather than a failure.
+                 */
+                if (m_outputModeRequester && (!fullscreen || !window->size().isEmpty()))
+                    m_outputModeRequester(fullscreen ? window->size() : QSize());
+
                 const QRect output(QPoint(0, 0), m_outputSize);
 
                 qInfo() << "B.QS fullscreen request" << fullscreen << "for" << window->title()
@@ -134,6 +164,16 @@ void WindowManager::unmapWindow(Window *window)
 {
     if (!window)
         return;
+
+    /*
+     * A fullscreen window taking the screen's mode with it is the failure the
+     * user cannot fix: the client is gone, so nothing will ever ask for the
+     * desktop mode back, and the desktop is left at 640x480 -- or on a mode the
+     * monitor shows as out of range.  Crashing counts, which is why this is
+     * here and not in the unset-fullscreen path.
+     */
+    if (window->isFullscreen() && m_outputModeRequester)
+        m_outputModeRequester(QSize());
 
     const bool wasVisible = m_windows.removeOne(window);
     const bool wasListed = m_creationOrder.removeOne(window);

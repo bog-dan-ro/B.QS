@@ -59,6 +59,9 @@ public:
     bool isMaximized() const;
     void setMaximized(bool maximized, const QRect &availableFrameRect);
 
+    bool isMinimized() const;
+    void setMinimized(bool minimized);
+
     bool isInteractive() const;
     void setInteractive(bool interactive, Qt::Edges resizeEdges = {});
 
@@ -122,6 +125,7 @@ private:
     bool m_active = false;
     bool m_placed = false;
     bool m_maximized = false;
+    bool m_minimized = false;
     bool m_interactive = false;
     Qt::Edges m_resizeEdges;
 

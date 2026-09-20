@@ -57,6 +57,17 @@ Shell::Shell(wm::WindowManager *windowManager, const QString &waylandSocket, QOb
     });
     connect(m_deskbar, &Deskbar::applicationActivated, this, [this](const QString &applicationId) {
         const QList<QPointer<wm::Window>> windows = m_runningApplications.value(applicationId);
+        wm::Window *active = m_windowManager->activeWindow();
+        if (active && windows.contains(active)) {
+            m_windowManager->setMinimized(active, true);
+            return;
+        }
+        for (auto it = windows.crbegin(); it != windows.crend(); ++it) {
+            if (*it && !(*it)->isMinimized()) {
+                m_windowManager->activate(*it);
+                return;
+            }
+        }
         for (auto it = windows.crbegin(); it != windows.crend(); ++it) {
             if (*it) {
                 m_windowManager->activate(*it);

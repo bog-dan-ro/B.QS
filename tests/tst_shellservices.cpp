@@ -157,6 +157,7 @@ public:
 
     void setMappedSilently(bool mapped) { m_mapped = mapped; }
 
+    void requestMinimize() { emit minimizeRequested(); }
     void closeRole() { emit closed(); }
 
 private:
@@ -178,6 +179,7 @@ private Q_SLOTS:
     void applicationIcons();
     void trayKnobbles();
     void windowMappingLifecycle();
+    void minimizedWindowLifecycle();
 };
 
 void ShellServicesTest::applicationDiscovery()
@@ -507,6 +509,41 @@ void ShellServicesTest::windowMappingLifecycle()
     QVERIFY(manager.windowsInCreationOrder().isEmpty());
     QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
     QVERIFY(window.isNull());
+}
+
+void ShellServicesTest::minimizedWindowLifecycle()
+{
+    bqs::deco::Decoration decoration(QApplication::font());
+    bqs::wm::WindowManager manager(&decoration);
+    auto *firstSurface = new FakeShellSurface;
+    auto *secondSurface = new FakeShellSurface;
+    bqs::wm::Window *first = manager.addWindow(firstSurface);
+    bqs::wm::Window *second = manager.addWindow(secondSurface);
+
+    QCOMPARE(manager.windows().size(), 2);
+    QCOMPARE(manager.windowsInCreationOrder().size(), 2);
+    QCOMPARE(manager.activeWindow(), second);
+
+    secondSurface->requestMinimize();
+    QVERIFY(second->isMinimized());
+    QCOMPARE(manager.windows(), QList<bqs::wm::Window *>({ first }));
+    QCOMPARE(manager.windowsInCreationOrder().size(), 2);
+    QCOMPARE(manager.activeWindow(), first);
+
+    manager.activate(second);
+    QVERIFY(!second->isMinimized());
+    QCOMPARE(manager.windows().size(), 2);
+    QCOMPARE(manager.windows().last(), second);
+    QCOMPARE(manager.activeWindow(), second);
+
+    manager.setMinimized(second, true);
+    secondSurface->setMapped(false);
+    QVERIFY(!manager.windowsInCreationOrder().contains(second));
+
+    secondSurface->setMapped(true);
+    QVERIFY(!second->isMinimized());
+    QVERIFY(manager.windows().contains(second));
+    QVERIFY(manager.windowsInCreationOrder().contains(second));
 }
 
 QTEST_MAIN(ShellServicesTest)

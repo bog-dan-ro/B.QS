@@ -82,8 +82,9 @@ Window *WindowManager::addWindow(ShellSurface *shellSurface)
             [this, window](Qt::Edges edges) { beginResize(window, m_pointerPosition, edges); });
     connect(shellSurface, &ShellSurface::maximizeRequested, this,
             [this, window](bool maximized) { window->setMaximized(maximized, availableFrameRect()); });
-    // Fullscreen and minimise are Phase 6 and Phase 8 features. Answering the
-    // request with a plain configure is the protocol-correct way to decline.
+    connect(shellSurface, &ShellSurface::minimizeRequested, this, [this, window] { setMinimized(window, true); });
+    // Fullscreen is a Phase 6 feature. Answering the request with a plain
+    // configure is the protocol-correct way to decline it.
     connect(shellSurface, &ShellSurface::stateRequestUnhandled, this, [window] { window->requestConfigure(); });
 
     if (hasMappedContent(window))
@@ -102,9 +103,10 @@ void WindowManager::removeWindow(Window *window)
 
 void WindowManager::mapWindow(Window *window)
 {
-    if (!window || !m_knownWindows.contains(window) || m_windows.contains(window))
+    if (!window || !m_knownWindows.contains(window) || m_creationOrder.contains(window))
         return;
 
+    window->setMinimized(false);
     m_windows.append(window);
     m_creationOrder.append(window);
     activate(window);
@@ -112,15 +114,19 @@ void WindowManager::mapWindow(Window *window)
 
 void WindowManager::unmapWindow(Window *window)
 {
-    if (!window || !m_windows.removeOne(window))
+    if (!window)
         return;
 
-    m_creationOrder.removeOne(window);
+    const bool wasVisible = m_windows.removeOne(window);
+    const bool wasListed = m_creationOrder.removeOne(window);
+    if (!wasVisible && !wasListed)
+        return;
 
     if (m_grabWindow == window)
         cancelInteraction();
 
-    m_damage |= QRegion(window->frameRect());
+    if (wasVisible)
+        m_damage |= QRegion(window->frameRect());
 
     if (m_activeWindow == window) {
         m_activeWindow = nullptr;
@@ -226,6 +232,12 @@ Window *WindowManager::activeWindow() const
 
 void WindowManager::activate(Window *window)
 {
+    if (window && window->isMinimized()) {
+        window->setMinimized(false);
+        if (!m_windows.contains(window))
+            m_windows.append(window);
+    }
+
     raise(window);
 
     if (m_activeWindow == window)
@@ -243,6 +255,40 @@ void WindowManager::activate(Window *window)
 
     emit keyboardFocusRequested(window ? window->view() : nullptr);
     emit activeWindowChanged(window);
+    emit windowListChanged();
+    emit damaged();
+}
+
+void WindowManager::setMinimized(Window *window, bool minimized)
+{
+    if (!window || !m_knownWindows.contains(window) || !m_creationOrder.contains(window)
+        || window->isMinimized() == minimized) {
+        return;
+    }
+
+    if (!minimized) {
+        activate(window);
+        return;
+    }
+
+    if (m_grabWindow == window)
+        cancelInteraction();
+
+    m_damage |= QRegion(window->frameRect());
+    m_windows.removeOne(window);
+    window->setMinimized(true);
+
+    if (m_activeWindow == window) {
+        m_activeWindow = nullptr;
+        window->setActive(false);
+        if (!m_windows.isEmpty()) {
+            activate(m_windows.last());
+            return;
+        }
+        emit keyboardFocusRequested(nullptr);
+        emit activeWindowChanged(nullptr);
+    }
+
     emit windowListChanged();
     emit damaged();
 }
@@ -452,7 +498,8 @@ void WindowManager::updateForFrame()
     placePendingWindows();
     updatePopupPositions();
 
-    for (Window *window : std::as_const(m_windows))
+    // Minimized windows still need the configure that removes activation.
+    for (Window *window : std::as_const(m_creationOrder))
         window->flushConfigure();
 }
 

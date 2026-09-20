@@ -19,7 +19,7 @@ XdgShellSurface::XdgShellSurface(QWaylandXdgToplevel *toplevel, QObject *parent)
     connect(m_toplevel, &QWaylandXdgToplevel::unsetMaximized, this, [this] { emit maximizeRequested(false); });
     connect(m_toplevel, &QWaylandXdgToplevel::setFullscreen, this, [this] { emit stateRequestUnhandled(); });
     connect(m_toplevel, &QWaylandXdgToplevel::unsetFullscreen, this, [this] { emit stateRequestUnhandled(); });
-    connect(m_toplevel, &QWaylandXdgToplevel::setMinimized, this, [this] { emit stateRequestUnhandled(); });
+    connect(m_toplevel, &QWaylandXdgToplevel::setMinimized, this, &ShellSurface::minimizeRequested);
 
     if (QWaylandSurface *waylandSurface = surface()) {
         // QWaylandSurface outlives its wl_surface resource.  Watching QObject

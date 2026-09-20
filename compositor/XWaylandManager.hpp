@@ -45,6 +45,7 @@ public:
 
     void configure(const QSize &size, bool active, bool maximized, bool resizing) override;
     void setWindowPosition(const QPoint &position) override;
+    void setMinimized(bool minimized) override;
     void requestClose() override;
 
     //! Called by the manager when X told it something changed.
@@ -94,6 +95,7 @@ public:
     void focusWindow(xcb_window_t window);
     void closeWindow(xcb_window_t window);
     void setMaximizedState(xcb_window_t window, bool maximized);
+    void setMinimizedState(xcb_window_t window, bool minimized);
 
 private:
     enum Atom {

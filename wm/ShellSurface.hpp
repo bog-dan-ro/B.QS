@@ -57,6 +57,8 @@ public:
      * is entitled to know, and menus place themselves relative to it.
      */
     virtual void setWindowPosition(const QPoint &position) { Q_UNUSED(position); }
+    //! Reflect a compositor-side minimise/restore decision in the client protocol.
+    virtual void setMinimized(bool minimized) { Q_UNUSED(minimized); }
     virtual void requestClose() = 0;
 
 Q_SIGNALS:
@@ -70,7 +72,8 @@ Q_SIGNALS:
     void moveRequested();
     void resizeRequested(Qt::Edges edges);
     void maximizeRequested(bool maximized);
-    //! Fullscreen and minimise are answered, not honoured, before Phase 6.
+    void minimizeRequested();
+    //! Fullscreen is answered, not honoured, before Phase 6.
     void stateRequestUnhandled();
 };
 

@@ -151,6 +151,20 @@ void Window::setMaximized(bool maximized, const QRect &availableFrameRect)
     emit damaged();
 }
 
+bool Window::isMinimized() const
+{
+    return m_minimized;
+}
+
+void Window::setMinimized(bool minimized)
+{
+    if (m_minimized == minimized)
+        return;
+
+    m_minimized = minimized;
+    m_shellSurface->setMinimized(minimized);
+}
+
 bool Window::isInteractive() const
 {
     return m_interactive;

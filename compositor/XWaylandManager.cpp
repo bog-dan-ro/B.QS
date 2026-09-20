@@ -59,6 +59,7 @@ bool debugEnabled()
 
 constexpr quint32 kWithdrawnState = 0;
 constexpr quint32 kNormalState = 1;
+constexpr quint32 kIconicState = 3;
 
 //! _NET_WM_STATE actions.
 constexpr quint32 kStateRemove = 0;
@@ -134,6 +135,11 @@ void XShellSurface::setWindowPosition(const QPoint &position)
     m_position = position;
     if (!m_configuredSize.isEmpty())
         m_manager->resizeWindow(m_window, m_position, m_configuredSize);
+}
+
+void XShellSurface::setMinimized(bool minimized)
+{
+    m_manager->setMinimizedState(m_window, minimized);
 }
 
 void XShellSurface::requestClose()
@@ -500,6 +506,20 @@ void XWaylandManager::handleClientMessage(xcb_client_message_event_t *event)
         return;
     }
 
+    if (event->type == m_atoms[WmChangeState] && event->data.data32[0] == kIconicState) {
+        XWindow *entry = m_windows.value(event->window);
+        if (entry && entry->managedWindow)
+            m_windowManager->setMinimized(entry->managedWindow, true);
+        return;
+    }
+
+    if (event->type == m_atoms[NetActiveWindow]) {
+        XWindow *entry = m_windows.value(event->window);
+        if (entry && entry->managedWindow)
+            m_windowManager->activate(entry->managedWindow);
+        return;
+    }
+
     if (event->type == m_atoms[NetWmState]) {
         XWindow *entry = m_windows.value(event->window);
         if (!entry || !entry->managedWindow)
@@ -773,6 +793,15 @@ void XWaylandManager::setMaximizedState(xcb_window_t window, bool maximized)
     } else {
         xcb_delete_property(m_connection, window, m_atoms[NetWmState]);
     }
+}
+
+void XWaylandManager::setMinimizedState(xcb_window_t window, bool minimized)
+{
+    if (!m_connection)
+        return;
+
+    setWmState(window, minimized ? kIconicState : kNormalState);
+    xcb_flush(m_connection);
 }
 
 } // namespace bqs

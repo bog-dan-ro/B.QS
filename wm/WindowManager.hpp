@@ -84,6 +84,7 @@ public:
 
     Window *activeWindow() const;
     void activate(Window *window);
+    void setMinimized(Window *window, bool minimized);
     void raise(Window *window);
 
     Hit hitTest(const QPoint &position) const;

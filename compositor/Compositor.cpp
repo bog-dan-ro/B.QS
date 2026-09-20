@@ -22,6 +22,8 @@
 #include <QWaylandSeat>
 
 #include <QtWaylandCompositor/private/qwaylandkeyboard_p.h>
+
+#include <drm_fourcc.h>
 #include <QWaylandSurface>
 #include <QWaylandXdgDecorationManagerV1>
 #include <QWaylandXdgOutputV1>
@@ -31,6 +33,60 @@
 #include <wayland-server-core.h>
 
 namespace bqs {
+
+namespace {
+
+/*
+ * The X in a DRM FourCC is the whole point: XRGB8888 has the same bytes as
+ * ARGB8888 and no alpha channel, so a buffer in such a format is opaque
+ * whatever those bits hold.  Only formats B.QS actually offers are listed; an
+ * unknown one answers "not proved", which is the safe way round.
+ */
+bool formatIsOpaque(quint32 fourcc)
+{
+    switch (fourcc) {
+    case DRM_FORMAT_XRGB8888:
+    case DRM_FORMAT_XBGR8888:
+    case DRM_FORMAT_RGBX8888:
+    case DRM_FORMAT_BGRX8888:
+    case DRM_FORMAT_XRGB2101010:
+    case DRM_FORMAT_XBGR2101010:
+    case DRM_FORMAT_RGB565:
+    case DRM_FORMAT_BGR565:
+    case DRM_FORMAT_RGB888:
+    case DRM_FORMAT_BGR888:
+        return true;
+    default:
+        return false;
+    }
+}
+
+/*
+ * Is every pixel this view presents opaque?
+ *
+ * An ACCELERATED client's buffer is the one whose opacity is worth proving: a
+ * fullscreen game's frame is opaque, and proving it is what lets this frame
+ * skip the desktop, every other window and the shell.  SurfaceView cannot
+ * answer for such a buffer, so the answer lives here, where the dma-buf
+ * description B.QS kept when it created the buffer is in reach.
+ */
+bool viewIsOpaque(SurfaceView *view)
+{
+    if (!view || !view->hasContent())
+        return false;
+
+    const QWaylandBufferRef buffer = view->currentBuffer();
+    if (buffer.hasContent() && !buffer.isSharedMemory()) {
+        struct ::wl_resource *resource = const_cast<QWaylandBufferRef &>(buffer).wl_buffer();
+        const platform::DmabufDescription *description = LinuxDmabuf::descriptionFor(resource);
+
+        return description && formatIsOpaque(description->format);
+    }
+    return view->isOpaque();
+}
+
+} // namespace
+
 namespace {
 
 /*!
@@ -288,7 +344,7 @@ void Compositor::render(Gl13Renderer *renderer, const QSize &logicalSize, qreal 
         wm::Window *window = *it;
         if (!window->view()->hasContent())
             continue;
-        if (window->isFullscreen() && window->view()->isOpaque()
+        if (window->isFullscreen() && viewIsOpaque(window->view())
             && (window->clientRect() & window->presentationRect()).contains(outputRect))
             exclusive = window;
         break;
@@ -316,7 +372,7 @@ void Compositor::render(Gl13Renderer *renderer, const QSize &logicalSize, qreal 
 
         QRegion opaque = (QRegion(window->bodyRect()) - QRegion(window->clientRect()))
                 | QRegion(window->tabRect());
-        if (window->view()->isOpaque())
+        if (viewIsOpaque(window->view()))
             opaque |= QRegion(window->clientRect() & window->presentationRect());
         covered |= opaque;
     }

@@ -68,8 +68,15 @@ bool SurfaceView::isOpaque()
     if (!buffer.hasContent())
         return false;
     if (!buffer.isSharedMemory()) {
-        // An imported GPU buffer's format is not exposed here; claiming nothing
-        // only costs a little fill.
+        /*
+         * QWaylandBufferRef does not expose an imported buffer's format, and
+         * this class cannot reach the one that does: LinuxDmabuf pulls in
+         * generated protocol headers that the shell-services test build does
+         * not have.  The compositor answers it instead, from the dma-buf
+         * description it holds for every buffer it created -- see
+         * viewIsOpaque() in Compositor.cpp.  Saying "not proved" here is the
+         * safe direction.
+         */
         return false;
     }
 

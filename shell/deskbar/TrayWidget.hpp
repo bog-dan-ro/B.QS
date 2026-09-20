@@ -22,6 +22,7 @@ public:
     void setOrientation(Qt::Orientation orientation);
 
 Q_SIGNALS:
+    void statusItemActivated(bqs::shell::StatusNotifierItemProxy *item);
     void statusMenuRequested(bqs::shell::StatusNotifierItemProxy *item, const QPoint &globalPosition);
     void statusToolTipRequested(bqs::shell::StatusNotifierItemProxy *item, const QPoint &globalPosition);
     void statusToolTipHidden();

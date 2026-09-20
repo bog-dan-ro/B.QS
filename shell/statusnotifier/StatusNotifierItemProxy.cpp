@@ -3,8 +3,10 @@
 #include "shell/statusnotifier/DBusMenuModel.hpp"
 
 #include <QDBusConnection>
+#include <QDBusConnectionInterface>
 #include <QDBusPendingCallWatcher>
 #include <QDBusPendingReply>
+#include <QDBusReply>
 #include <QDBusVariant>
 #include <QDir>
 #include <QFileInfo>
@@ -39,6 +41,11 @@ StatusNotifierItemProxy::StatusNotifierItemProxy(const StatusNotifierAddress &ad
 {
     registerStatusNotifierTypes();
     QDBusConnection bus = QDBusConnection::sessionBus();
+    if (QDBusConnectionInterface *interface = bus.interface()) {
+        const QDBusReply<uint> processId = interface->servicePid(address.service);
+        if (processId.isValid())
+            m_processId = processId.value();
+    }
     for (const QString &signal :
          { QStringLiteral("NewTitle"), QStringLiteral("NewIcon"), QStringLiteral("NewAttentionIcon"),
            QStringLiteral("NewOverlayIcon"), QStringLiteral("NewToolTip"), QStringLiteral("NewIconThemePath"),
@@ -77,6 +84,11 @@ QString StatusNotifierItemProxy::status() const
 QString StatusNotifierItemProxy::category() const
 {
     return m_category;
+}
+
+qint64 StatusNotifierItemProxy::processId() const
+{
+    return m_processId;
 }
 
 QIcon StatusNotifierItemProxy::icon() const

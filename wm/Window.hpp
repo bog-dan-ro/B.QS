@@ -38,6 +38,7 @@ public:
     ShellSurface *shellSurface() const;
     QString title() const;
     QString applicationId() const;
+    qint64 processId() const;
 
     QPoint position() const;
     void setPosition(const QPoint &position);

@@ -29,6 +29,7 @@ public:
     virtual QWaylandSurface *surface() const = 0;
     virtual QString title() const = 0;
     virtual QString applicationId() const { return {}; }
+    virtual qint64 processId() const { return 0; }
     //! Whether the role currently has a buffer and belongs in the visible window stack.
     virtual bool isMapped() const { return true; }
     //! The visible window inside the committed surface.

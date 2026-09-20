@@ -18,6 +18,7 @@ public:
     QSize sizeHint() const override;
 
 Q_SIGNALS:
+    void activated(bqs::shell::StatusNotifierItemProxy *item);
     void menuRequested(bqs::shell::StatusNotifierItemProxy *item, const QPoint &globalPosition);
     void toolTipRequested(bqs::shell::StatusNotifierItemProxy *item, const QPoint &globalPosition);
     void toolTipHidden();

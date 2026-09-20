@@ -79,10 +79,12 @@ void StatusNotifierWidget::mouseReleaseEvent(QMouseEvent *event)
     m_pressedButton = Qt::NoButton;
     const QPoint global = event->globalPosition().toPoint();
     if (event->button() == Qt::LeftButton) {
-        if (m_item->itemIsMenu() || !m_item->menuPath().path().isEmpty())
+        if (m_item->itemIsMenu())
             emit menuRequested(m_item, global);
-        else
+        else {
+            emit activated(m_item);
             m_item->activate(global);
+        }
     } else if (event->button() == Qt::MiddleButton) {
         m_item->secondaryActivate(global);
     } else if (event->button() == Qt::RightButton) {

@@ -30,6 +30,7 @@ public:
 Q_SIGNALS:
     void logoClicked();
     void applicationActivated(const QString &applicationId);
+    void statusItemActivated(bqs::shell::StatusNotifierItemProxy *item);
     void statusMenuRequested(bqs::shell::StatusNotifierItemProxy *item, const QPoint &globalPosition);
     void statusToolTipRequested(bqs::shell::StatusNotifierItemProxy *item, const QPoint &globalPosition);
     void statusToolTipHidden();

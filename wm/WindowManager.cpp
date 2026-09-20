@@ -277,6 +277,21 @@ void WindowManager::activate(Window *window)
     emit damaged();
 }
 
+bool WindowManager::activateMinimizedForProcess(qint64 processId)
+{
+    if (processId <= 0)
+        return false;
+
+    for (auto it = m_creationOrder.crbegin(); it != m_creationOrder.crend(); ++it) {
+        Window *window = *it;
+        if (window->isMinimized() && window->processId() == processId) {
+            activate(window);
+            return true;
+        }
+    }
+    return false;
+}
+
 void WindowManager::setMinimized(Window *window, bool minimized)
 {
     if (!window || !m_knownWindows.contains(window) || !m_creationOrder.contains(window)

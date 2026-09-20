@@ -18,6 +18,7 @@ public:
     QWaylandSurface *surface() const override;
     QString title() const override;
     QString applicationId() const override;
+    qint64 processId() const override;
     bool isMapped() const override;
     QRect windowGeometry() const override;
     QSize minimumSize() const override;

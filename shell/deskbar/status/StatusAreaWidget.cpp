@@ -30,6 +30,7 @@ void StatusAreaWidget::addItem(StatusNotifierItemProxy *item)
     if (m_widgets.contains(item))
         return;
     auto *widget = new StatusNotifierWidget(item, this);
+    connect(widget, &StatusNotifierWidget::activated, this, &StatusAreaWidget::itemActivated);
     connect(widget, &StatusNotifierWidget::menuRequested, this, &StatusAreaWidget::menuRequested);
     connect(widget, &StatusNotifierWidget::toolTipRequested, this, &StatusAreaWidget::toolTipRequested);
     connect(widget, &StatusNotifierWidget::toolTipHidden, this, &StatusAreaWidget::toolTipHidden);

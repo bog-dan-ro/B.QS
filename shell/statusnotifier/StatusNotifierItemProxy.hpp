@@ -22,6 +22,7 @@ public:
     QString title() const;
     QString status() const;
     QString category() const;
+    qint64 processId() const;
 
     QIcon icon() const;
     QIcon attentionIcon() const;
@@ -63,6 +64,7 @@ private:
     QString m_title;
     QString m_status;
     QString m_category;
+    qint64 m_processId = 0;
     QString m_iconName;
     QString m_attentionIconName;
     QString m_overlayIconName;

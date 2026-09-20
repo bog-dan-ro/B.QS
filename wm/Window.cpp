@@ -56,6 +56,11 @@ QString Window::applicationId() const
     return m_shellSurface->applicationId();
 }
 
+qint64 Window::processId() const
+{
+    return m_shellSurface->processId();
+}
+
 QPoint Window::position() const
 {
     return m_position;

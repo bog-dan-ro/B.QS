@@ -75,6 +75,10 @@ Shell::Shell(wm::WindowManager *windowManager, const QString &waylandSocket, QOb
             }
         }
     });
+    connect(m_deskbar, &Deskbar::statusItemActivated, this, [this](StatusNotifierItemProxy *item) {
+        if (item)
+            m_windowManager->activateMinimizedForProcess(item->processId());
+    });
     connect(m_deskbar, &Deskbar::statusMenuRequested, this, &Shell::openStatusMenu);
     connect(m_deskbar, &Deskbar::statusToolTipRequested, this, &Shell::showStatusToolTip);
     connect(m_deskbar, &Deskbar::statusToolTipHidden, this, &Shell::hideStatusToolTip);

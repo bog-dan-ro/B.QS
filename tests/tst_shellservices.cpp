@@ -8,6 +8,7 @@
 #include "shell/deskbar/DeskbarButton.hpp"
 #include "shell/deskbar/RunningAppWidget.hpp"
 #include "shell/deskbar/TrayWidget.hpp"
+#include "shell/deskbar/status/StatusNotifierWidget.hpp"
 #include "shell/statusnotifier/DBusMenuModel.hpp"
 #include "shell/statusnotifier/StatusNotifierTypes.hpp"
 #include "shell/statusnotifier/StatusNotifierItemProxy.hpp"
@@ -142,6 +143,7 @@ public:
     QWaylandSurface *surface() const override { return nullptr; }
     QString title() const override { return QStringLiteral("Fake window"); }
     QString applicationId() const override { return QStringLiteral("org.example.Fake"); }
+    qint64 processId() const override { return m_processId; }
     bool isMapped() const override { return m_mapped; }
     QRect windowGeometry() const override { return QRect(0, 0, 320, 200); }
     void configure(const QSize &, bool, bool, bool, bool) override { }
@@ -156,12 +158,14 @@ public:
     }
 
     void setMappedSilently(bool mapped) { m_mapped = mapped; }
+    void setProcessId(qint64 processId) { m_processId = processId; }
 
     void requestMinimize() { emit minimizeRequested(); }
     void closeRole() { emit closed(); }
 
 private:
     bool m_mapped = true;
+    qint64 m_processId = 0;
 };
 
 class ShellServicesTest final : public QObject
@@ -326,6 +330,7 @@ void ShellServicesTest::watcherLifecycle()
     QTRY_COMPARE(ready.count(), 1);
     QCOMPARE(proxy.id(), QStringLiteral("bqs-test-item"));
     QCOMPARE(proxy.title(), QStringLiteral("B.QS test item"));
+    QCOMPARE(proxy.processId(), QCoreApplication::applicationPid());
     QVERIFY(!proxy.icon().isNull());
     QVERIFY(!proxy.toolTipIcon().isNull());
     QCOMPARE(proxy.toolTipTitle(), QStringLiteral("Test tooltip"));
@@ -356,6 +361,13 @@ void ShellServicesTest::watcherLifecycle()
     QTRY_COMPARE(scrolled.count(), 1);
     QCOMPARE(activated.first(), QVariantList({ 11, 12 }));
     QCOMPARE(scrolled.first(), QVariantList({ 120, QStringLiteral("vertical") }));
+
+    StatusNotifierWidget statusWidget(&proxy);
+    statusWidget.resize(statusWidget.sizeHint());
+    QSignalSpy itemActivated(&statusWidget, &StatusNotifierWidget::activated);
+    QTest::mouseClick(&statusWidget, Qt::LeftButton, Qt::NoModifier, QPoint(10, 10));
+    QCOMPARE(itemActivated.count(), 1);
+    QTRY_COMPARE(activated.count(), 2);
 
     QSignalSpy aboutToShow(&fakeMenu, &FakeDBusMenu::aboutToShowCalled);
     QSignalSpy menuEvent(&fakeMenu, &FakeDBusMenu::eventCalled);
@@ -517,6 +529,7 @@ void ShellServicesTest::minimizedWindowLifecycle()
     bqs::wm::WindowManager manager(&decoration);
     auto *firstSurface = new FakeShellSurface;
     auto *secondSurface = new FakeShellSurface;
+    secondSurface->setProcessId(4242);
     bqs::wm::Window *first = manager.addWindow(firstSurface);
     bqs::wm::Window *second = manager.addWindow(secondSurface);
 
@@ -530,7 +543,8 @@ void ShellServicesTest::minimizedWindowLifecycle()
     QCOMPARE(manager.windowsInCreationOrder().size(), 2);
     QCOMPARE(manager.activeWindow(), first);
 
-    manager.activate(second);
+    QVERIFY(!manager.activateMinimizedForProcess(7));
+    QVERIFY(manager.activateMinimizedForProcess(4242));
     QVERIFY(!second->isMinimized());
     QCOMPARE(manager.windows().size(), 2);
     QCOMPARE(manager.windows().last(), second);

@@ -84,6 +84,7 @@ public:
 
     Window *activeWindow() const;
     void activate(Window *window);
+    bool activateMinimizedForProcess(qint64 processId);
     void setMinimized(Window *window, bool minimized);
     void raise(Window *window);
 

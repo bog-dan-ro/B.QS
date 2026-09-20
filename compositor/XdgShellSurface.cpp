@@ -1,5 +1,6 @@
 #include "compositor/XdgShellSurface.hpp"
 
+#include <QWaylandClient>
 #include <QWaylandSurface>
 
 namespace bqs {
@@ -47,6 +48,13 @@ QString XdgShellSurface::title() const
 QString XdgShellSurface::applicationId() const
 {
     return m_toplevel ? m_toplevel->appId() : QString();
+}
+
+qint64 XdgShellSurface::processId() const
+{
+    QWaylandSurface *waylandSurface = surface();
+    QWaylandClient *client = waylandSurface ? waylandSurface->client() : nullptr;
+    return client ? client->processId() : 0;
 }
 
 bool XdgShellSurface::isMapped() const

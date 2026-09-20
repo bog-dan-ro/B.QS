@@ -35,6 +35,7 @@ TrayWidget::TrayWidget(StatusNotifierManager *manager, QWidget *parent) : QWidge
     layout->addWidget(m_statusArea);
     layout->addWidget(m_clock, 1);
 
+    connect(m_statusArea, &StatusAreaWidget::itemActivated, this, &TrayWidget::statusItemActivated);
     connect(m_statusArea, &StatusAreaWidget::menuRequested, this, &TrayWidget::statusMenuRequested);
     connect(m_statusArea, &StatusAreaWidget::toolTipRequested, this, &TrayWidget::statusToolTipRequested);
     connect(m_statusArea, &StatusAreaWidget::toolTipHidden, this, &TrayWidget::statusToolTipHidden);

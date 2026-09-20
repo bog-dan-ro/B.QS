@@ -109,9 +109,13 @@ QSize XShellSurface::maximumSize() const
     return m_maximumSize;
 }
 
-void XShellSurface::configure(const QSize &size, bool active, bool maximized, bool resizing)
+void XShellSurface::configure(const QSize &size, bool active, bool maximized, bool fullscreen,
+                              bool resizing)
 {
     Q_UNUSED(resizing);
+    // An X client learns its state from _NET_WM_STATE, which XWaylandManager
+    // does not set yet, so nothing here asks a fullscreen X window to redraw.
+    Q_UNUSED(fullscreen);
 
     if (size != m_configuredSize) {
         m_configuredSize = size;

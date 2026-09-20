@@ -83,8 +83,22 @@ Window *WindowManager::addWindow(ShellSurface *shellSurface)
     connect(shellSurface, &ShellSurface::maximizeRequested, this,
             [this, window](bool maximized) { window->setMaximized(maximized, availableFrameRect()); });
     connect(shellSurface, &ShellSurface::minimizeRequested, this, [this, window] { setMinimized(window, true); });
-    // Fullscreen is a Phase 6 feature. Answering the request with a plain
-    // configure is the protocol-correct way to decline it.
+    connect(shellSurface, &ShellSurface::fullscreenRequested, this,
+            [this, window](bool fullscreen) {
+                /*
+                 * A fullscreen window has to be the front one, or the
+                 * compositor's occlusion walk finds something above it and
+                 * keeps compositing the desktop underneath -- which is the
+                 * whole cost this exists to remove.
+                 */
+                window->setFullscreen(fullscreen, QRect(QPoint(0, 0), m_outputSize));
+                if (fullscreen) {
+                    raise(window);
+                    activate(window);
+                }
+            });
+    // A state request this window manager does not implement is still answered
+    // with a plain configure, which is what the protocol asks for.
     connect(shellSurface, &ShellSurface::stateRequestUnhandled, this, [window] { window->requestConfigure(); });
 
     if (hasMappedContent(window))

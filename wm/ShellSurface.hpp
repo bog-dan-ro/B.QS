@@ -42,12 +42,13 @@ public:
      * An implementation is expected to drop a configure that would say nothing
      * new, so this can be called every frame.
      */
-    virtual void configure(const QSize &size, bool active, bool maximized, bool resizing) = 0;
+    virtual void configure(const QSize &size, bool active, bool maximized, bool fullscreen,
+                           bool resizing) = 0;
     /*!
      * Make the next configure go out even if it says nothing new.
      *
-     * A request the window manager declines - fullscreen, before the DRM/KMS
-     * backend exists - still has to be answered with a configure.
+     * A request the window manager declines still has to be answered with a
+     * configure.
      */
     virtual void forceNextConfigure() { }
     /*!
@@ -73,7 +74,8 @@ Q_SIGNALS:
     void resizeRequested(Qt::Edges edges);
     void maximizeRequested(bool maximized);
     void minimizeRequested();
-    //! Fullscreen is answered, not honoured, before Phase 6.
+    void fullscreenRequested(bool fullscreen);
+    //! A state request the window manager does not implement, answered with a plain configure.
     void stateRequestUnhandled();
 };
 

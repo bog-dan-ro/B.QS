@@ -23,7 +23,8 @@ public:
     QSize minimumSize() const override;
     QSize maximumSize() const override;
 
-    void configure(const QSize &size, bool active, bool maximized, bool resizing) override;
+    void configure(const QSize &size, bool active, bool maximized, bool fullscreen,
+                   bool resizing) override;
     void forceNextConfigure() override;
     void requestClose() override;
 

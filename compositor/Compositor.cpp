@@ -265,10 +265,41 @@ void Compositor::render(Gl13Renderer *renderer, const QSize &logicalSize, qreal 
      * client buffer without an alpha channel.
      */
     const QList<shell::Shell::Layer> layers = m_shell->layers();
+
+    /*
+     * A FULLSCREEN CLIENT GETS THE GLASS TO ITSELF.
+     *
+     * When the front window is fullscreen, opaque and covers the output, every
+     * other thing this function would draw is invisible: the desktop, the
+     * windows behind it, its own decoration, and the shell -- the Deskbar
+     * included, which is otherwise composited above everything the way it is
+     * always reachable in BeOS.  Drawing them costs CPU in this process and
+     * fill rate the game is competing for, and none of it reaches the screen.
+     *
+     * The proof has to be about pixels, not about the state flag: `opaque`
+     * means a buffer with no alpha channel, and `contains` means the presented
+     * rectangle really does cover the output.  A fullscreen window that has not
+     * committed a buffer that large yet -- the frame between the configure and
+     * the client catching up -- fails that test and takes the ordinary path, so
+     * the desktop still fills what the buffer does not.
+     */
+    wm::Window *exclusive = nullptr;
+    for (auto it = windows.crbegin(); it != windows.crend(); ++it) {
+        wm::Window *window = *it;
+        if (!window->view()->hasContent())
+            continue;
+        if (window->isFullscreen() && window->view()->isOpaque()
+            && (window->clientRect() & window->presentationRect()).contains(outputRect))
+            exclusive = window;
+        break;
+    }
+
     QRegion covered;
-    for (const shell::Shell::Layer &layer : layers) {
-        if (layer.opaque)
-            covered |= QRegion(layer.geometry);
+    if (!exclusive) {
+        for (const shell::Shell::Layer &layer : layers) {
+            if (layer.opaque)
+                covered |= QRegion(layer.geometry);
+        }
     }
 
     QList<wm::Window *> visible;
@@ -290,7 +321,28 @@ void Compositor::render(Gl13Renderer *renderer, const QSize &logicalSize, qreal 
         covered |= opaque;
     }
 
-    renderer->beginFrame(logicalSize, devicePixelRatio, m_shell->desktopColor(), repaint);
+    renderer->beginFrame(logicalSize, devicePixelRatio, m_shell->desktopColor(), repaint,
+                         exclusive == nullptr);
+
+    if (exclusive) {
+        renderer->setClip(exclusive->clientRect());
+        renderer->drawSurface(exclusive->view(),
+                              QRect(exclusive->surfaceOrigin(),
+                                    exclusive->view()->surface()->destinationSize()),
+                              exclusive->view()->surface()->sourceGeometry());
+        renderer->clearClip();
+        // A popup belongs to the window that opened it and is drawn above it --
+        // a game's own menu must not vanish because the game went fullscreen.
+        // The shell and everything behind still do not run.
+        for (SurfaceView *popup : m_windowManager->popups()) {
+            if (popup->hasContent())
+                renderer->drawSurface(popup, popup->surfaceRect(), popup->surface()->sourceGeometry());
+        }
+        renderer->endFrame();
+        if (m_output)
+            m_output->sendFrameCallbacks();
+        return;
+    }
 
     for (wm::Window *window : std::as_const(visible)) {
         SurfaceView *view = window->view();

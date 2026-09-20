@@ -57,8 +57,14 @@ public:
      * \a repaint is the region this frame is allowed to touch, in logical
      * output coordinates. An empty region draws nothing.
      */
+    /*!
+     * \a clearBackdrop false when the caller will cover every repainted pixel
+     * itself -- a fullscreen client.  The backdrop clear is not free on this
+     * hardware: a colour clear arms the fast-clear tag plane, which the first
+     * draw then has to materialize.
+     */
     void beginFrame(const QSize &logicalSize, qreal devicePixelRatio, const QColor &clearColor,
-                    const QRegion &repaint);
+                    const QRegion &repaint, bool clearBackdrop = true);
     void endFrame();
 
     void setClip(const QRect &rect);

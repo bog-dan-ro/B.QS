@@ -144,7 +144,7 @@ public:
     QString applicationId() const override { return QStringLiteral("org.example.Fake"); }
     bool isMapped() const override { return m_mapped; }
     QRect windowGeometry() const override { return QRect(0, 0, 320, 200); }
-    void configure(const QSize &, bool, bool, bool) override { }
+    void configure(const QSize &, bool, bool, bool, bool) override { }
     void requestClose() override { }
 
     void setMapped(bool mapped)

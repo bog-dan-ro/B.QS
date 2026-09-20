@@ -43,7 +43,8 @@ public:
     QSize minimumSize() const override;
     QSize maximumSize() const override;
 
-    void configure(const QSize &size, bool active, bool maximized, bool resizing) override;
+    void configure(const QSize &size, bool active, bool maximized, bool fullscreen,
+                   bool resizing) override;
     void setWindowPosition(const QPoint &position) override;
     void setMinimized(bool minimized) override;
     void requestClose() override;

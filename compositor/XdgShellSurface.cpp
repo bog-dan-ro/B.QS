@@ -17,8 +17,10 @@ XdgShellSurface::XdgShellSurface(QWaylandXdgToplevel *toplevel, QObject *parent)
             [this](QWaylandSeat *, Qt::Edges edges) { emit resizeRequested(edges); });
     connect(m_toplevel, &QWaylandXdgToplevel::setMaximized, this, [this] { emit maximizeRequested(true); });
     connect(m_toplevel, &QWaylandXdgToplevel::unsetMaximized, this, [this] { emit maximizeRequested(false); });
-    connect(m_toplevel, &QWaylandXdgToplevel::setFullscreen, this, [this] { emit stateRequestUnhandled(); });
-    connect(m_toplevel, &QWaylandXdgToplevel::unsetFullscreen, this, [this] { emit stateRequestUnhandled(); });
+    connect(m_toplevel, &QWaylandXdgToplevel::setFullscreen, this,
+            [this](QWaylandOutput *) { emit fullscreenRequested(true); });
+    connect(m_toplevel, &QWaylandXdgToplevel::unsetFullscreen, this,
+            [this] { emit fullscreenRequested(false); });
     connect(m_toplevel, &QWaylandXdgToplevel::setMinimized, this, &ShellSurface::minimizeRequested);
 
     if (QWaylandSurface *waylandSurface = surface()) {
@@ -70,7 +72,8 @@ QSize XdgShellSurface::maximumSize() const
     return m_toplevel ? m_toplevel->maxSize() : QSize();
 }
 
-void XdgShellSurface::configure(const QSize &size, bool active, bool maximized, bool resizing)
+void XdgShellSurface::configure(const QSize &size, bool active, bool maximized, bool fullscreen,
+                                bool resizing)
 {
     if (!m_toplevel || size.isEmpty())
         return;
@@ -80,6 +83,14 @@ void XdgShellSurface::configure(const QSize &size, bool active, bool maximized, 
         states.append(QWaylandXdgToplevel::ActivatedState);
     if (maximized)
         states.append(QWaylandXdgToplevel::MaximizedState);
+    /*
+     * The fullscreen state is not decoration: a client reads it to decide
+     * whether to draw its own, and a game reads it to know the size it was
+     * given IS the output.  Sending the size without the state leaves a
+     * toolkit drawing a title bar over its own fullscreen content.
+     */
+    if (fullscreen)
+        states.append(QWaylandXdgToplevel::FullscreenState);
     if (resizing)
         states.append(QWaylandXdgToplevel::ResizingState);
 

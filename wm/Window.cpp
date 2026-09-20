@@ -91,17 +91,26 @@ QRect Window::clientRect() const
 
 QRect Window::frameRect() const
 {
+    // A fullscreen window IS its client area: no border to draw, and nothing
+    // outside the buffer for the compositor to have to fill.
+    if (m_fullscreen)
+        return clientRect();
     return m_decoration->frameRect(clientRect());
 }
 
 QRect Window::bodyRect() const
 {
     const QRect frame = frameRect();
+    if (m_fullscreen)
+        return frame;
     return QRect(QPoint(frame.left(), frame.top() + m_decoration->tabHeight()), frame.bottomRight());
 }
 
 QRect Window::tabRect() const
 {
+    if (m_fullscreen)
+        return {};
+
     const QRect client = clientRect();
     const QString currentTitle = title();
     if (m_tabRect.isNull() || m_tabRectClient != client || m_tabRectTitle != currentTitle) {
@@ -148,6 +157,36 @@ void Window::setMaximized(bool maximized, const QRect &availableFrameRect)
         setPosition(m_restoreRect.topLeft());
         setTargetSize(m_restoreRect.size());
     }
+    emit damaged();
+}
+
+bool Window::isFullscreen() const
+{
+    return m_fullscreen;
+}
+
+void Window::setFullscreen(bool fullscreen, const QRect &outputRect)
+{
+    if (m_fullscreen == fullscreen)
+        return;
+
+    const QRect previousFrame = frameRect();
+    m_fullscreen = fullscreen;
+    if (fullscreen) {
+        m_fullscreenRestoreRect = clientRect();
+        setPosition(outputRect.topLeft());
+        setTargetSize(outputRect.size());
+    } else if (m_fullscreenRestoreRect.isValid()) {
+        setPosition(m_fullscreenRestoreRect.topLeft());
+        setTargetSize(m_fullscreenRestoreRect.size());
+    }
+    // The decoration appears or disappears, which is frame damage even when the
+    // client rectangle happens not to move.
+    m_frameDamage |= QRegion(previousFrame) | QRegion(frameRect());
+    invalidateTab();
+    // A client that is already at the output size gets no new size in the
+    // configure, and would then never be told it is fullscreen.
+    m_shellSurface->forceNextConfigure();
     emit damaged();
 }
 
@@ -235,7 +274,7 @@ void Window::flushConfigure()
     if (m_size.isEmpty())
         return;
 
-    m_shellSurface->configure(m_size, m_active, m_maximized, m_interactive);
+    m_shellSurface->configure(m_size, m_active, m_maximized, m_fullscreen, m_interactive);
 }
 
 bool Window::isPlaced() const

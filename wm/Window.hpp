@@ -59,6 +59,17 @@ public:
     bool isMaximized() const;
     void setMaximized(bool maximized, const QRect &availableFrameRect);
 
+    bool isFullscreen() const;
+    /*!
+     * Give the window the whole output, or give it back what it had.
+     *
+     * A fullscreen window has no decoration at all -- no border, no tab -- so
+     * frameRect(), bodyRect() and tabRect() collapse onto clientRect(), and the
+     * compositor can then prove that one opaque buffer covers the output and
+     * draw nothing else for that frame.
+     */
+    void setFullscreen(bool fullscreen, const QRect &outputRect);
+
     bool isMinimized() const;
     void setMinimized(bool minimized);
 
@@ -121,10 +132,15 @@ private:
     QPoint m_position;
     QSize m_size;
     QRect m_restoreRect;
+    // Fullscreen keeps its own restore geometry: a window may be maximized
+    // first and has to come back to the maximized frame, not to the geometry
+    // maximising had already saved.
+    QRect m_fullscreenRestoreRect;
 
     bool m_active = false;
     bool m_placed = false;
     bool m_maximized = false;
+    bool m_fullscreen = false;
     bool m_minimized = false;
     bool m_interactive = false;
     Qt::Edges m_resizeEdges;

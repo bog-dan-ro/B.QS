@@ -71,13 +71,26 @@ export XDG_RUNTIME_DIR
 : "${QT_STYLE_OVERRIDE:=BQS}"
 export QT_STYLE_OVERRIDE
 
-# SDL 2/3 env vars
+# SDL 2/3: speak Wayland rather than going through XWayland.
 SDL_VIDEODRIVER=wayland
 export SDL_VIDEODRIVER
 SDL_VIDEO_DRIVER=wayland
 export SDL_VIDEO_DRIVER
-SDL_VIDEO_WAYLAND_MODE_EMULATION=0
-export SDL_VIDEO_WAYLAND_MODE_EMULATION
+#
+# SDL_VIDEO_WAYLAND_MODE_EMULATION is deliberately NOT set.
+#
+# It was set to 0 here, and it did nothing: SDL's mode emulation is built on
+# wp_viewporter, B.QS does not advertise that protocol, and SDL therefore turns
+# the path off by itself -- it still logs "Display scaling requires the missing
+# 'wp_viewporter' protocol: disabling" whether or not this variable is set, as
+# measured on 2026-09-20.
+#
+# It would stop being harmless the moment B.QS offers wp_viewporter, because
+# mode emulation is then exactly the feature we want: a game renders at its own
+# resolution -- 640x480 rather than the whole desktop -- and asks the compositor
+# to scale, which is how a Wayland client gets a small, fast render target
+# without a hardware mode switch.  A stale 0 here would silently defeat that,
+# and nothing would point at this file.
 
 if [ "$nested" = 1 ]; then
 	exec bqs "$@"

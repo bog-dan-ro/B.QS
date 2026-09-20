@@ -199,6 +199,7 @@ void WindowManager::removePopup(SurfaceView *view)
 
     m_damage |= QRegion(view->surfaceRect());
     m_popupShells.remove(view);
+    m_popupGrabs.remove(view);
     view->deleteLater();
     emit damaged();
 }
@@ -281,6 +282,54 @@ WindowManager::Hit WindowManager::hitTest(const QPoint &position) const
     }
 
     return {};
+}
+
+void WindowManager::registerPopupGrab(wl_client *client)
+{
+    if (!client)
+        return;
+
+    // The grab request immediately follows get_popup, so the newest unmatched
+    // xdg popup belonging to this client is the one taking the grab.
+    for (auto it = m_popups.crbegin(); it != m_popups.crend(); ++it) {
+        SurfaceView *view = *it;
+        if (m_popupGrabs.contains(view) || !m_popupShells.contains(view) || !view->surface())
+            continue;
+        if (view->surface()->waylandClient() == client) {
+            m_popupGrabs.insert(view);
+            return;
+        }
+    }
+}
+
+bool WindowManager::dismissPopupGrabAt(const QPoint &position, bool compositorTarget)
+{
+    SurfaceView *grabView = nullptr;
+    QWaylandXdgPopup *grabPopup = nullptr;
+
+    for (auto it = m_popups.crbegin(); it != m_popups.crend(); ++it) {
+        SurfaceView *view = *it;
+        QWaylandXdgPopup *popup = m_popupShells.value(view);
+        if (!popup || !m_popupGrabs.contains(view) || !view->hasContent())
+            continue;
+        grabView = view;
+        grabPopup = popup;
+        break;
+    }
+
+    if (!grabPopup)
+        return false;
+
+    if (!compositorTarget) {
+        const Hit target = hitTest(position);
+        if (target.view && target.view->surface() && grabView->surface()
+            && target.view->surface()->client() == grabView->surface()->client()) {
+            return false;
+        }
+    }
+
+    grabPopup->sendPopupDone();
+    return true;
 }
 
 Qt::CursorShape WindowManager::cursorShape(const QPoint &position) const

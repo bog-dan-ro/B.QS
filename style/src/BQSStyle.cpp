@@ -547,6 +547,7 @@ int BQSStyle::styleHint(StyleHint hint, const QStyleOption *option, const QWidge
     case SH_ScrollBar_Transient:
         return 0;
     case SH_ScrollBar_MiddleClickAbsolutePosition:
+    case SH_Menu_MouseTracking:
     case SH_MenuBar_MouseTracking:
     case SH_ItemView_ShowDecorationSelected:
     case SH_ScrollView_FrameOnlyAroundContents:

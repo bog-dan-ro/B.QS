@@ -35,11 +35,17 @@ void StatusAreaWidget::addItem(StatusNotifierItemProxy *item)
     connect(widget, &StatusNotifierWidget::toolTipHidden, this, &StatusAreaWidget::toolTipHidden);
     m_widgets.insert(item, widget);
     m_layout->addWidget(widget);
+    updateGeometry();
+    if (parentWidget())
+        parentWidget()->update();
 }
 
 void StatusAreaWidget::removeItem(StatusNotifierItemProxy *item)
 {
     delete m_widgets.take(item);
+    updateGeometry();
+    if (parentWidget())
+        parentWidget()->update();
 }
 
 } // namespace bqs::shell

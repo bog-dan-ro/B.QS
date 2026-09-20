@@ -11,12 +11,14 @@
 class QWaylandOutput;
 class QWaylandSeat;
 class QWaylandXdgDecorationManagerV1;
+class QWaylandXdgOutputV1;
 class QWaylandXdgPopup;
 class QWaylandXdgShell;
 class QWaylandXdgSurface;
 class QWaylandXdgToplevel;
 class QWindow;
 class QKeyEvent;
+struct wl_protocol_logger;
 
 namespace bqs {
 
@@ -114,11 +116,13 @@ private:
     QSize m_configuredOutputSize;
     int m_configuredRefreshRate = 60000;
     QWaylandOutput *m_output = nullptr;
+    QWaylandXdgOutputV1 *m_xdgOutput = nullptr;
     QWaylandXdgShell *m_xdgShell = nullptr;
     QWaylandXdgDecorationManagerV1 *m_xdgDecoration = nullptr;
     LinuxDmabuf *m_linuxDmabuf = nullptr;
     platform::XWaylandServer *m_xwaylandServer = nullptr;
     XWaylandManager *m_xwaylandManager = nullptr;
+    wl_protocol_logger *m_protocolLogger = nullptr;
     std::unique_ptr<deco::Decoration> m_decoration;
     wm::WindowManager *m_windowManager = nullptr;
     shell::Shell *m_shell = nullptr;

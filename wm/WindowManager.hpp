@@ -15,6 +15,7 @@ class QWaylandOutput;
 class QWaylandSurface;
 class QWaylandXdgPopup;
 class QWaylandXdgSurface;
+struct wl_client;
 
 namespace bqs {
 
@@ -86,6 +87,13 @@ public:
     void raise(Window *window);
 
     Hit hitTest(const QPoint &position) const;
+    //! Record the popup grab QtWaylandCompositor does not expose publicly.
+    void registerPopupGrab(wl_client *client);
+    /*!
+     * Dismiss an xdg popup grab when \a position targets another client or the
+     * compositor itself. Returns true when the press must be swallowed.
+     */
+    bool dismissPopupGrabAt(const QPoint &position, bool compositorTarget = false);
     Qt::CursorShape cursorShape(const QPoint &position) const;
 
     bool isInteracting() const;
@@ -129,6 +137,7 @@ private:
     QList<Window *> m_creationOrder;
     QSet<Window *> m_knownWindows;
     QHash<SurfaceView *, QWaylandXdgPopup *> m_popupShells;
+    QSet<SurfaceView *> m_popupGrabs;
     QList<SurfaceView *> m_popups;
     QPointer<Window> m_activeWindow;
 

@@ -28,6 +28,7 @@
 #include <QWaylandXdgShell>
 #include <QWindow>
 
+#include <wayland-server-core.h>
 
 namespace bqs {
 namespace {
@@ -73,7 +74,11 @@ Compositor::Compositor(QObject *parent)
     });
 }
 
-Compositor::~Compositor() = default;
+Compositor::~Compositor()
+{
+    if (m_protocolLogger)
+        wl_protocol_logger_destroy(m_protocolLogger);
+}
 
 void Compositor::setWindow(QWindow *window)
 {
@@ -116,6 +121,26 @@ void Compositor::initialize()
     m_windowManager->setOutput(m_output);
     QWaylandCompositor::create();
 
+    /*
+     * QWaylandXdgPopupPrivate accepts xdg_popup.grab but its handler is still
+     * unimplemented in Qt 6.10, and the public popup API does not expose the
+     * request. Observe it at the Wayland display so menus can retain their
+     * grab semantics without treating ordinary non-grabbing tooltips as modal.
+     */
+    m_protocolLogger = wl_display_add_protocol_logger(
+            display(),
+            [](void *data, wl_protocol_logger_type direction, const wl_protocol_logger_message *message) {
+                if (direction != WL_PROTOCOL_LOGGER_REQUEST || !message || !message->message
+                    || std::strcmp(message->message->name, "grab") != 0
+                    || std::strcmp(wl_resource_get_class(message->resource), "xdg_popup") != 0) {
+                    return;
+                }
+
+                auto *compositor = static_cast<Compositor *>(data);
+                compositor->m_windowManager->registerPopupGrab(wl_resource_get_client(message->resource));
+            },
+            this);
+
     m_xdgShell = new QWaylandXdgShell(this);
     connect(m_xdgShell, &QWaylandXdgShell::toplevelCreated, this, &Compositor::handleToplevelCreated);
     connect(m_xdgShell, &QWaylandXdgShell::popupCreated, this, &Compositor::handlePopupCreated);
@@ -133,9 +158,17 @@ void Compositor::initialize()
      * scale surfaces - see requirements.md.
      */
     auto *xdgOutputManager = new QWaylandXdgOutputManagerV1(this);
-    auto *xdgOutput = new QWaylandXdgOutputV1(m_output, xdgOutputManager);
-    xdgOutput->setName(QStringLiteral("BQS-1"));
-    xdgOutput->setDescription(QStringLiteral("B.QS output"));
+    m_xdgOutput = new QWaylandXdgOutputV1(m_output, xdgOutputManager);
+    /*
+     * QWaylandXdgOutputV1 has an independent logical size whose default is
+     * -1x-1.  Qt clients use it to constrain popup windows and collapse QMenus
+     * to 0x0 when it is invalid.
+     */
+    const QSize initialOutputSize = m_window ? m_window->size() * m_window->devicePixelRatio()
+                                             : m_configuredOutputSize;
+    m_xdgOutput->setLogicalSize(initialOutputSize);
+    m_xdgOutput->setName(QStringLiteral("BQS-1"));
+    m_xdgOutput->setDescription(QStringLiteral("B.QS output"));
 
     enableAcceleratedClients();
 
@@ -151,6 +184,9 @@ void Compositor::initialize()
 
 void Compositor::render(Gl13Renderer *renderer, const QSize &logicalSize, qreal devicePixelRatio)
 {
+    if (m_xdgOutput->logicalSize() != logicalSize)
+        m_xdgOutput->setLogicalSize(logicalSize);
+
     m_windowManager->setOutputSize(logicalSize);
     m_shell->setOutputSize(logicalSize);
     m_windowManager->updateForFrame();
@@ -314,6 +350,13 @@ void Compositor::setFullRepaint(bool enabled)
 
 void Compositor::handleMousePress(const QPoint &position, Qt::MouseButton button)
 {
+    if (m_windowManager->dismissPopupGrabAt(position, m_shell->coversPoint(position))) {
+        m_pointerConsumed = true;
+        m_pointerGrab = nullptr;
+        defaultSeat()->setMouseFocus(nullptr);
+        return;
+    }
+
     if (m_shell->handlePointerPress(position, button)) {
         m_pointerConsumed = true;
         m_pointerGrab = nullptr;

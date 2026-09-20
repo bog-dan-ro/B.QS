@@ -549,6 +549,31 @@ The exclusive-fullscreen path must:
 
 Mode switching is an output/backend responsibility, not an OpenGL 1.3 renderer feature.
 
+### Status — 2026-09-20
+
+Implemented, hardware-tested separately from this list:
+
+- output modes are enumerated from the connector and kept for the session;
+- a real `drmModeSetCrtc` happens when exclusive fullscreen is granted, and the
+  desktop mode is restored when it ends, when the client is unmapped, and when
+  it crashes;
+- compositor and `wl_output` state are republished at the new mode, so the
+  window manager, the shell and the client all describe the same screen;
+- a connector without the requested mode keeps the current one and the client is
+  composited fullscreen, which is this list's own fallback.
+
+**How a client asks, given that Wayland gives it no way to.**
+`xdg_toplevel::set_fullscreen` carries no size and the protocol's model is that
+the compositor hands out the output's own mode.  B.QS takes the size the client
+had **before** it asked as the mode it is asking for: SDL creates the window at
+the game's chosen resolution and only then requests fullscreen.  That is the
+SDL compatibility bridge this section anticipates, and it needs no new protocol.
+An XWayland client is not covered -- it learns state from `_NET_WM_STATE`, which
+`XWaylandManager` does not set.
+
+**Not done:** direct scanout (below), so a fullscreen client is still composited
+rather than presented.
+
 ## Direct scanout
 
 Direct scanout is likewise not part of the OpenGL 1.3 requirement. It is a DRM/KMS/output optimization.
@@ -564,6 +589,37 @@ When a surface is suitable for direct scanout, for example:
 B.QS should bypass GL composition and present the client buffer directly when the backend supports it.
 
 This is particularly important for SDL/OpenGL and GLX games.
+
+### Status — 2026-09-20: not done, and measured
+
+A fullscreen client is composited: the engine copies its render target into a
+compositor texture, and a full-screen textured quad goes into the scanout.  Two
+full-screen passes per frame that X never pays, and they are the whole of the
+remaining gap.
+
+Measured, Quake III `demo four`, 1024x768, same settings both sides:
+
+| | fps |
+|---|---|
+| X, screen pinned to the mode | 39.9 |
+| B.QS, exclusive fullscreen, composited | 24.3 |
+
+The compositor's CPU is already effectively zero during that run -- it does not
+appear in `top` -- so what is left is GPU fill, not compositor overhead.
+
+**Why the ordinary route is closed here.** A page flip to the client's own
+buffer is not available: the client renders into the kernel's private 3D target,
+and the dma-buf it exports is not a scanout-ready image -- the pixels only reach
+it through the engine copy.  Two routes remain, both kernel-side:
+
+1. one copy instead of copy-plus-quad, by having the engine write the display
+   image directly;
+2. no copy at all, by leasing the display target to the exclusive-fullscreen
+   client so it renders where the CRTC already scans out.
+
+(2) carries no new memory-safety surface as long as the KERNEL keeps building
+the target descriptor, as it does for the X server today: the client supplies no
+base, so it can write exactly the image it already owns and nothing else.
 
 ---
 

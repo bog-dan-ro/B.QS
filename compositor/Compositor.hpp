@@ -131,6 +131,10 @@ private:
     QSize m_lastOutputSize;
     quint64 m_frameCount = 0;
     bool m_forceFullRepaint = false;
+    bool m_exclusiveAnnounced = false;
+    //! The client with the pointer asked for a null cursor surface.
+    bool m_clientHidCursor = false;
+    bool m_exclusiveRefused = false;
     bool m_debugDamage = false;
     int m_fullRepaintFrames = 0;
     int m_bufferAgeBias = 0;

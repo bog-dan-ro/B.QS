@@ -91,7 +91,11 @@ Window *WindowManager::addWindow(ShellSurface *shellSurface)
                  * keeps compositing the desktop underneath -- which is the
                  * whole cost this exists to remove.
                  */
-                window->setFullscreen(fullscreen, QRect(QPoint(0, 0), m_outputSize));
+                const QRect output(QPoint(0, 0), m_outputSize);
+
+                qInfo() << "B.QS fullscreen request" << fullscreen << "for" << window->title()
+                        << "output" << output;
+                window->setFullscreen(fullscreen, output);
                 if (fullscreen) {
                     raise(window);
                     activate(window);
@@ -608,6 +612,18 @@ void WindowManager::placePendingWindows()
     for (Window *window : std::as_const(m_windows)) {
         if (window->isPlaced())
             continue;
+        /*
+         * A fullscreen window is already where it belongs.  Cascading it costs
+         * more than a cosmetic offset: the compositor only gives the output to
+         * a client whose presented rectangle CONTAINS the output, and a window
+         * nudged to (21,46) does not, so a game came up fullscreen-sized,
+         * offset, and with the desktop and the Deskbar still being composited
+         * behind it.  Mark it placed so nothing tries again later.
+         */
+        if (window->isFullscreen()) {
+            window->markPlaced();
+            continue;
+        }
 
         const QSize committed = window->committedSize();
         if (committed.isEmpty())

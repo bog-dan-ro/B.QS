@@ -345,8 +345,19 @@ void Compositor::render(Gl13Renderer *renderer, const QSize &logicalSize, qreal 
         if (!window->view()->hasContent())
             continue;
         if (window->isFullscreen() && viewIsOpaque(window->view())
-            && (window->clientRect() & window->presentationRect()).contains(outputRect))
+            && (window->clientRect() & window->presentationRect()).contains(outputRect)) {
             exclusive = window;
+        } else if (window->isFullscreen() && !m_exclusiveRefused) {
+            // A fullscreen window that does NOT get the output is the case
+            // worth explaining: from outside it looks identical to one that
+            // was never asked to go fullscreen at all.
+            m_exclusiveRefused = true;
+            qInfo() << "B.QS keeps compositing behind fullscreen" << window->title()
+                    << "opaque" << viewIsOpaque(window->view())
+                    << "client" << window->clientRect()
+                    << "presented" << window->presentationRect()
+                    << "output" << outputRect;
+        }
         break;
     }
 
@@ -381,6 +392,14 @@ void Compositor::render(Gl13Renderer *renderer, const QSize &logicalSize, qreal 
                          exclusive == nullptr);
 
     if (exclusive) {
+        // Said once, because the difference between "fullscreen" and "the
+        // compositor actually stopped drawing everything else" is invisible
+        // from outside and was worth a whole debugging session to establish.
+        if (!m_exclusiveAnnounced) {
+            m_exclusiveAnnounced = true;
+            qInfo() << "B.QS gives the output to" << exclusive->title()
+                    << "- desktop, other windows and shell are not drawn";
+        }
         renderer->setClip(exclusive->clientRect());
         renderer->drawSurface(exclusive->view(),
                               QRect(exclusive->surfaceOrigin(),
@@ -597,12 +616,40 @@ Qt::CursorShape Compositor::cursorShape(const QPoint &position) const
     if (!m_windowManager->isInteracting() && m_shell->coversPoint(position))
         return Qt::ArrowCursor;
 
+    // The client that has the pointer asked for no pointer; over its own
+    // window, and while B.QS is not dragging its frame, that is its call.
+    if (m_clientHidCursor && !m_windowManager->isInteracting()
+        && m_windowManager->hitTest(position).view)
+        return Qt::BlankCursor;
+
     return m_windowManager->cursorShape(position);
 }
 
 QWaylandSeat *Compositor::createSeat()
 {
-    return new QWaylandSeat(this, QWaylandSeat::Pointer | QWaylandSeat::Keyboard);
+    QWaylandSeat *seat = new QWaylandSeat(this, QWaylandSeat::Pointer | QWaylandSeat::Keyboard);
+
+    /*
+     * A client owns the pointer's appearance while the pointer is over it, and
+     * a null cursor surface is how it says "draw nothing".  Every fullscreen
+     * game does that -- it has its own crosshair -- and B.QS was ignoring it,
+     * so its own arrow sat on top of the game on the hardware cursor plane,
+     * which no amount of not-compositing can remove.
+     *
+     * Only the hide is honoured.  Drawing the client's own cursor surface would
+     * mean compositing a second surface, and the BeOS pointer is deliberately
+     * B.QS's to draw everywhere else.
+     */
+    connect(seat, &QWaylandSeat::cursorSurfaceRequest, this,
+            [this](QWaylandSurface *surface, int, int) {
+                const bool hidden = surface == nullptr;
+
+                if (m_clientHidCursor == hidden)
+                    return;
+                m_clientHidCursor = hidden;
+                emit renderRequested();
+            });
+    return seat;
 }
 
 /*!

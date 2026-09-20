@@ -1,3 +1,33 @@
+bqs (0.2.0-1) unstable; urgency=medium
+
+  * Fullscreen is honoured.  It used to be declined with a plain configure
+    because the DRM/KMS backend did not exist yet; it does, and the decline is
+    what made a fullscreen game cost a whole frame of invisible work -- Quake
+    III ran as an ordinary decorated window with the desktop behind it and the
+    Deskbar composited on top, every frame, while asking for none of that.
+  * A fullscreen client gets the output to itself: when one opaque buffer
+    provably contains the output, the frame draws that surface and its popups
+    and nothing else -- no backdrop clear, no other window, no decoration, no
+    shell.  The proof is about pixels, not about the state flag, so a window
+    that has not yet committed a buffer that large still gets the ordinary
+    path.
+  * A fullscreen window is no longer cascaded.  A client asks before its first
+    commit, so placement moved it to (21,46) -- right size, wrong corner -- and
+    a window nudged 21 pixels right does not contain the output, so the
+    exclusive path never ran.
+  * An accelerated client's opacity is read from its dma-buf FourCC instead of
+    being answered "not proved" for every such client, which would have made
+    the exclusive path dead code.
+  * A client that asks for no pointer gets none: the hardware cursor plane is
+    switched off rather than fed a transparent sprite, because the CRTC
+    composites the plane whatever its pixels contain.
+  * An imported buffer takes the engine copy's row order.  The copy moves the
+    client's render target row for row and so preserves OpenGL's bottom-up
+    order, where the older kernel readback returned top-first rows; without
+    this a GL client appeared upside down.
+
+ -- BogDan Vatra <bogdan@kde.org>  Sun, 20 Sep 2026 13:00:00 +0300
+
 bqs (0.1.0-1) unstable; urgency=medium
 
   * Initial package: Phases 1 to 5 and 7 of the compositor - the Wayland

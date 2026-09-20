@@ -441,6 +441,21 @@ void KmsBackend::updateCursor(const QPoint &position)
         return;
 
     const Qt::CursorShape shape = m_compositor->cursorShape(position);
+    if (shape == Qt::BlankCursor) {
+        /*
+         * A client that hides the pointer -- which every fullscreen game does,
+         * having its own crosshair -- gets the PLANE turned off, not a
+         * transparent sprite.  The sprite is composited by the CRTC whether or
+         * not any of its pixels are opaque, and there is no cursor theme entry
+         * to load for "nothing".
+         */
+        if (m_cursorShape != Qt::BlankCursor) {
+            drmModeSetCursor(m_fd, m_crtcId, 0, 0, 0);
+            m_cursorShape = Qt::BlankCursor;
+            m_cursorHotspot = QPoint(0, 0);
+        }
+        return;
+    }
     if (shape != m_cursorShape) {
         if (const CursorBuffer *buffer = cursorBuffer(shape)) {
             if (drmModeSetCursor(m_fd, m_crtcId, buffer->handle, quint32(m_cursorSize.width()),

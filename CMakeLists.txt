@@ -55,7 +55,6 @@ qt_add_executable(bqs
     compositor/DmabufClientBuffer.hpp
     compositor/DmabufIntegrationPlugin.cpp
     compositor/DmabufIntegrationPlugin.hpp
-    compositor/bqs-dmabuf.json
     compositor/LinuxDmabuf.cpp
     compositor/LinuxDmabuf.hpp
     compositor/SurfaceView.cpp
@@ -64,6 +63,7 @@ qt_add_executable(bqs
     compositor/XWaylandManager.hpp
     compositor/XdgShellSurface.cpp
     compositor/XdgShellSurface.hpp
+    compositor/bqs-dmabuf.json
     decorations/BeDecoration.cpp
     decorations/BeDecoration.hpp
     decorations/BeLook.cpp
@@ -72,10 +72,10 @@ qt_add_executable(bqs
     platform/BufferAge.hpp
     platform/CursorTheme.cpp
     platform/CursorTheme.hpp
-    platform/SeatSession.cpp
-    platform/SeatSession.hpp
     platform/DmabufImport.cpp
     platform/DmabufImport.hpp
+    platform/SeatSession.cpp
+    platform/SeatSession.hpp
     platform/XWaylandServer.cpp
     platform/XWaylandServer.hpp
     platform/backend/KmsBackend.cpp
@@ -92,6 +92,12 @@ qt_add_executable(bqs
     shell/MenuView.hpp
     shell/Session.cpp
     shell/Session.hpp
+    shell/Shell.cpp
+    shell/Shell.hpp
+    shell/ShellWidget.cpp
+    shell/ShellWidget.hpp
+    shell/ToolTipView.cpp
+    shell/ToolTipView.hpp
     shell/applications/ApplicationEntry.hpp
     shell/applications/ApplicationIcon.cpp
     shell/applications/ApplicationIcon.hpp
@@ -105,10 +111,12 @@ qt_add_executable(bqs
     shell/deskbar/Deskbar.hpp
     shell/deskbar/DeskbarButton.cpp
     shell/deskbar/DeskbarButton.hpp
-    shell/deskbar/RunningAppsArea.cpp
-    shell/deskbar/RunningAppsArea.hpp
     shell/deskbar/RunningAppWidget.cpp
     shell/deskbar/RunningAppWidget.hpp
+    shell/deskbar/RunningAppsArea.cpp
+    shell/deskbar/RunningAppsArea.hpp
+    shell/deskbar/TrayLayout.cpp
+    shell/deskbar/TrayLayout.hpp
     shell/deskbar/TrayWidget.cpp
     shell/deskbar/TrayWidget.hpp
     shell/deskbar/status/StatusAreaWidget.cpp
@@ -127,12 +135,6 @@ qt_add_executable(bqs
     shell/statusnotifier/StatusNotifierTypes.hpp
     shell/statusnotifier/StatusNotifierWatcher.cpp
     shell/statusnotifier/StatusNotifierWatcher.hpp
-    shell/Shell.cpp
-    shell/Shell.hpp
-    shell/ShellWidget.cpp
-    shell/ShellWidget.hpp
-    shell/ToolTipView.cpp
-    shell/ToolTipView.hpp
     wm/ShellSurface.hpp
     wm/Window.cpp
     wm/Window.hpp
@@ -166,6 +168,19 @@ target_include_directories(bqs
 # The dma-buf client buffer integration registers itself as a static Qt plugin
 # inside this executable; see compositor/DmabufIntegrationPlugin.hpp.
 target_compile_definitions(bqs PRIVATE QT_STATICPLUGIN)
+
+# Optional development uAPI. Ordinary builds retain GL composition, and old
+# Wildcat headers compile without the experimental presentation path.
+find_path(BQS_WILDCAT_INCLUDE_DIR
+    NAMES wildcat_drm.h
+    HINTS ${Libdrm_INCLUDE_DIRS}
+)
+if(BQS_WILDCAT_INCLUDE_DIR)
+    set_source_files_properties(platform/backend/KmsBackend.cpp PROPERTIES
+        INCLUDE_DIRECTORIES "${BQS_WILDCAT_INCLUDE_DIR}"
+        COMPILE_DEFINITIONS BQS_HAVE_WILDCAT_DRM=1
+    )
+endif()
 
 target_link_libraries(bqs
     PRIVATE

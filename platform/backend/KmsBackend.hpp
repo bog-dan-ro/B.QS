@@ -21,6 +21,7 @@ class Compositor;
 namespace platform {
 class LibinputSeat;
 class SeatSession;
+struct DmabufDescription;
 }
 
 /*!
@@ -100,6 +101,7 @@ private:
     void restoreMode();
     void scheduleFrame();
     void renderFrame();
+    bool presentDirect(const platform::DmabufDescription &description);
 
     Compositor *m_compositor = nullptr;
     Gl13Renderer m_renderer;

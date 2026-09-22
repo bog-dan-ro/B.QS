@@ -5,6 +5,7 @@
 #include <QPointer>
 #include <QRegion>
 #include <QWaylandCompositor>
+#include <QWaylandOutputMode>
 
 #include <functional>
 
@@ -31,6 +32,7 @@ class XWaylandManager;
 
 namespace platform {
 class XWaylandServer;
+struct DmabufDescription;
 }
 
 namespace shell {
@@ -68,11 +70,13 @@ public:
      * Install the backend's real modeset.
      *
      * It is given the size a client wants, or an empty size for the desktop
-     * mode, and returns the size actually achieved -- empty when the connector
+     * mode, and returns the mode actually achieved -- invalid when the connector
      * has no such mode, which is the caller's signal to fall back to
      * composited fullscreen at the current one.
      */
-    void setOutputModeSetter(std::function<QSize(const QSize &)> setter);
+    void setOutputModeSetter(std::function<QWaylandOutputMode(const QSize &)> setter);
+    //! Optional synchronous full-frame copy; false keeps ordinary composition.
+    void setDirectPresenter(std::function<bool(const platform::DmabufDescription &)> presenter);
     //! Ask the backend for a mode and, if it lands, republish the output at it.
     bool requestOutputMode(const QSize &size);
     void initialize();
@@ -145,7 +149,9 @@ private:
     QSize m_lastOutputSize;
     quint64 m_frameCount = 0;
     bool m_forceFullRepaint = false;
-    std::function<QSize(const QSize &)> m_outputModeSetter;
+    std::function<QWaylandOutputMode(const QSize &)> m_outputModeSetter;
+    std::function<bool(const platform::DmabufDescription &)> m_directPresenter;
+    bool m_directPresentationActive = false;
     bool m_exclusiveAnnounced = false;
     //! The client with the pointer asked for a null cursor surface.
     bool m_clientHidCursor = false;

@@ -281,7 +281,10 @@ void Gl13Renderer::syncSurface(SurfaceView *view)
 
     // Surface damage is in surface coordinates; with a scaled buffer those are
     // not buffer pixels, so such a surface is re-uploaded whole.
-    const bool scaled = view->surface() && view->surface()->bufferScale() != 1;
+    const bool scaled = view->surface()
+            && (view->surface()->bufferScale() != 1
+                || view->surface()->destinationSize() != buffer.size()
+                || view->surface()->sourceGeometry() != QRectF(QPointF(0, 0), QSizeF(buffer.size())));
     uploadImage(texture, image, false, scaled ? QRegion() : view->currentDamage());
     texture.originTopLeft = buffer.origin() == QWaylandSurface::OriginTopLeft;
 }

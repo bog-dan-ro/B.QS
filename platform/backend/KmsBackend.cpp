@@ -2,6 +2,7 @@
 
 #include "compositor/Compositor.hpp"
 #include "platform/CursorTheme.hpp"
+#include "platform/DmabufImport.hpp"
 #include "platform/SeatSession.hpp"
 #include "platform/input/LibinputSeat.hpp"
 
@@ -14,6 +15,10 @@
 #include <gbm.h>
 #include <sys/mman.h>
 #include <xf86drm.h>
+#include <drm_fourcc.h>
+#ifdef BQS_HAVE_WILDCAT_DRM
+#include <wildcat_drm.h>
+#endif
 
 #include <cerrno>
 #include <cstring>
@@ -40,6 +45,7 @@ KmsBackend::KmsBackend(Compositor *compositor, QObject *parent)
 KmsBackend::~KmsBackend()
 {
     m_running = false;
+    m_compositor->setDirectPresenter({});
 
     if (m_display != EGL_NO_DISPLAY) {
         eglMakeCurrent(m_display, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT);
@@ -72,13 +78,35 @@ bool KmsBackend::start(const QString &devicePath, const QSize &requestedMode)
     // The compositor grants exclusive fullscreen; the hardware mode behind it
     // is this backend's to set, so hand it the lever rather than the card.
     m_compositor->setOutputModeSetter([this](const QSize &size) {
-        return setOutputMode(size) ? outputSize() : QSize();
+        return setOutputMode(size) ? QWaylandOutputMode(outputSize(), refreshRate())
+                                   : QWaylandOutputMode();
     });
     if (!openDevice(devicePath) || !selectMode(requestedMode) || !setMode() || !createGraphics())
         return false;
 
     if (!m_renderer.initialize())
         return false;
+
+#ifdef DRM_WILDCAT_FEATURE_PRESENT_COPY
+    if (qEnvironmentVariableIntValue("BQS_DIRECT_PRESENT") == 1) {
+        drm_wildcat_get_info info = {};
+        info.size = sizeof(info);
+        drmVersion *version = drmGetVersion(m_fd);
+        const bool wildcat = version && version->name
+                && QByteArray(version->name, version->name_len) == "wildcat";
+        drmFreeVersion(version);
+        if (wildcat && drmIoctl(m_fd, DRM_IOCTL_WILDCAT_GET_INFO, &info) == 0
+            && info.abi_major == DRM_WILDCAT_ABI_MAJOR
+            && (info.features & DRM_WILDCAT_FEATURE_PRESENT_COPY)) {
+            m_compositor->setDirectPresenter([this](const platform::DmabufDescription &description) {
+                return presentDirect(description);
+            });
+            qInfo() << "B.QS direct presentation available (experimental)";
+        } else {
+            qInfo() << "B.QS direct presentation unavailable; using GL composition";
+        }
+    }
+#endif
 
     /*
      * EGL_EXT_buffer_age reports two here, and a buffer left with two frames of
@@ -675,6 +703,73 @@ void KmsBackend::scheduleFrame()
     // Several damage reports in one event-loop pass become one frame.
     m_frameScheduled = true;
     QTimer::singleShot(0, this, &KmsBackend::renderFrame);
+}
+
+bool KmsBackend::presentDirect(const platform::DmabufDescription &description)
+{
+#ifdef DRM_WILDCAT_FEATURE_PRESENT_COPY
+    if (!m_running || !m_master || description.size != outputSize()
+        || description.format != DRM_FORMAT_XRGB8888 || description.flags
+        || description.planeCount != 1 || description.planes[0].offset
+        || (description.modifierSet && description.modifier != DRM_FORMAT_MOD_LINEAR
+            && description.modifier != DRM_FORMAT_MOD_INVALID))
+        return false;
+
+    // GBM manages the imported handle's lifetime with Mesa. A raw PRIME import
+    // followed by GEM_CLOSE can close an existing EGL import's same-file handle.
+    gbm_import_fd_data import = {};
+    import.fd = description.planes[0].fd;
+    import.width = description.size.width();
+    import.height = description.size.height();
+    import.stride = description.planes[0].stride;
+    import.format = description.format;
+    gbm_bo *bo = gbm_bo_import(m_gbm, GBM_BO_IMPORT_FD, &import, GBM_BO_USE_RENDERING);
+    if (!bo)
+        return false;
+    drm_wildcat_present_copy copy = {};
+    copy.size = sizeof(copy);
+    copy.src_gem_handle = gbm_bo_get_handle(bo).u32;
+    copy.width = import.width;
+    copy.height = import.height;
+    // Land any pending desktop commands before bypassing its GL draw path.
+    glFinish();
+    const int result = drmIoctl(m_fd, DRM_IOCTL_WILDCAT_PRESENT_COPY, &copy);
+    const int error = errno;
+    if (!result && qEnvironmentVariableIntValue("BQS_DIRECT_TRACE") == 1) {
+        static unsigned frame = 0;
+        ++frame;
+        if (frame <= 4 || frame % 120 == 0) {
+            QStringList pixels;
+            for (unsigned i = 0; i < 9; ++i) {
+                uint32_t pixel = 0;
+                drm_wildcat_readback read = {};
+                read.size = sizeof(read);
+                read.x = (i % 3 + 1) * copy.width / 4;
+                read.y = (i / 3 + 1) * copy.height / 4;
+                read.width = read.height = 1;
+                read.data = reinterpret_cast<uintptr_t>(&pixel);
+                read.data_size = sizeof(pixel);
+                if (drmIoctl(m_fd, DRM_IOCTL_WILDCAT_READBACK, &read))
+                    pixels.append(QString::fromLocal8Bit(strerror(errno)));
+                else
+                    pixels.append(QString::number(pixel, 16));
+            }
+            qInfo() << "B.QS direct copy pixels before EGL swap" << frame << pixels;
+        }
+    }
+    gbm_bo_destroy(bo);
+    if (result) {
+        static bool reported = false;
+        if (!reported) {
+            qInfo() << "B.QS direct copy refused; using GL composition:" << strerror(error);
+            reported = true;
+        }
+    }
+    return result == 0;
+#else
+    Q_UNUSED(description);
+    return false;
+#endif
 }
 
 void KmsBackend::renderFrame()

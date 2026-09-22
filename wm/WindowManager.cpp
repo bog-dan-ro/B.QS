@@ -89,7 +89,7 @@ void WindowManager::applyFullscreen(Window *window, bool fullscreen)
     if (!window)
         return;
 
-    if (fullscreen && window->committedSize().isEmpty()) {
+    if (fullscreen && (window->committedSize().isEmpty() || !window->view()->hasContent())) {
         window->setFullscreenPending(true);
         // Still answer the client, as the protocol requires.
         window->requestConfigure();

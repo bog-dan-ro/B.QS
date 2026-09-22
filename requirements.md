@@ -187,12 +187,13 @@ State of both, measured:
   pbuffer-capable configs, and `eglfs` requires one for `QOffscreenSurface`, so
   it cannot start on the target at all. B.QS needs window surfaces only. The
   measurement is in `findings/phase7_dri/egl_pbuffer_configs_absent_2026-09-18.md`.
-- **`wp_viewporter` is deliberately not advertised.** Offering it makes toolkits
-  enable a display-scaling path - SDL does - and B.QS does not scale surfaces;
-  fractional scaling is an explicit non-goal. The renderer already samples a
-  viewport source rectangle, so the protocol can be turned on as soon as the
-  compositor handles the destination side. `zxdg_output_manager_v1` is
-  advertised: clients ask for it, and it only reports geometry.
+- **`wp_viewporter` supports a game's independent render resolution.** Qt
+  supplies the committed source crop and destination size; the renderer samples
+  that crop into the destination rectangle and input stays in surface coordinates.
+  SDL can therefore retain a 640x480 buffer on a larger desktop. Shared-memory
+  buffers with a viewport are uploaded whole, because surface damage is no
+  longer in buffer pixels. Output scale remains 1; this does not enable desktop
+  fractional scaling. `zxdg_output_manager_v1` reports the logical output size.
 
 ---
 
@@ -549,13 +550,13 @@ The exclusive-fullscreen path must:
 
 Mode switching is an output/backend responsibility, not an OpenGL 1.3 renderer feature.
 
-### Status — 2026-09-20
+### Status — 2026-09-22
 
 Implemented, hardware-tested separately from this list:
 
 - output modes are enumerated from the connector and kept for the session;
 - a real `drmModeSetCrtc` happens when exclusive fullscreen is granted, and the
-  desktop mode is restored when it ends, when the client is unmapped, and when
+  desktop mode is restored when it ends, when the client is removed, and when
   it crashes;
 - compositor and `wl_output` state are republished at the new mode, so the
   window manager, the shell and the client all describe the same screen;
@@ -571,8 +572,14 @@ SDL compatibility bridge this section anticipates, and it needs no new protocol.
 An XWayland client is not covered -- it learns state from `_NET_WM_STATE`, which
 `XWaylandManager` does not set.
 
-**Not done:** direct scanout (below), so a fullscreen client is still composited
-rather than presented.
+**Opt-in:** `BQS_FULLSCREEN_MODESET=1` now passes the same-process Quake III
+640x480 → 1024x768 → desktop test. Physical and logical output updates are
+published together, including `wp_viewporter` mode emulation.
+
+**Not done:** zero-copy scanout. `BQS_DIRECT_PRESENT=1` with a supporting
+Wildcat kernel and `present_copy=1` instead uses one engine copy into the hidden
+display image, bypassing the textured composition pass for exact opaque
+fullscreen buffers. Unsupported cases retain GL composition.
 
 ## Direct scanout
 
@@ -590,12 +597,12 @@ B.QS should bypass GL composition and present the client buffer directly when th
 
 This is particularly important for SDL/OpenGL and GLX games.
 
-### Status — 2026-09-20: not done, and measured
+### Status — 2026-09-22: one-copy presentation tested; zero-copy not done
 
-A fullscreen client is composited: the engine copies its render target into a
-compositor texture, and a full-screen textured quad goes into the scanout.  Two
-full-screen passes per frame that X never pays, and they are the whole of the
-remaining gap.
+Ordinary composition copies the client's render target into a compositor
+texture, then draws a full-screen textured quad. Experimental direct presentation
+now removes that second pass. This alone has not closed the gap to X; the older
+claim that those two passes explained the entire gap was not established.
 
 Measured, Quake III `demo four`, 1024x768, same settings both sides:
 
@@ -603,9 +610,14 @@ Measured, Quake III `demo four`, 1024x768, same settings both sides:
 |---|---|
 | X, screen pinned to the mode | 39.9 |
 | B.QS, exclusive fullscreen, composited | 24.3 |
+| B.QS, experimental one-copy path (2026-09-22, not a fresh X A/B) | 23.8 |
 
-The compositor's CPU is already effectively zero during that run -- it does not
-appear in `top` -- so what is left is GPU fill, not compositor overhead.
+The corrected one-copy path is visually confirmed. It must invalidate GL damage
+history without requesting another frame: doing both created a self-sustaining
+copy/swap loop that copied unfinished client frames. A fresh-session CPU profile
+shows copy completion waits and producer mutex contention; another, degraded
+session exhausted texture memory retained by B.QS. Both need separate treatment
+before attributing the remaining gap solely to GPU fill.
 
 **Why the ordinary route is closed here.** A page flip to the client's own
 buffer is not available: the client renders into the kernel's private 3D target,
@@ -613,7 +625,7 @@ and the dma-buf it exports is not a scanout-ready image -- the pixels only reach
 it through the engine copy.  Two routes remain, both kernel-side:
 
 1. one copy instead of copy-plus-quad, by having the engine write the display
-   image directly;
+   image directly (implemented experimentally);
 2. no copy at all, by leasing the display target to the exclusive-fullscreen
    client so it renders where the CRTC already scans out.
 

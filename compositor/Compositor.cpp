@@ -22,9 +22,11 @@
 #include <QWaylandSeat>
 
 #include <QtWaylandCompositor/private/qwaylandkeyboard_p.h>
+#include <QtWaylandCompositor/private/qwaylandxdgoutputv1_p.h>
 
 #include <drm_fourcc.h>
 #include <QWaylandSurface>
+#include <QWaylandViewporter>
 #include <QWaylandXdgDecorationManagerV1>
 #include <QWaylandXdgOutputV1>
 #include <QWaylandXdgShell>
@@ -151,9 +153,15 @@ void Compositor::setOutputSize(const QSize &size, int refreshRate)
     m_configuredRefreshRate = refreshRate;
 }
 
-void Compositor::setOutputModeSetter(std::function<QSize(const QSize &)> setter)
+void Compositor::setOutputModeSetter(std::function<QWaylandOutputMode(const QSize &)> setter)
 {
     m_outputModeSetter = std::move(setter);
+}
+
+void Compositor::setDirectPresenter(
+        std::function<bool(const platform::DmabufDescription &)> presenter)
+{
+    m_directPresenter = std::move(presenter);
 }
 
 bool Compositor::requestOutputMode(const QSize &size)
@@ -161,10 +169,11 @@ bool Compositor::requestOutputMode(const QSize &size)
     if (!m_outputModeSetter || !m_output)
         return false;
 
-    const QSize achieved = m_outputModeSetter(size);
-    if (achieved.isEmpty())
+    const QWaylandOutputMode mode = m_outputModeSetter(size);
+    if (!mode.isValid())
         return false;
-    if (achieved == m_output->geometry().size())
+    const QSize achieved = mode.size();
+    if (mode == m_output->currentMode())
         return true;
 
     /*
@@ -173,25 +182,17 @@ bool Compositor::requestOutputMode(const QSize &size)
      * changing the CRTC without saying so leaves every one of them describing
      * a screen that no longer exists.
      */
-    const QWaylandOutputMode mode(achieved, m_configuredRefreshRate);
-    bool known = false;
-    for (const QWaylandOutputMode &existing : m_output->modes()) {
-        if (existing.size() == achieved) {
-            known = true;
-            break;
-        }
-    }
     /*
-     * PREFERRED, not merely present.  A client sizing a fullscreen window does
-     * not ask which mode is current -- SDL takes the output's preferred mode,
-     * the one a desktop would return to -- so advertising the new mode as an
-     * alternative left the client still building a 1920x1080 surface for a
-     * 640x480 screen, and the kernel refused a render target larger than the
-     * display.  While this mode is the one the hardware is in, it IS the
-     * output's mode.
+     * Both Qt setters send wl_output.done. Queue the new logical size before
+     * setCurrentMode() publishes its done, so clients never observe a small
+     * physical mode paired with the old desktop logical size. SDL computes a
+     * scale from that pair. The public setter below then updates Qt's cached
+     * geometry and completes the xdg-output event batch for older clients.
+     * The desktop remains the preferred mode; current describes the hardware.
      */
-    if (!known)
-        m_output->addMode(mode, true);
+    if (m_xdgOutput && m_xdgOutput->logicalSize() != achieved)
+        QWaylandXdgOutputV1Private::get(m_xdgOutput)->sendLogicalSize(achieved);
+    m_output->addMode(mode);
     m_output->setCurrentMode(mode);
     /*
      * And say so through xdg-output in the same breath: toolkits read the
@@ -266,11 +267,11 @@ void Compositor::initialize()
     m_xdgDecoration->initialize();
 
     /*
-     * xdg-output tells a client the output's logical geometry, which toolkits
-     * ask for as a matter of course. wp_viewporter is deliberately absent:
-     * offering it makes SDL turn on a display-scaling path, and B.QS does not
-     * scale surfaces - see requirements.md.
+     * Clients can render at their chosen resolution while presenting at the
+     * output size. Qt publishes the viewport as sourceGeometry/destinationSize,
+     * which the renderer and input mapping already consume.
      */
+    new QWaylandViewporter(this);
     auto *xdgOutputManager = new QWaylandXdgOutputManagerV1(this);
     m_xdgOutput = new QWaylandXdgOutputV1(m_output, xdgOutputManager);
     /*
@@ -417,6 +418,43 @@ void Compositor::render(Gl13Renderer *renderer, const QSize &logicalSize, qreal 
                     << "output" << outputRect;
         }
         break;
+    }
+
+    // Exact, opaque, unscaled fullscreen only. A popup/crop/offset goes through
+    // GL so it cannot disappear behind a successful whole-display copy.
+    if (exclusive && m_directPresenter && devicePixelRatio == 1.0
+        && m_windowManager->popups().isEmpty()) {
+        SurfaceView *view = exclusive->view();
+        QWaylandSurface *surface = view->surface();
+        QWaylandBufferRef buffer = view->currentBuffer();
+        const platform::DmabufDescription *description =
+                LinuxDmabuf::descriptionFor(buffer.wl_buffer());
+        if (description && description->size == logicalSize
+            && exclusive->clientRect() == outputRect
+            && view->surfaceRect() == outputRect
+            && surface->bufferScale() == 1
+            && surface->contentOrientation() == Qt::PrimaryOrientation
+            && surface->sourceGeometry() == QRectF(outputRect)
+            && m_directPresenter(*description)) {
+            if (!m_directPresentationActive)
+                qInfo() << "B.QS direct presentation for" << exclusive->title();
+            m_directPresentationActive = true;
+            // Invalidate GL history without scheduling another frame. A
+            // requestFullRepaint() here feeds renderRequested back into this
+            // path forever, copying the producer's next, unfinished frame
+            // between commits and making every DRAW compete with a swap.
+            m_fullRepaintFrames = kFullRepaintFrames;
+            m_damageHistory.clear();
+            if (m_output)
+                m_output->sendFrameCallbacks();
+            return;
+        }
+    }
+    if (m_directPresentationActive) {
+        qInfo() << "B.QS returns to GL composition";
+        m_directPresentationActive = false;
+        repaint = QRegion(outputRect);
+        requestFullRepaint();
     }
 
     QRegion covered;

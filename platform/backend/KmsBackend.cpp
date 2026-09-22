@@ -9,6 +9,7 @@
 #include <algorithm>
 
 #include <QDebug>
+#include <QElapsedTimer>
 #include <QTimer>
 
 #include <EGL/eglext.h>
@@ -23,6 +24,7 @@
 #include <cerrno>
 #include <cstring>
 #include <fcntl.h>
+#include <sys/ioctl.h>
 #include <unistd.h>
 
 namespace bqs {
@@ -34,18 +36,39 @@ constexpr uint32_t kFormat = GBM_FORMAT_XRGB8888;
 //! What a driver without DRM_CAP_CURSOR_* is entitled to assume.
 constexpr uint64_t kDefaultCursorSize = 64;
 
+#ifdef DRM_WILDCAT_FEATURE_SCANOUT_LEASE
+/*
+ * drmIoctl() retries both EINTR and EAGAIN.  EAGAIN is part of the lease
+ * protocol, though: PRESENT uses it to say that the producer has not emitted
+ * its FRAME boundary yet.  Preserve that result for the event loop while
+ * retaining the conventional EINTR retry.
+ */
+int scanoutLeaseIoctl(int fd, drm_wildcat_scanout_lease *lease)
+{
+    int result;
+
+    do {
+        result = ::ioctl(fd, DRM_IOCTL_WILDCAT_SCANOUT_LEASE, lease);
+    } while (result < 0 && errno == EINTR);
+    return result;
+}
+#endif
+
 } // namespace
 
 KmsBackend::KmsBackend(Compositor *compositor, QObject *parent)
     : QObject(parent), m_compositor(compositor)
 {
     Q_ASSERT(m_compositor);
+    m_tracePresentation = qEnvironmentVariableIntValue("BQS_PRESENT_TIMING") == 1;
 }
 
 KmsBackend::~KmsBackend()
 {
+    revokeDirect(nullptr);
     m_running = false;
     m_compositor->setDirectPresenter({});
+    m_compositor->setDirectPresentationRevoker({});
 
     if (m_display != EGL_NO_DISPLAY) {
         eglMakeCurrent(m_display, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT);
@@ -101,11 +124,24 @@ bool KmsBackend::start(const QString &devicePath, const QSize &requestedMode)
             m_compositor->setDirectPresenter([this](const platform::DmabufDescription &description) {
                 return presentDirect(description);
             });
+#ifdef DRM_WILDCAT_FEATURE_SCANOUT_LEASE
+            m_scanoutLeaseSupported =
+                    (info.features & DRM_WILDCAT_FEATURE_SCANOUT_LEASE) != 0;
+            if (m_scanoutLeaseSupported) {
+                m_compositor->setDirectPresentationRevoker(
+                        [this](const platform::DmabufDescription *description) {
+                            revokeDirect(description);
+                        });
+            }
+#endif
             qInfo() << "B.QS direct presentation available (experimental)";
         } else {
             qInfo() << "B.QS direct presentation unavailable; using GL composition";
         }
     }
+#else
+    if (qEnvironmentVariableIntValue("BQS_DIRECT_PRESENT") == 1)
+        qInfo() << "B.QS direct presentation not compiled in; using GL composition";
 #endif
 
     /*
@@ -353,6 +389,7 @@ bool KmsBackend::applyMode(const drmModeModeInfo &mode)
 {
     const drmModeModeInfo previous = m_mode;
 
+    revokeDirect(nullptr);
     destroyDrawSurface();
     destroyScanoutFb();
 
@@ -680,8 +717,11 @@ void KmsBackend::handleSessionActive(bool active)
     m_running = active;
     if (m_seat)
         m_seat->setSuspended(!active);
-    if (!active)
+    if (!active) {
+        // The kernel's master-drop callback has already revoked the lease.
+        m_scanoutLeaseActive = false;
         return;
+    }
 
     if (drmSetMaster(m_fd) == 0)
         m_master = true;
@@ -705,7 +745,8 @@ void KmsBackend::scheduleFrame()
     QTimer::singleShot(0, this, &KmsBackend::renderFrame);
 }
 
-bool KmsBackend::presentDirect(const platform::DmabufDescription &description)
+DirectPresentationResult KmsBackend::presentDirect(
+        const platform::DmabufDescription &description)
 {
 #ifdef DRM_WILDCAT_FEATURE_PRESENT_COPY
     if (!m_running || !m_master || description.size != outputSize()
@@ -713,7 +754,7 @@ bool KmsBackend::presentDirect(const platform::DmabufDescription &description)
         || description.planeCount != 1 || description.planes[0].offset
         || (description.modifierSet && description.modifier != DRM_FORMAT_MOD_LINEAR
             && description.modifier != DRM_FORMAT_MOD_INVALID))
-        return false;
+        return DirectPresentationResult::Failed;
 
     // GBM manages the imported handle's lifetime with Mesa. A raw PRIME import
     // followed by GEM_CLOSE can close an existing EGL import's same-file handle.
@@ -725,16 +766,93 @@ bool KmsBackend::presentDirect(const platform::DmabufDescription &description)
     import.format = description.format;
     gbm_bo *bo = gbm_bo_import(m_gbm, GBM_BO_IMPORT_FD, &import, GBM_BO_USE_RENDERING);
     if (!bo)
-        return false;
-    drm_wildcat_present_copy copy = {};
-    copy.size = sizeof(copy);
-    copy.src_gem_handle = gbm_bo_get_handle(bo).u32;
-    copy.width = import.width;
-    copy.height = import.height;
-    // Land any pending desktop commands before bypassing its GL draw path.
-    glFinish();
-    const int result = drmIoctl(m_fd, DRM_IOCTL_WILDCAT_PRESENT_COPY, &copy);
-    const int error = errno;
+        return DirectPresentationResult::Failed;
+    const uint32_t handle = gbm_bo_get_handle(bo).u32;
+    QElapsedTimer timer;
+    if (m_tracePresentation)
+        timer.start();
+    int result = -1;
+    int error = 0;
+#ifdef DRM_WILDCAT_FEATURE_SCANOUT_LEASE
+    if (m_scanoutLeaseActive) {
+        drm_wildcat_scanout_lease present = {};
+        present.size = sizeof(present);
+        present.op = DRM_WILDCAT_SCANOUT_LEASE_PRESENT;
+        present.src_gem_handle = handle;
+        present.width = import.width;
+        present.height = import.height;
+        present.format = DRM_WILDCAT_FORMAT_XRGB8888;
+        result = scanoutLeaseIoctl(m_fd, &present);
+        error = errno;
+        if (!result) {
+            m_framePresented = true;
+            m_frameDirect = true;
+        } else if (error == EAGAIN) {
+            /*
+             * The producer is still building the next frame.  Retain the
+             * previous scanout, suppress the client's frame callback and poll
+             * again after returning to the event loop.  drmIoctl() cannot be
+             * used here because libdrm retries EAGAIN internally forever.
+             */
+            result = 0;
+            m_framePresented = true;
+            m_frameDirect = true;
+            m_frameDeferred = true;
+        } else {
+            // Preserve the current image for the GL/TEXCOPY fallback which
+            // Compositor::render() continues building after false is returned.
+            revokeDirect(&description);
+        }
+    } else
+#endif
+    {
+        drm_wildcat_present_copy copy = {};
+        copy.size = sizeof(copy);
+        copy.src_gem_handle = handle;
+        copy.width = import.width;
+        copy.height = import.height;
+
+        // Land any pending desktop commands before bypassing its GL draw path.
+        glFinish();
+        if (m_tracePresentation)
+            m_frameFinishNs = timer.nsecsElapsed();
+        result = drmIoctl(m_fd, DRM_IOCTL_WILDCAT_PRESENT_COPY, &copy);
+        error = errno;
+        if (!result && m_scanoutLeaseSupported) {
+            /* Bootstrap is deliberately completed here, before render()
+             * sends the client's next frame callback.  That makes ACQUIRE the
+             * exact boundary between the private target and hidden scanout. */
+            if (!eglSwapBuffers(m_display, m_surface)) {
+                result = -1;
+                error = errno;
+            } else {
+                m_framePresented = true;
+#ifdef DRM_WILDCAT_FEATURE_SCANOUT_LEASE
+                drm_wildcat_scanout_lease acquire = {};
+                acquire.size = sizeof(acquire);
+                acquire.op = DRM_WILDCAT_SCANOUT_LEASE_ACQUIRE;
+                acquire.src_gem_handle = handle;
+                acquire.width = import.width;
+                acquire.height = import.height;
+                acquire.format = DRM_WILDCAT_FORMAT_XRGB8888;
+                if (scanoutLeaseIoctl(m_fd, &acquire) == 0) {
+                    m_scanoutLeaseActive = true;
+                    qInfo() << "B.QS direct scanout lease acquired";
+                } else {
+                    static bool acquireReported = false;
+                    if (!acquireReported) {
+                        qInfo() << "B.QS scanout lease refused; retaining copied presentation:"
+                                << strerror(errno);
+                        acquireReported = true;
+                    }
+                }
+#endif
+            }
+        }
+        m_frameDirect = result == 0;
+    }
+    if (m_tracePresentation)
+        m_frameCopyNs = timer.nsecsElapsed() - m_frameFinishNs;
     if (!result && qEnvironmentVariableIntValue("BQS_DIRECT_TRACE") == 1) {
         static unsigned frame = 0;
         ++frame;
@@ -744,8 +862,8 @@ bool KmsBackend::presentDirect(const platform::DmabufDescription &description)
                 uint32_t pixel = 0;
                 drm_wildcat_readback read = {};
                 read.size = sizeof(read);
-                read.x = (i % 3 + 1) * copy.width / 4;
-                read.y = (i / 3 + 1) * copy.height / 4;
+                read.x = (i % 3 + 1) * import.width / 4;
+                read.y = (i / 3 + 1) * import.height / 4;
                 read.width = read.height = 1;
                 read.data = reinterpret_cast<uintptr_t>(&pixel);
                 read.data_size = sizeof(pixel);
@@ -765,10 +883,46 @@ bool KmsBackend::presentDirect(const platform::DmabufDescription &description)
             reported = true;
         }
     }
-    return result == 0;
+    if (result)
+        return DirectPresentationResult::Failed;
+    return m_frameDeferred ? DirectPresentationResult::Deferred
+                           : DirectPresentationResult::Presented;
 #else
     Q_UNUSED(description);
-    return false;
+    return DirectPresentationResult::Failed;
+#endif
+}
+
+void KmsBackend::revokeDirect(const platform::DmabufDescription *description)
+{
+#ifdef DRM_WILDCAT_FEATURE_SCANOUT_LEASE
+    if (!m_scanoutLeaseActive || m_fd < 0)
+        return;
+
+    gbm_bo *bo = nullptr;
+    drm_wildcat_scanout_lease revoke = {};
+    revoke.size = sizeof(revoke);
+    revoke.op = DRM_WILDCAT_SCANOUT_LEASE_REVOKE;
+    if (description && description->planeCount == 1) {
+        gbm_import_fd_data import = {};
+        import.fd = description->planes[0].fd;
+        import.width = description->size.width();
+        import.height = description->size.height();
+        import.stride = description->planes[0].stride;
+        import.format = description->format;
+        bo = gbm_bo_import(m_gbm, GBM_BO_IMPORT_FD, &import, GBM_BO_USE_RENDERING);
+        if (bo)
+            revoke.src_gem_handle = gbm_bo_get_handle(bo).u32;
+    }
+    const int result = scanoutLeaseIoctl(m_fd, &revoke);
+    const int error = errno;
+    if (bo)
+        gbm_bo_destroy(bo);
+    m_scanoutLeaseActive = false;
+    if (result && error != ENOENT)
+        qWarning() << "B.QS could not revoke direct scanout lease:" << strerror(error);
+#else
+    Q_UNUSED(description);
 #endif
 }
 
@@ -778,9 +932,47 @@ void KmsBackend::renderFrame()
     if (!m_running)
         return;
 
+    QElapsedTimer timer;
+    if (m_tracePresentation)
+        timer.start();
+    m_frameDirect = false;
+    m_framePresented = false;
+    m_frameDeferred = false;
+    m_frameFinishNs = m_frameCopyNs = 0;
     m_compositor->render(&m_renderer, outputSize(), 1.0);
-    if (!eglSwapBuffers(m_display, m_surface))
+    const qint64 renderNs = m_tracePresentation ? timer.nsecsElapsed() : 0;
+    if (!m_framePresented && !eglSwapBuffers(m_display, m_surface))
         qWarning() << "B.QS could not present a frame";
+    if (m_tracePresentation) {
+        const qint64 totalNs = timer.nsecsElapsed();
+        if (m_timingSize != outputSize()) {
+            m_timingSize = outputSize();
+            m_presentationTiming[0] = {};
+            m_presentationTiming[1] = {};
+        }
+        auto &timing = m_presentationTiming[m_frameDirect ? 1 : 0];
+        ++timing.frames;
+        timing.renderNs += renderNs;
+        timing.swapNs += totalNs - renderNs;
+        timing.finishNs += m_frameFinishNs;
+        timing.copyNs += m_frameCopyNs;
+        timing.maximumNs = std::max(timing.maximumNs, totalNs);
+        if (timing.frames == 120) {
+            const double divisor = timing.frames * 1e6;
+            qInfo() << "B.QS presentation timing" << (m_frameDirect ? "direct" : "GL")
+                    << m_timingSize << timing.frames << "frames; mean ms: render"
+                    << timing.renderNs / divisor << "(finish" << timing.finishNs / divisor
+                    << "copy" << timing.copyNs / divisor << ") swap"
+                    << timing.swapNs / divisor << "max total ms" << timing.maximumNs / 1e6;
+            timing = {};
+        }
+    }
+
+    if (m_frameDeferred && m_running && !m_frameScheduled) {
+        m_frameScheduled = true;
+        QTimer::singleShot(1, this, &KmsBackend::renderFrame);
+    }
+
 }
 
 } // namespace bqs

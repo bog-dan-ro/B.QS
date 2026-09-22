@@ -159,9 +159,15 @@ void Compositor::setOutputModeSetter(std::function<QWaylandOutputMode(const QSiz
 }
 
 void Compositor::setDirectPresenter(
-        std::function<bool(const platform::DmabufDescription &)> presenter)
+        std::function<DirectPresentationResult(const platform::DmabufDescription &)> presenter)
 {
     m_directPresenter = std::move(presenter);
+}
+
+void Compositor::setDirectPresentationRevoker(
+        std::function<void(const platform::DmabufDescription *)> revoker)
+{
+    m_directPresentationRevoker = std::move(revoker);
 }
 
 bool Compositor::requestOutputMode(const QSize &size)
@@ -429,30 +435,41 @@ void Compositor::render(Gl13Renderer *renderer, const QSize &logicalSize, qreal 
         QWaylandBufferRef buffer = view->currentBuffer();
         const platform::DmabufDescription *description =
                 LinuxDmabuf::descriptionFor(buffer.wl_buffer());
+        DirectPresentationResult direct = DirectPresentationResult::Failed;
         if (description && description->size == logicalSize
             && exclusive->clientRect() == outputRect
             && view->surfaceRect() == outputRect
             && surface->bufferScale() == 1
             && surface->contentOrientation() == Qt::PrimaryOrientation
-            && surface->sourceGeometry() == QRectF(outputRect)
-            && m_directPresenter(*description)) {
+            && surface->sourceGeometry() == QRectF(outputRect))
+            direct = m_directPresenter(*description);
+        if (direct != DirectPresentationResult::Failed) {
             if (!m_directPresentationActive)
                 qInfo() << "B.QS direct presentation for" << exclusive->title();
             m_directPresentationActive = true;
+            m_directPresentationView = view;
             // Invalidate GL history without scheduling another frame. A
             // requestFullRepaint() here feeds renderRequested back into this
             // path forever, copying the producer's next, unfinished frame
             // between commits and making every DRAW compete with a swap.
             m_fullRepaintFrames = kFullRepaintFrames;
             m_damageHistory.clear();
-            if (m_output)
+            if (m_output && direct == DirectPresentationResult::Presented)
                 m_output->sendFrameCallbacks();
             return;
         }
     }
     if (m_directPresentationActive) {
+        const platform::DmabufDescription *description = nullptr;
+        if (m_directPresentationView && m_directPresentationView->currentBuffer().hasContent()) {
+            QWaylandBufferRef buffer = m_directPresentationView->currentBuffer();
+            description = LinuxDmabuf::descriptionFor(buffer.wl_buffer());
+        }
+        if (m_directPresentationRevoker)
+            m_directPresentationRevoker(description);
         qInfo() << "B.QS returns to GL composition";
         m_directPresentationActive = false;
+        m_directPresentationView = nullptr;
         repaint = QRegion(outputRect);
         requestFullRepaint();
     }

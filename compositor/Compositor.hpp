@@ -43,6 +43,14 @@ namespace wm {
 class WindowManager;
 }
 
+//! Result of asking an output backend to bypass GL composition for one frame.
+enum class DirectPresentationResult
+{
+    Failed,
+    Presented,
+    Deferred,
+};
+
 /*!
  * The B.QS Wayland server.
  *
@@ -75,8 +83,18 @@ public:
      * composited fullscreen at the current one.
      */
     void setOutputModeSetter(std::function<QWaylandOutputMode(const QSize &)> setter);
-    //! Optional synchronous full-frame copy; false keeps ordinary composition.
-    void setDirectPresenter(std::function<bool(const platform::DmabufDescription &)> presenter);
+    /*!
+     * Optional direct presentation.
+     *
+     * A deferred frame stays on the direct path but receives neither a client
+     * frame callback nor a GL fallback; the backend retries it once its producer
+     * has reached the presentation boundary.
+     */
+    void setDirectPresenter(
+            std::function<DirectPresentationResult(const platform::DmabufDescription &)> presenter);
+    //! Tear down a direct lease before the first GL fallback frame is drawn.
+    void setDirectPresentationRevoker(
+            std::function<void(const platform::DmabufDescription *)> revoker);
     //! Ask the backend for a mode and, if it lands, republish the output at it.
     bool requestOutputMode(const QSize &size);
     void initialize();
@@ -150,7 +168,9 @@ private:
     quint64 m_frameCount = 0;
     bool m_forceFullRepaint = false;
     std::function<QWaylandOutputMode(const QSize &)> m_outputModeSetter;
-    std::function<bool(const platform::DmabufDescription &)> m_directPresenter;
+    std::function<DirectPresentationResult(const platform::DmabufDescription &)> m_directPresenter;
+    std::function<void(const platform::DmabufDescription *)> m_directPresentationRevoker;
+    QPointer<SurfaceView> m_directPresentationView;
     bool m_directPresentationActive = false;
     bool m_exclusiveAnnounced = false;
     //! The client with the pointer asked for a null cursor surface.

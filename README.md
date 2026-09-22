@@ -93,6 +93,7 @@ B.QS takes no options beyond `--wayland-socket-name`, which names the socket it 
 | `BQS_FORCE_POT=1` | Pretend the GPU has no arbitrary texture sizes, exercising the XVR-1200's padded-texture path. |
 | `BQS_XWM_DEBUG=1` | Trace the X window manager. |
 | `BQS_NO_XWAYLAND=1` | Do not start XWayland at all. |
+| `BQS_PRESENT_TIMING=1` | KMS wall-clock diagnostics every 120 frames, separated by output size and direct/GL path: render (including `glFinish` and presentation-copy ioctl), EGL swap, and worst total. Adds no GPU synchronization; does not measure time outside `renderFrame`. |
 
 `WAYLAND_DISPLAY` is not one of them: it is what a *client* uses to find B.QS, and setting it for B.QS itself only confuses the host connection. Use `--wayland-socket-name` to choose the name clients will use.
 

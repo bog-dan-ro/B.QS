@@ -17,6 +17,7 @@ struct gbm_surface;
 namespace bqs {
 
 class Compositor;
+enum class DirectPresentationResult;
 
 namespace platform {
 class LibinputSeat;
@@ -101,7 +102,8 @@ private:
     void restoreMode();
     void scheduleFrame();
     void renderFrame();
-    bool presentDirect(const platform::DmabufDescription &description);
+    DirectPresentationResult presentDirect(const platform::DmabufDescription &description);
+    void revokeDirect(const platform::DmabufDescription *description);
 
     Compositor *m_compositor = nullptr;
     Gl13Renderer m_renderer;
@@ -134,6 +136,27 @@ private:
 
     bool m_frameScheduled = false;
     bool m_running = false;
+
+    // Opt-in wall-clock diagnostics; no extra GPU synchronization.
+    struct PresentationTiming
+    {
+        unsigned frames = 0;
+        qint64 renderNs = 0;
+        qint64 swapNs = 0;
+        qint64 finishNs = 0;
+        qint64 copyNs = 0;
+        qint64 maximumNs = 0;
+    };
+    bool m_tracePresentation = false;
+    bool m_frameDirect = false;
+    bool m_framePresented = false;
+    bool m_frameDeferred = false;
+    bool m_scanoutLeaseSupported = false;
+    bool m_scanoutLeaseActive = false;
+    qint64 m_frameFinishNs = 0;
+    qint64 m_frameCopyNs = 0;
+    QSize m_timingSize;
+    PresentationTiming m_presentationTiming[2];
 };
 
 } // namespace bqs

@@ -171,15 +171,20 @@ target_compile_definitions(bqs PRIVATE QT_STATICPLUGIN)
 
 # Optional development uAPI. Ordinary builds retain GL composition, and old
 # Wildcat headers compile without the experimental presentation path.
+pkg_check_modules(WildcatDrm QUIET xvr-1200-drm)
 find_path(BQS_WILDCAT_INCLUDE_DIR
     NAMES wildcat_drm.h
-    HINTS ${Libdrm_INCLUDE_DIRS}
+    HINTS ${WildcatDrm_INCLUDE_DIRS} ${Libdrm_INCLUDE_DIRS}
+    PATH_SUFFIXES xvr-1200
 )
 if(BQS_WILDCAT_INCLUDE_DIR)
+    message(STATUS "Wildcat presentation headers: ${BQS_WILDCAT_INCLUDE_DIR}")
     set_source_files_properties(platform/backend/KmsBackend.cpp PROPERTIES
         INCLUDE_DIRECTORIES "${BQS_WILDCAT_INCLUDE_DIR}"
         COMPILE_DEFINITIONS BQS_HAVE_WILDCAT_DRM=1
     )
+else()
+    message(STATUS "Wildcat presentation headers not found; GL composition only")
 endif()
 
 target_link_libraries(bqs

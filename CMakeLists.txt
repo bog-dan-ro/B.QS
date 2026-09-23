@@ -90,6 +90,12 @@ qt_add_executable(bqs
     renderer/RendererCaps.hpp
     shell/MenuView.cpp
     shell/MenuView.hpp
+    shell/menu/LauncherDelegates.cpp
+    shell/menu/LauncherDelegates.hpp
+    shell/menu/LauncherView.cpp
+    shell/menu/LauncherView.hpp
+    shell/menu/PopupMenuView.cpp
+    shell/menu/PopupMenuView.hpp
     shell/Session.cpp
     shell/Session.hpp
     shell/Shell.cpp

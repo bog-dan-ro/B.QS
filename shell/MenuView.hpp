@@ -9,9 +9,13 @@
 #include <QStringList>
 
 class QKeyEvent;
-class QPainter;
+class QMouseEvent;
+class QStackedLayout;
 
 namespace bqs::shell {
+
+class PopupMenuView;
+class LauncherView;
 
 struct MenuItem
 {
@@ -43,9 +47,8 @@ struct MenuItem
 /*!
  * A shell-owned menu, painted into the compositor rather than by QMenu.
  *
- * QMenu would become a window of the host session, which a compositor must
- * never do. The main applications menu uses a light two-pane launcher while
- * status-notifier menus retain the compact popup presentation.
+ * Composes PopupMenuView for context/status menus and LauncherView for
+ * the two-pane application launcher.
  */
 class MenuView final : public ShellWidget
 {
@@ -70,7 +73,6 @@ Q_SIGNALS:
     void dismissed();
 
 protected:
-    void paintEvent(QPaintEvent *event) override;
     void mouseMoveEvent(QMouseEvent *event) override;
     void mousePressEvent(QMouseEvent *event) override;
     void mouseReleaseEvent(QMouseEvent *event) override;
@@ -83,41 +85,11 @@ private:
         Launcher
     };
 
-    struct Category
-    {
-        QString key;
-        QString label;
-        QIcon icon;
-        QSet<QString> appIds;
-    };
-
-    void paintPopup(QPainter *painter);
-    void paintLauncher(QPainter *painter);
-    QRect itemRect(int index) const;
-    int itemAt(const QPoint &position) const;
-    QRect categoryRect(int index) const;
-    int categoryAt(const QPoint &position) const;
-    QRect launcherItemRect(int visibleRow) const;
-    int launcherItemAt(const QPoint &position) const;
-    QList<int> filteredLauncherItems() const;
-    void rebuildCategories();
-    void ensureLauncherHighlightVisible();
-    void setLauncherHover(int category, int item);
-    void setHighlight(int index);
-    int nextSelectable(int from, int direction) const;
-
     Mode m_mode = Mode::Popup;
-    QList<MenuItem> m_items;
-    QList<DesktopMenuCategory> m_menuCategories;
-    QList<Category> m_categories;
-    int m_highlight = -1;
-    int m_selectedCategory = 0;
-    int m_hoverCategory = -1;
-    int m_hoverLauncherItem = -1;
-    int m_scrollOffset = 0;
-    int m_categoryScrollOffset = 0;
-    QString m_query;
-    int m_itemHeight = 20;
+    bool m_inMouseEvent = false;
+    QStackedLayout *m_stackLayout = nullptr;
+    PopupMenuView *m_popupView = nullptr;
+    LauncherView *m_launcherView = nullptr;
 };
 
 } // namespace bqs::shell

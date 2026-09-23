@@ -476,6 +476,23 @@ void ShellServicesTest::menuIcons()
     QVERIFY(menu.handleKey(&enter));
     QCOMPARE(launched.count(), 1);
     QCOMPARE(launched.first(), QVariantList({ 11 }));
+
+    // Test mouse events on launcher (verify no recursive event loop)
+    QMouseEvent moveEvent(QEvent::MouseMove, QPointF(250, 100), QPointF(250, 100), QPointF(250, 100),
+                          Qt::NoButton, Qt::LeftButton, Qt::NoModifier);
+    QCoreApplication::sendEvent(&menu, &moveEvent);
+
+    // Test mouse move and release on popup menu
+    menu.setItems({ MenuItem::action(QStringLiteral("Action 1"), 42) });
+    menu.resize(menu.preferredSize());
+    QCoreApplication::sendEvent(&menu, &moveEvent);
+
+    QSignalSpy popupSpy(&menu, &MenuView::triggered);
+    QMouseEvent popupRelease(QEvent::MouseButtonRelease, QPointF(10, 10), QPointF(10, 10), QPointF(10, 10),
+                             Qt::LeftButton, Qt::NoButton, Qt::NoModifier);
+    QCoreApplication::sendEvent(&menu, &popupRelease);
+    QCOMPARE(popupSpy.count(), 1);
+    QCOMPARE(popupSpy.first(), QVariantList({ 42 }));
 }
 
 void ShellServicesTest::applicationIcons()

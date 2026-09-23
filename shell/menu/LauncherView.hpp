@@ -39,7 +39,7 @@ public:
     QSize sizeHint() const override;
     void clearHighlight();
     bool handleKey(QKeyEvent *event);
-    bool scroll(int angleDelta);
+    bool scroll(int angleDelta, const QPoint &localPos = QPoint());
     void handleMouseMove(const QPoint &pos);
     void handleMouseRelease(const QPoint &pos);
 

@@ -85,10 +85,10 @@ bool MenuView::handleKey(QKeyEvent *event)
     return handled;
 }
 
-bool MenuView::scroll(int angleDelta)
+bool MenuView::scroll(int angleDelta, const QPoint &localPos)
 {
     if (m_mode == Mode::Launcher) {
-        bool handled = m_launcherView->scroll(angleDelta);
+        bool handled = m_launcherView->scroll(angleDelta, localPos);
         if (handled)
             invalidate();
         return handled;

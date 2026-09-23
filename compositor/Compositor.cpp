@@ -3,6 +3,7 @@
 #include "compositor/DmabufClientBuffer.hpp"
 #include "compositor/XWaylandManager.hpp"
 #include "compositor/XdgShellSurface.hpp"
+#include "compositor/XdgToplevelDrag.hpp"
 #include "compositor/LinuxDmabuf.hpp"
 #include "compositor/SurfaceView.hpp"
 #include "platform/BufferAge.hpp"
@@ -17,9 +18,11 @@
 #include <QGuiApplication>
 #include <QKeyEvent>
 #include <QRegion>
+#include <QWaylandDrag>
 #include <QWaylandOutput>
 #include <QWaylandOutputMode>
 #include <QWaylandSeat>
+#include <QWaylandXdgToplevel>
 
 #include <QtWaylandCompositor/private/qwaylandkeyboard_p.h>
 #include <QtWaylandCompositor/private/qwaylandxdgoutputv1_p.h>
@@ -30,6 +33,7 @@
 #include <QWaylandXdgDecorationManagerV1>
 #include <QWaylandXdgOutputV1>
 #include <QWaylandXdgShell>
+#include <QWaylandXdgSurface>
 #include <QWindow>
 
 #include <wayland-server-core.h>
@@ -271,6 +275,28 @@ void Compositor::initialize()
     m_xdgDecoration->setExtensionContainer(this);
     m_xdgDecoration->setPreferredMode(QWaylandXdgToplevel::ServerSideDecoration);
     m_xdgDecoration->initialize();
+
+    m_xdgToplevelDragManager = new XdgToplevelDragManager(this);
+    m_xdgToplevelDragManager->initialize();
+    connect(m_xdgToplevelDragManager, &XdgToplevelDragManager::toplevelAttached, this,
+            [this](QWaylandXdgToplevel *toplevel, const QPoint &offset) {
+                m_dragToplevel = toplevel;
+                m_dragOffset = offset;
+                if (toplevel && toplevel->xdgSurface() && toplevel->xdgSurface()->surface()) {
+                    wm::Window *window = m_windowManager->windowForSurface(toplevel->xdgSurface()->surface());
+                    if (window) {
+                        window->setPosition(m_pointerPosition - offset);
+                        window->markPlaced();
+                        m_windowManager->raise(window);
+                        emit renderRequested();
+                    }
+                }
+            });
+    connect(m_xdgToplevelDragManager, &XdgToplevelDragManager::dragEnded, this,
+            [this] {
+                m_dragToplevel = nullptr;
+                emit renderRequested();
+            });
 
     /*
      * Clients can render at their chosen resolution while presenting at the
@@ -597,6 +623,7 @@ void Compositor::setFullRepaint(bool enabled)
 
 void Compositor::handleMousePress(const QPoint &position, Qt::MouseButton button)
 {
+    m_pointerPosition = position;
     if (m_windowManager->dismissPopupGrabAt(position, m_shell->coversPoint(position))) {
         m_pointerConsumed = true;
         m_pointerGrab = nullptr;
@@ -635,6 +662,31 @@ void Compositor::handleMousePress(const QPoint &position, Qt::MouseButton button
 
 void Compositor::handleMouseRelease(const QPoint &position, Qt::MouseButton button, Qt::MouseButtons buttons)
 {
+    m_pointerPosition = position;
+
+    if (m_dragToplevel) {
+        QWaylandDrag *drag = defaultSeat() ? defaultSeat()->drag() : nullptr;
+        if (drag) {
+            SurfaceView *view = m_windowManager->hitTest(position).view;
+            QWaylandSurface *targetSurface = view ? view->surface() : nullptr;
+            QWaylandSurface *dragSurface = (m_dragToplevel && m_dragToplevel->xdgSurface())
+                    ? m_dragToplevel->xdgSurface()->surface() : nullptr;
+            if (targetSurface && targetSurface != dragSurface) {
+                QPoint surfacePos = view->mapToSurface(position);
+                drag->dragMove(targetSurface, surfacePos);
+                drag->drop();
+            } else {
+                if (m_xdgToplevelDragManager && m_xdgToplevelDragManager->activeDrag())
+                    m_xdgToplevelDragManager->activeDrag()->completeDropOnDesktop();
+                drag->cancelDrag();
+            }
+        }
+        m_dragToplevel = nullptr;
+        m_pointerGrab = nullptr;
+        emit renderRequested();
+        return;
+    }
+
     const bool handledByShell = m_shell->handlePointerRelease(position, button);
     const bool handledByWindowManager = !handledByShell && m_windowManager->pointerRelease(position, button);
     if (m_pointerConsumed || handledByShell || handledByWindowManager) {
@@ -655,6 +707,32 @@ void Compositor::handleMouseRelease(const QPoint &position, Qt::MouseButton butt
 
 void Compositor::handleMouseMove(const QPoint &position)
 {
+    m_pointerPosition = position;
+
+    QWaylandSurface *dragSurface = (m_dragToplevel && m_dragToplevel->xdgSurface())
+            ? m_dragToplevel->xdgSurface()->surface() : nullptr;
+    if (dragSurface) {
+        wm::Window *window = m_windowManager->windowForSurface(dragSurface);
+        if (window) {
+            window->setPosition(position - m_dragOffset);
+            window->markPlaced();
+            emit renderRequested();
+        }
+
+        QWaylandDrag *drag = defaultSeat() ? defaultSeat()->drag() : nullptr;
+        if (drag) {
+            SurfaceView *view = m_windowManager->hitTest(position).view;
+            QWaylandSurface *targetSurface = view ? view->surface() : nullptr;
+            if (targetSurface && targetSurface != dragSurface) {
+                QPoint surfacePos = view->mapToSurface(position);
+                drag->dragMove(targetSurface, surfacePos);
+            } else {
+                drag->dragMove(nullptr, {});
+            }
+        }
+        return;
+    }
+
     if (m_windowManager->pointerMove(position))
         return;
     if (m_shell->handlePointerMove(position) || m_pointerConsumed)
@@ -820,7 +898,12 @@ void Compositor::handleToplevelCreated(QWaylandXdgToplevel *toplevel, QWaylandXd
 {
     Q_UNUSED(xdgSurface);
 
-    m_windowManager->addWindow(new XdgShellSurface(toplevel));
+    wm::Window *window = m_windowManager->addWindow(new XdgShellSurface(toplevel));
+    if (m_dragToplevel && toplevel == m_dragToplevel) {
+        window->setPosition(m_pointerPosition - m_dragOffset);
+        window->markPlaced();
+        m_windowManager->raise(window);
+    }
     emit renderRequested();
 }
 

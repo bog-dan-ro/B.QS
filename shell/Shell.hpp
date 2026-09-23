@@ -125,6 +125,7 @@ private:
     QHash<QString, QList<QPointer<wm::Window>>> m_runningApplications;
 
     QRegion m_damage;
+    QPoint m_pointerPosition;
     QPointer<QWidget> m_pointerTarget;
     ShellWidget *m_pointerLayer = nullptr;
     ShellWidget *m_hoverLayer = nullptr;

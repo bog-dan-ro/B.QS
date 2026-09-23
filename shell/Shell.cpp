@@ -129,6 +129,7 @@ QList<Shell::Layer> Shell::layers() const
 
 bool Shell::handlePointerPress(const QPoint &position, Qt::MouseButton button)
 {
+    m_pointerPosition = position;
     hideStatusToolTip();
     QPoint local;
     ShellWidget *layer = layerAt(position, &local);
@@ -153,6 +154,7 @@ bool Shell::handlePointerPress(const QPoint &position, Qt::MouseButton button)
 
 bool Shell::handlePointerMove(const QPoint &position)
 {
+    m_pointerPosition = position;
     QPoint local;
     ShellWidget *layer = layerAt(position, &local);
     setHoverLayer(layer);
@@ -163,17 +165,19 @@ bool Shell::handlePointerMove(const QPoint &position)
     }
     setHoverTarget(hoverTarget);
 
-    // An open menu takes over a drag as soon as the pointer enters it, so the
-    // BeOS press-drag-release gesture picks an item.
-    if (m_menuVisible && layer == m_menu) {
-        deliverMouse(m_menu, QEvent::MouseMove, local, position, Qt::NoButton, Qt::LeftButton);
-        return true;
-    }
-
+    // If a widget has grabbed the pointer (e.g. scrollbar, button, view),
+    // it MUST receive the drag move events.
     if (m_pointerTarget && m_pointerLayer) {
         QPoint layerLocal = position - (m_pointerLayer == m_menu ? m_menuGeometry : m_deskbarGeometry).topLeft();
         deliverMouse(m_pointerTarget, QEvent::MouseMove, m_pointerTarget->mapFrom(m_pointerLayer, layerLocal), position,
                      Qt::NoButton, Qt::LeftButton);
+        return true;
+    }
+
+    // An open popup menu takes over a drag as soon as the pointer enters it, so the
+    // BeOS press-drag-release gesture picks an item.
+    if (m_menuVisible && layer == m_menu && m_menu->mode() == MenuView::Mode::Popup) {
+        deliverMouse(m_menu, QEvent::MouseMove, local, position, Qt::NoButton, Qt::LeftButton);
         return true;
     }
 
@@ -188,6 +192,7 @@ bool Shell::handlePointerMove(const QPoint &position)
 
 bool Shell::handlePointerRelease(const QPoint &position, Qt::MouseButton button)
 {
+    m_pointerPosition = position;
     // A menu is opened by the release, never by the press: a menu that appeared
     // under the pointer on press would be dismissed by its own release.
     if (m_desktopMenuPending) {
@@ -201,30 +206,32 @@ bool Shell::handlePointerRelease(const QPoint &position, Qt::MouseButton button)
     QPoint local;
     ShellWidget *layer = layerAt(position, &local);
 
-    if (m_menuVisible && layer == m_menu) {
+    if (m_pointerTarget && m_pointerLayer) {
+        QWidget *target = m_pointerTarget;
+        ShellWidget *pointerLayer = m_pointerLayer;
+        m_pointerTarget = nullptr;
+        m_pointerLayer = nullptr;
+
+        const QRect layerGeometry = pointerLayer == m_menu ? m_menuGeometry : m_deskbarGeometry;
+        deliverMouse(target, QEvent::MouseButtonRelease, target->mapFrom(pointerLayer, position - layerGeometry.topLeft()),
+                     position, button, Qt::NoButton);
+        return true;
+    }
+
+    if (m_menuVisible && layer == m_menu && m_menu->mode() == MenuView::Mode::Popup) {
         m_pointerTarget = nullptr;
         m_pointerLayer = nullptr;
         deliverMouse(m_menu, QEvent::MouseButtonRelease, local, position, button, Qt::NoButton);
         return true;
     }
 
-    if (!m_pointerTarget || !m_pointerLayer)
-        return layer != nullptr;
-
-    QWidget *target = m_pointerTarget;
-    ShellWidget *pointerLayer = m_pointerLayer;
-    m_pointerTarget = nullptr;
-    m_pointerLayer = nullptr;
-
-    const QRect layerGeometry = pointerLayer == m_menu ? m_menuGeometry : m_deskbarGeometry;
-    deliverMouse(target, QEvent::MouseButtonRelease, target->mapFrom(pointerLayer, position - layerGeometry.topLeft()),
-                 position, button, Qt::NoButton);
-    return true;
+    return layer != nullptr;
 }
 
 bool Shell::handleMouseWheel(const QPoint &angleDelta)
 {
-    return m_menuVisible && m_hoverLayer == m_menu && m_menu->scroll(angleDelta.y());
+    return m_menuVisible && m_hoverLayer == m_menu
+            && m_menu->scroll(angleDelta.y(), m_pointerPosition - m_menuGeometry.topLeft());
 }
 
 bool Shell::handleDesktopPress(const QPoint &position, Qt::MouseButton button)

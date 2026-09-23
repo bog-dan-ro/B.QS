@@ -63,6 +63,8 @@ qt_add_executable(bqs
     compositor/XWaylandManager.hpp
     compositor/XdgShellSurface.cpp
     compositor/XdgShellSurface.hpp
+    compositor/XdgToplevelDrag.cpp
+    compositor/XdgToplevelDrag.hpp
     compositor/bqs-dmabuf.json
     decorations/BeDecoration.cpp
     decorations/BeDecoration.hpp
@@ -151,7 +153,10 @@ qt_add_executable(bqs
 )
 
 qt_generate_wayland_protocol_server_sources(bqs
-    FILES "${WAYLAND_PROTOCOLS_DIR}/stable/linux-dmabuf/linux-dmabuf-v1.xml"
+    FILES
+        "${WAYLAND_PROTOCOLS_DIR}/stable/linux-dmabuf/linux-dmabuf-v1.xml"
+        "${WAYLAND_PROTOCOLS_DIR}/staging/xdg-toplevel-drag/xdg-toplevel-drag-v1.xml"
+        "${WAYLAND_PROTOCOLS_DIR}/stable/xdg-shell/xdg-shell.xml"
 )
 
 qt_add_resources(bqs "bqsshell"

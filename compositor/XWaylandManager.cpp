@@ -507,6 +507,16 @@ void XWaylandManager::handleConfigureRequest(xcb_configure_request_event_t *even
     quint16 mask = 0;
     quint32 values[4] = {};
     int count = 0;
+    if (event->value_mask & XCB_CONFIG_WINDOW_X) {
+        mask |= XCB_CONFIG_WINDOW_X;
+        values[count++] = event->x;
+        entry->geometry.setX(event->x);
+    }
+    if (event->value_mask & XCB_CONFIG_WINDOW_Y) {
+        mask |= XCB_CONFIG_WINDOW_Y;
+        values[count++] = event->y;
+        entry->geometry.setY(event->y);
+    }
     if (event->value_mask & XCB_CONFIG_WINDOW_WIDTH) {
         mask |= XCB_CONFIG_WINDOW_WIDTH;
         values[count++] = event->width;
@@ -520,8 +530,15 @@ void XWaylandManager::handleConfigureRequest(xcb_configure_request_event_t *even
     if (count > 0)
         xcb_configure_window(m_connection, event->window, mask, values);
 
-    if (entry->managedWindow)
-        entry->managedWindow->setTargetSize(entry->geometry.size());
+    if (entry->managedWindow) {
+        if ((event->value_mask & (XCB_CONFIG_WINDOW_X | XCB_CONFIG_WINDOW_Y))
+            && (!entry->decorate || entry->positionSpecified)) {
+            entry->managedWindow->setPosition(entry->geometry.topLeft());
+            entry->managedWindow->markPlaced();
+        }
+        if (event->value_mask & (XCB_CONFIG_WINDOW_WIDTH | XCB_CONFIG_WINDOW_HEIGHT))
+            entry->managedWindow->setTargetSize(entry->geometry.size());
+    }
 }
 
 void XWaylandManager::handleConfigureNotify(xcb_configure_notify_event_t *event)

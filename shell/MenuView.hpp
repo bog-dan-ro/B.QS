@@ -62,11 +62,19 @@ public:
     void setMenuCategories(const QList<DesktopMenuCategory> &categories);
     QSize preferredSize() const;
 
+    enum class Mode
+    {
+        Popup,
+        Launcher
+    };
+
+    Mode mode() const { return m_mode; }
+
     void clearHighlight();
     //! Keyboard navigation: returns true when the key was used.
     bool handleKey(QKeyEvent *event);
     //! Scroll the launcher by a mouse-wheel angle delta.
-    bool scroll(int angleDelta);
+    bool scroll(int angleDelta, const QPoint &localPos = QPoint());
 
 Q_SIGNALS:
     void triggered(int id);
@@ -79,12 +87,6 @@ protected:
     void leaveEvent(QEvent *event) override;
 
 private:
-    enum class Mode
-    {
-        Popup,
-        Launcher
-    };
-
     Mode m_mode = Mode::Popup;
     bool m_inMouseEvent = false;
     QStackedLayout *m_stackLayout = nullptr;

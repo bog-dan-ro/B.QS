@@ -814,9 +814,21 @@ void WindowManager::beginMove(Window *window, const QPoint &position)
     m_interaction = Interaction::Move;
     m_grabWindow = window;
     m_grabRegion = deco::Region::Tab;
+    m_grabEdges = {};
+
+    if (!window->isPlaced()) {
+        const QSize size = window->size().isValid() && !window->size().isEmpty()
+                ? window->size()
+                : window->committedSize();
+        if (!size.isEmpty()) {
+            const QPoint origin = position - QPoint(size.width() / 2, qMin(size.height() / 2, 16));
+            window->setPosition(origin);
+            window->markPlaced();
+        }
+    }
+
     m_grabOrigin = position;
     m_grabRect = window->clientRect();
-    m_grabEdges = {};
 }
 
 void WindowManager::beginResize(Window *window, const QPoint &position, Qt::Edges edges)
@@ -837,6 +849,19 @@ void WindowManager::updateMove(const QPoint &position)
 {
     if (!m_grabWindow)
         return;
+
+    if (!m_grabWindow->isPlaced()) {
+        const QSize size = m_grabWindow->size().isValid() && !m_grabWindow->size().isEmpty()
+                ? m_grabWindow->size()
+                : m_grabWindow->committedSize();
+        if (!size.isEmpty()) {
+            const QPoint origin = position - QPoint(size.width() / 2, qMin(size.height() / 2, 16));
+            m_grabWindow->setPosition(origin);
+            m_grabWindow->markPlaced();
+            m_grabOrigin = position;
+            m_grabRect = m_grabWindow->clientRect();
+        }
+    }
 
     const QPoint delta = position - m_grabOrigin;
     m_grabWindow->setPosition(constrainFramePosition(m_grabWindow, m_grabRect.topLeft() + delta));
@@ -888,6 +913,12 @@ void WindowManager::placePendingWindows()
     for (Window *window : std::as_const(m_windows)) {
         if (window->isPlaced())
             continue;
+
+        if (window == m_grabWindow) {
+            window->markPlaced();
+            continue;
+        }
+
         /*
          * A fullscreen window is already where it belongs.  Cascading it costs
          * more than a cosmetic offset: the compositor only gives the output to
@@ -912,16 +943,25 @@ void WindowManager::placePendingWindows()
 
         Window *parent = parentOf(window);
         if (parent && parent->isPlaced()) {
-            const QRect parentFrame = parent->frameRect();
-            int x = parentFrame.center().x() - frameSize.width() / 2;
-            int y = parentFrame.center().y() - frameSize.height() / 2;
+            if (window->shellSurface() && window->shellSurface()->isModal()) {
+                const QRect parentFrame = parent->frameRect();
+                int x = parentFrame.center().x() - frameSize.width() / 2;
+                int y = parentFrame.center().y() - frameSize.height() / 2;
 
-            x = qBound(available.left(), x, qMax(available.left(), available.right() - frameSize.width()));
-            y = qBound(available.top(), y, qMax(available.top(), available.bottom() - frameSize.height()));
+                x = qBound(available.left(), x, qMax(available.left(), available.right() - frameSize.width()));
+                y = qBound(available.top(), y, qMax(available.top(), available.bottom() - frameSize.height()));
 
-            window->setPosition(QPoint(x, y) + QPoint(margins.left(), margins.top()));
-            window->markPlaced();
-            continue;
+                window->setPosition(QPoint(x, y) + QPoint(margins.left(), margins.top()));
+                window->markPlaced();
+                continue;
+            }
+
+            if (!decorated && m_pointerPosition != QPoint()) {
+                const QPoint origin = m_pointerPosition - QPoint(frameSize.width() / 2, qMin(frameSize.height() / 2, 16));
+                window->setPosition(constrainFramePosition(window, origin));
+                window->markPlaced();
+                continue;
+            }
         }
 
         const int cascade = static_cast<int>(m_placementIndex++ % kCascadeCount) * kCascadeStep;

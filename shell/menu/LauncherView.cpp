@@ -311,6 +311,14 @@ LauncherView::LauncherView(QWidget *parent) : QFrame(parent)
 
     connect(m_appView, &QListView::clicked, this, &LauncherView::onAppActivated);
     connect(m_appView, &QListView::activated, this, &LauncherView::onAppActivated);
+    connect(m_categoryView->verticalScrollBar(), &QScrollBar::valueChanged, this, [this] {
+        update();
+        emit needsUpdate();
+    });
+    connect(m_appView->verticalScrollBar(), &QScrollBar::valueChanged, this, [this] {
+        update();
+        emit needsUpdate();
+    });
 
     // Footer
     auto *footerWidget = new QWidget(this);
@@ -460,13 +468,18 @@ bool LauncherView::handleKey(QKeyEvent *event)
     return false;
 }
 
-bool LauncherView::scroll(int angleDelta)
+bool LauncherView::scroll(int angleDelta, const QPoint &localPos)
 {
     if (angleDelta == 0)
         return false;
 
-    const QPoint mousePos = mapFromGlobal(QCursor::pos());
-    QListView *targetView = mousePos.x() < kSidebarWidth ? m_categoryView : m_appView;
+    QListView *targetView = nullptr;
+    if (!localPos.isNull()) {
+        targetView = localPos.x() < kSidebarWidth ? m_categoryView : m_appView;
+    } else {
+        const QPoint mousePos = mapFromGlobal(QCursor::pos());
+        targetView = mousePos.x() < kSidebarWidth ? m_categoryView : m_appView;
+    }
     if (!targetView || !targetView->verticalScrollBar())
         return false;
 
@@ -493,9 +506,9 @@ void LauncherView::paintEvent(QPaintEvent *event)
 
 void LauncherView::handleMouseMove(const QPoint &pos)
 {
-    const QPoint appPos = m_appView->mapFrom(this, pos);
-    if (m_appView->rect().contains(appPos)) {
-        const QModelIndex index = m_appView->indexAt(appPos);
+    const QPoint viewportPos = m_appView->viewport()->mapFrom(this, pos);
+    if (m_appView->viewport()->rect().contains(viewportPos)) {
+        const QModelIndex index = m_appView->indexAt(viewportPos);
         if (index.isValid() && index.data(Qt::UserRole).toInt() >= 0) {
             if (m_appView->currentIndex() != index) {
                 m_appView->setCurrentIndex(index);
@@ -508,18 +521,18 @@ void LauncherView::handleMouseMove(const QPoint &pos)
 
 void LauncherView::handleMouseRelease(const QPoint &pos)
 {
-    const QPoint appPos = m_appView->mapFrom(this, pos);
-    if (m_appView->rect().contains(appPos)) {
-        const QModelIndex index = m_appView->indexAt(appPos);
+    const QPoint appViewportPos = m_appView->viewport()->mapFrom(this, pos);
+    if (m_appView->viewport()->rect().contains(appViewportPos)) {
+        const QModelIndex index = m_appView->indexAt(appViewportPos);
         if (index.isValid()) {
             onAppActivated(index);
             return;
         }
     }
 
-    const QPoint catPos = m_categoryView->mapFrom(this, pos);
-    if (m_categoryView->rect().contains(catPos)) {
-        const QModelIndex index = m_categoryView->indexAt(catPos);
+    const QPoint catViewportPos = m_categoryView->viewport()->mapFrom(this, pos);
+    if (m_categoryView->viewport()->rect().contains(catViewportPos)) {
+        const QModelIndex index = m_categoryView->indexAt(catViewportPos);
         if (index.isValid()) {
             m_selectedCategory = index.row();
             m_categoryView->setCurrentIndex(index);

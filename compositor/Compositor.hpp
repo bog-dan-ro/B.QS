@@ -29,6 +29,7 @@ class Gl13Renderer;
 class LinuxDmabuf;
 class SurfaceView;
 class XWaylandManager;
+class XdgToplevelDragManager;
 
 namespace platform {
 class XWaylandServer;
@@ -156,6 +157,10 @@ private:
     QWaylandXdgShell *m_xdgShell = nullptr;
     QWaylandXdgDecorationManagerV1 *m_xdgDecoration = nullptr;
     LinuxDmabuf *m_linuxDmabuf = nullptr;
+    XdgToplevelDragManager *m_xdgToplevelDragManager = nullptr;
+    QPointer<QWaylandXdgToplevel> m_dragToplevel;
+    QPoint m_dragOffset;
+    QPoint m_pointerPosition;
     platform::XWaylandServer *m_xwaylandServer = nullptr;
     XWaylandManager *m_xwaylandManager = nullptr;
     wl_protocol_logger *m_protocolLogger = nullptr;

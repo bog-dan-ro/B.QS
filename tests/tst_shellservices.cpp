@@ -223,6 +223,8 @@ private Q_SLOTS:
     void localDesktopOverride();
     void desktopMenuSpec();
     void dynamicMenuViewCategories();
+    void toolbarDragFollowsCursor();
+    void launcherScrollbarInteraction();
 };
 
 void ShellServicesTest::applicationDiscovery()
@@ -964,6 +966,80 @@ void ShellServicesTest::dynamicMenuViewCategories()
     QVERIFY(menu.handleKey(&enter));
     QCOMPARE(launched.count(), 1);
     QCOMPARE(launched.first(), QVariantList({ 100 }));
+}
+
+void ShellServicesTest::toolbarDragFollowsCursor()
+{
+    bqs::deco::Decoration decoration(QApplication::font());
+    bqs::wm::WindowManager manager(&decoration);
+    manager.setOutputSize(QSize(1024, 768));
+
+    auto *parentSurface = new FakeShellSurface;
+    parentSurface->setTitle(QStringLiteral("Main Window"));
+    bqs::wm::Window *parent = manager.addWindow(parentSurface);
+    parent->setPosition(QPoint(100, 100));
+    parent->markPlaced();
+
+    // Detached toolbar (transient, undecorated)
+    auto *toolbarSurface = new FakeShellSurface;
+    toolbarSurface->setTitle(QStringLiteral("Toolbar"));
+    toolbarSurface->setParentShellSurface(parentSurface);
+    toolbarSurface->setDecorated(false);
+    bqs::wm::Window *toolbar = manager.addWindow(toolbarSurface);
+
+    // Client requests move upon tear-off at cursor position (250, 150)
+    const QPoint cursorPosition(250, 150);
+    manager.pointerMove(cursorPosition);
+    emit toolbarSurface->moveRequested();
+
+    // Verify it is placed under the cursor, NOT centered on parent
+    QVERIFY(toolbar->isPlaced());
+    const QPoint initialPos = toolbar->position();
+    QVERIFY(toolbar->clientRect().contains(cursorPosition));
+
+    // Moving the cursor moves the toolbar
+    const QPoint newCursor(300, 200);
+    manager.pointerMove(newCursor);
+    QCOMPARE(toolbar->position(), initialPos + QPoint(50, 50));
+
+    // Calling updateForFrame / placePendingWindows must not reposition it to parent center
+    manager.updateForFrame();
+    QCOMPARE(toolbar->position(), initialPos + QPoint(50, 50));
+
+    manager.pointerRelease(newCursor, Qt::LeftButton);
+
+    // Also test fallback placement when client does not send moveRequested
+    auto *fallbackSurface = new FakeShellSurface;
+    fallbackSurface->setTitle(QStringLiteral("Fallback Toolbar"));
+    fallbackSurface->setParentShellSurface(parentSurface);
+    fallbackSurface->setDecorated(false);
+    bqs::wm::Window *fallbackToolbar = manager.addWindow(fallbackSurface);
+
+    const QPoint hoverPos(400, 300);
+    manager.pointerMove(hoverPos);
+    manager.updateForFrame();
+
+    QVERIFY(fallbackToolbar->isPlaced());
+    QVERIFY(fallbackToolbar->clientRect().contains(hoverPos));
+    QVERIFY(fallbackToolbar->position() != QPoint(21, 46));
+}
+
+void ShellServicesTest::launcherScrollbarInteraction()
+{
+    MenuView menu;
+    QList<MenuItem> items;
+    for (int i = 0; i < 50; ++i) {
+        items.append(MenuItem::launcher(QStringLiteral("App %1").arg(i), QStringLiteral("Description"), i,
+                                        { QStringLiteral("Utility") }, {}, {},
+                                        QStringLiteral("app%1.desktop").arg(i)));
+    }
+    menu.setLauncherItems(items);
+    menu.resize(menu.preferredSize());
+    QVERIFY(!menu.backingImage(1.0).isNull());
+
+    // Scroll down with wheel using local coordinates, then back up
+    QVERIFY(menu.scroll(-120, QPoint(300, 200)));
+    QVERIFY(menu.scroll(120, QPoint(300, 200)));
 }
 
 QTEST_MAIN(ShellServicesTest)

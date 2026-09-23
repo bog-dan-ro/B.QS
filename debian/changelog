@@ -1,3 +1,12 @@
+bqs (0.2.1-1) unstable; urgency=medium
+
+  * Use Wildcat exclusive scanout presentation (ABI 1.62 scanout lease).
+  * Fix fullscreen transitions and add opt-in direct presentation.
+  * Land pending desktop commands before bypassing GL draw path.
+  * startbqs: drop redundant SDL_VIDEO_WAYLAND_MODE_EMULATION=0.
+
+ -- BogDan Vatra <bogdan@kde.org>  Wed, 23 Sep 2026 10:30:00 +0300
+
 bqs (0.2.0-1) unstable; urgency=medium
 
   * Fullscreen is honoured.  It used to be declined with a plain configure

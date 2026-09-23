@@ -143,13 +143,22 @@ class FakeShellSurface final : public bqs::wm::ShellSurface
 
 public:
     QWaylandSurface *surface() const override { return nullptr; }
-    QString title() const override { return QStringLiteral("Fake window"); }
+    ShellSurface *parentShellSurface() const override { return m_parentShellSurface; }
+    QString title() const override { return m_title.isEmpty() ? QStringLiteral("Fake window") : m_title; }
     QString applicationId() const override { return QStringLiteral("org.example.Fake"); }
     qint64 processId() const override { return m_processId; }
     bool isMapped() const override { return m_mapped; }
     QRect windowGeometry() const override { return QRect(0, 0, 320, 200); }
+    bool isModal() const override { return m_modal; }
+    bool isDecorated() const override { return m_decorated; }
     void configure(const QSize &, bool, bool, bool, bool) override { }
     void requestClose() override { }
+
+    void setTitle(const QString &title)
+    {
+        m_title = title;
+        emit titleChanged();
+    }
 
     void setMapped(bool mapped)
     {
@@ -162,11 +171,33 @@ public:
     void setMappedSilently(bool mapped) { m_mapped = mapped; }
     void setProcessId(qint64 processId) { m_processId = processId; }
 
+    void setParentShellSurface(ShellSurface *parent)
+    {
+        m_parentShellSurface = parent;
+        emit parentSurfaceChanged();
+    }
+
+    void setModal(bool modal)
+    {
+        m_modal = modal;
+        emit modalChanged();
+    }
+
+    void setDecorated(bool decorated)
+    {
+        m_decorated = decorated;
+        emit decorationChanged();
+    }
+
     void requestMinimize() { emit minimizeRequested(); }
     void closeRole() { emit closed(); }
 
 private:
+    QString m_title;
+    ShellSurface *m_parentShellSurface = nullptr;
     bool m_mapped = true;
+    bool m_modal = false;
+    bool m_decorated = true;
     qint64 m_processId = 0;
 };
 
@@ -186,6 +217,8 @@ private Q_SLOTS:
     void trayKnobbles();
     void windowMappingLifecycle();
     void minimizedWindowLifecycle();
+    void modalDialogStacking();
+    void undecoratedWindowLifecycle();
     void desktopEntrySpecCompliance();
     void localDesktopOverride();
     void desktopMenuSpec();
@@ -581,6 +614,115 @@ void ShellServicesTest::minimizedWindowLifecycle()
     QVERIFY(!second->isMinimized());
     QVERIFY(manager.windows().contains(second));
     QVERIFY(manager.windowsInCreationOrder().contains(second));
+}
+
+void ShellServicesTest::modalDialogStacking()
+{
+    bqs::deco::Decoration decoration(QApplication::font());
+    bqs::wm::WindowManager manager(&decoration);
+    manager.setOutputSize(QSize(1024, 768));
+
+    auto *parentSurface = new FakeShellSurface;
+    parentSurface->setTitle(QStringLiteral("Main Window"));
+    bqs::wm::Window *parent = manager.addWindow(parentSurface);
+    parent->setPosition(QPoint(500, 100));
+
+    auto *dialogSurface = new FakeShellSurface;
+    dialogSurface->setTitle(QStringLiteral("Modal Dialog"));
+    dialogSurface->setParentShellSurface(parentSurface);
+    dialogSurface->setModal(true);
+    bqs::wm::Window *dialog = manager.addWindow(dialogSurface);
+    dialog->setPosition(QPoint(100, 100));
+
+    auto *otherSurface = new FakeShellSurface;
+    otherSurface->setTitle(QStringLiteral("Other Window"));
+    bqs::wm::Window *other = manager.addWindow(otherSurface);
+    other->setPosition(QPoint(300, 300));
+
+    // Stacking is [parent, dialog, other]
+    QCOMPARE(manager.windows().size(), 3);
+    QCOMPARE(manager.windows().at(0), parent);
+    QCOMPARE(manager.windows().at(1), dialog);
+    QCOMPARE(manager.windows().at(2), other);
+    QCOMPARE(manager.activeWindow(), other);
+
+    // Verify parentOf and findModalChild
+    QCOMPARE(manager.parentOf(dialog), parent);
+    QCOMPARE(manager.findModalChild(parent), dialog);
+    QCOMPARE(manager.findModalChild(other), nullptr);
+
+    // Clicking / activating parent window:
+    // Modal dialog must stay ON TOP of parent and receive focus!
+    manager.activate(parent);
+    QCOMPARE(manager.activeWindow(), dialog);
+    // parent and dialog raised above other: [other, parent, dialog]
+    QCOMPARE(manager.windows().size(), 3);
+    QCOMPARE(manager.windows().at(0), other);
+    QCOMPARE(manager.windows().at(1), parent);
+    QCOMPARE(manager.windows().at(2), dialog);
+
+    // Raising parent directly: dialog must still stay above parent!
+    manager.raise(parent);
+    QCOMPARE(manager.windows().last(), dialog);
+    QVERIFY(manager.windows().indexOf(dialog) > manager.windows().indexOf(parent));
+
+    // Pointer press on parent window client area while modal dialog is open:
+    // Must swallow click (return true) and keep dialog active!
+    const QPoint parentCenter = parent->clientRect().center();
+    QVERIFY(manager.pointerPress(parentCenter, Qt::LeftButton));
+    QCOMPARE(manager.activeWindow(), dialog);
+    QCOMPARE(manager.windows().last(), dialog);
+
+    // Minimize parent window: dialog must also be minimized!
+    manager.setMinimized(parent, true);
+    QVERIFY(parent->isMinimized());
+    QVERIFY(dialog->isMinimized());
+    QCOMPARE(manager.windows(), QList<bqs::wm::Window *>({ other }));
+    QCOMPARE(manager.activeWindow(), other);
+
+    // Restore parent window: dialog must also be restored and stay on top!
+    manager.setMinimized(parent, false);
+    QVERIFY(!parent->isMinimized());
+    QVERIFY(!dialog->isMinimized());
+    QCOMPARE(manager.windows().last(), dialog);
+    QVERIFY(manager.windows().indexOf(dialog) > manager.windows().indexOf(parent));
+    QCOMPARE(manager.activeWindow(), dialog);
+}
+
+void ShellServicesTest::undecoratedWindowLifecycle()
+{
+    bqs::deco::Decoration decoration(QApplication::font());
+    bqs::wm::WindowManager manager(&decoration);
+    manager.setOutputSize(QSize(1024, 768));
+
+    auto *surface = new FakeShellSurface;
+    surface->setTitle(QStringLiteral("Undecorated Window"));
+    surface->setDecorated(false);
+    bqs::wm::Window *window = manager.addWindow(surface);
+    window->setPosition(QPoint(50, 50));
+
+    QVERIFY(!window->isDecorated());
+    QCOMPARE(window->frameRect(), window->clientRect());
+    QCOMPARE(window->bodyRect(), window->clientRect());
+    QVERIFY(window->tabRect().isEmpty());
+    QVERIFY(window->tabImage(1.0).isNull());
+
+    // Hit test inside client area
+    const auto hit = manager.hitTest(QPoint(60, 60));
+    QCOMPARE(hit.window, window);
+    QCOMPARE(hit.region, bqs::deco::Region::Client);
+
+    // Hit test above client area (where a tab would normally be on a decorated window):
+    // Should be None for an undecorated window!
+    const auto hitAbove = manager.hitTest(QPoint(60, 40));
+    QCOMPARE(hitAbove.region, bqs::deco::Region::None);
+
+    // Dynamically toggle decoration back on
+    surface->setDecorated(true);
+    QVERIFY(window->isDecorated());
+    QVERIFY(window->frameRect() != window->clientRect());
+    QVERIFY(!window->tabRect().isEmpty());
+    QVERIFY(!window->tabImage(1.0).isNull());
 }
 
 void ShellServicesTest::desktopEntrySpecCompliance()

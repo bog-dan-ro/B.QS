@@ -488,14 +488,19 @@ void Compositor::render(Gl13Renderer *renderer, const QSize &logicalSize, qreal 
         if (!window->view()->hasContent())
             continue;
 
-        const QRegion painted = QRegion(window->bodyRect()) | QRegion(window->tabRect());
+        const QRegion painted = window->isDecorated()
+                ? (QRegion(window->bodyRect()) | QRegion(window->tabRect()))
+                : QRegion(window->clientRect());
         if ((painted - covered).isEmpty())
             continue;
 
         visible.prepend(window);
 
-        QRegion opaque = (QRegion(window->bodyRect()) - QRegion(window->clientRect()))
-                | QRegion(window->tabRect());
+        QRegion opaque;
+        if (window->isDecorated()) {
+            opaque = (QRegion(window->bodyRect()) - QRegion(window->clientRect()))
+                    | QRegion(window->tabRect());
+        }
         if (viewIsOpaque(window->view()))
             opaque |= QRegion(window->clientRect() & window->presentationRect());
         covered |= opaque;
@@ -535,13 +540,15 @@ void Compositor::render(Gl13Renderer *renderer, const QSize &logicalSize, qreal 
     for (wm::Window *window : std::as_const(visible)) {
         SurfaceView *view = window->view();
         const QRect clientRect = window->clientRect();
-        renderer->drawSolidRects(m_decoration->borderRects(clientRect));
-        // tabImage() can regenerate the image and advance its revision. Keep
-        // that order explicit: function argument evaluation order must not let
-        // the renderer see new pixels with the previous cache revision.
-        const QImage &tabImage = window->tabImage(devicePixelRatio);
-        const quint64 tabRevision = window->tabRevision();
-        renderer->drawImage(window, tabImage, tabRevision, window->tabRect());
+        if (window->isDecorated()) {
+            renderer->drawSolidRects(m_decoration->borderRects(clientRect));
+            // tabImage() can regenerate the image and advance its revision. Keep
+            // that order explicit: function argument evaluation order must not let
+            // the renderer see new pixels with the previous cache revision.
+            const QImage &tabImage = window->tabImage(devicePixelRatio);
+            const quint64 tabRevision = window->tabRevision();
+            renderer->drawImage(window, tabImage, tabRevision, window->tabRect());
+        }
 
         // While a drag resizes the frame ahead of the client, the part of the
         // new client area the old buffer does not reach shows the frame colour.

@@ -33,6 +33,7 @@ constexpr const char *kAtomNames[] = {
     "_NET_WM_STATE_FULLSCREEN",
     "_NET_WM_STATE_MAXIMIZED_HORZ",
     "_NET_WM_STATE_MAXIMIZED_VERT",
+    "_NET_WM_STATE_MODAL",
     "_NET_SUPPORTED",
     "_NET_SUPPORTING_WM_CHECK",
     "_NET_ACTIVE_WINDOW",
@@ -40,6 +41,8 @@ constexpr const char *kAtomNames[] = {
     "_NET_WM_WINDOW_TYPE_NORMAL",
     "_NET_WM_WINDOW_TYPE_DIALOG",
     "_NET_WM_WINDOW_TYPE_UTILITY",
+    "_NET_WM_WINDOW_TYPE_TOOLBAR",
+    "_NET_WM_WINDOW_TYPE_DOCK",
     "_NET_WM_WINDOW_TYPE_MENU",
     "_NET_WM_WINDOW_TYPE_DROPDOWN_MENU",
     "_NET_WM_WINDOW_TYPE_POPUP_MENU",
@@ -47,10 +50,20 @@ constexpr const char *kAtomNames[] = {
     "_NET_WM_WINDOW_TYPE_COMBO",
     "_NET_WM_WINDOW_TYPE_DND",
     "_NET_WM_WINDOW_TYPE_SPLASH",
+    "_MOTIF_WM_HINTS",
     "WL_SURFACE_ID",
     "WL_SURFACE_SERIAL",
     "UTF8_STRING",
 };
+
+struct MwmHints {
+    quint32 flags;
+    quint32 functions;
+    quint32 decorations;
+    qint32 input_mode;
+    quint32 status;
+};
+constexpr quint32 kMwmHintsDecorations = (1 << 1);
 bool debugEnabled()
 {
     static const bool enabled = qEnvironmentVariableIsSet("BQS_XWM_DEBUG");
@@ -107,6 +120,47 @@ QSize XShellSurface::minimumSize() const
 QSize XShellSurface::maximumSize() const
 {
     return m_maximumSize;
+}
+
+QWaylandSurface *XShellSurface::parentSurface() const
+{
+    if (m_transientFor != XCB_WINDOW_NONE)
+        return m_manager->surfaceForWindow(m_transientFor);
+    return nullptr;
+}
+
+bool XShellSurface::isModal() const
+{
+    return m_modal;
+}
+
+bool XShellSurface::isDecorated() const
+{
+    return m_decorated;
+}
+
+void XShellSurface::updateTransientFor(xcb_window_t transientFor)
+{
+    if (m_transientFor == transientFor)
+        return;
+    m_transientFor = transientFor;
+    emit parentSurfaceChanged();
+}
+
+void XShellSurface::updateModal(bool modal)
+{
+    if (m_modal == modal)
+        return;
+    m_modal = modal;
+    emit modalChanged();
+}
+
+void XShellSurface::updateDecorated(bool decorated)
+{
+    if (m_decorated == decorated)
+        return;
+    m_decorated = decorated;
+    emit decorationChanged();
 }
 
 void XShellSurface::configure(const QSize &size, bool active, bool maximized, bool fullscreen,
@@ -248,6 +302,12 @@ bool XWaylandManager::start()
     return true;
 }
 
+QWaylandSurface *XWaylandManager::surfaceForWindow(xcb_window_t window) const
+{
+    XWindow *entry = m_windows.value(window);
+    return entry ? entry->surface.data() : nullptr;
+}
+
 bool XWaylandManager::initializeAtoms()
 {
     xcb_intern_atom_cookie_t cookies[AtomCount];
@@ -291,6 +351,7 @@ void XWaylandManager::announceWindowManager()
         m_atoms[NetWmState],
         m_atoms[NetWmStateMaximizedHorizontal],
         m_atoms[NetWmStateMaximizedVertical],
+        m_atoms[NetWmStateModal],
         m_atoms[NetActiveWindow],
         m_atoms[NetWmWindowType],
     };
@@ -370,6 +431,9 @@ void XWaylandManager::handleCreateNotify(xcb_create_notify_event_t *event)
     readSizeHints(entry);
     readProtocols(entry);
     readWindowType(entry);
+    readTransientFor(entry);
+    readWmState(entry);
+    readMotifHints(entry);
 }
 
 void XWaylandManager::handleDestroyNotify(xcb_destroy_notify_event_t *event)
@@ -492,6 +556,12 @@ void XWaylandManager::handlePropertyNotify(xcb_property_notify_event_t *event)
         readProtocols(entry);
     else if (event->atom == m_atoms[NetWmWindowType])
         readWindowType(entry);
+    else if (event->atom == XCB_ATOM_WM_TRANSIENT_FOR)
+        readTransientFor(entry);
+    else if (event->atom == m_atoms[NetWmState])
+        readWmState(entry);
+    else if (event->atom == m_atoms[MotifWmHints])
+        readMotifHints(entry);
 }
 
 void XWaylandManager::handleClientMessage(xcb_client_message_event_t *event)
@@ -526,20 +596,26 @@ void XWaylandManager::handleClientMessage(xcb_client_message_event_t *event)
 
     if (event->type == m_atoms[NetWmState]) {
         XWindow *entry = m_windows.value(event->window);
-        if (!entry || !entry->managedWindow)
+        if (!entry)
             return;
 
         const quint32 action = event->data.data32[0];
         for (int index = 1; index <= 2; ++index) {
             const xcb_atom_t state = event->data.data32[index];
-            if (state != m_atoms[NetWmStateMaximizedHorizontal] && state != m_atoms[NetWmStateMaximizedVertical])
-                continue;
-
-            const bool maximized =
-                    action == kStateAdd || (action == kStateToggle && !entry->managedWindow->isMaximized());
-            if (action == kStateRemove || action == kStateAdd || action == kStateToggle) {
-                entry->managedWindow->setMaximized(maximized, m_windowManager->availableFrameRect());
-                break;
+            if (state == m_atoms[NetWmStateModal]) {
+                const bool modal = action == kStateAdd || (action == kStateToggle && !entry->modal);
+                if (action == kStateRemove || action == kStateAdd || action == kStateToggle) {
+                    entry->modal = modal;
+                    if (entry->shellSurface)
+                        entry->shellSurface->updateModal(modal);
+                }
+            } else if (entry->managedWindow && (state == m_atoms[NetWmStateMaximizedHorizontal] || state == m_atoms[NetWmStateMaximizedVertical])) {
+                const bool maximized =
+                        action == kStateAdd || (action == kStateToggle && !entry->managedWindow->isMaximized());
+                if (action == kStateRemove || action == kStateAdd || action == kStateToggle) {
+                    entry->managedWindow->setMaximized(maximized, m_windowManager->availableFrameRect());
+                    break;
+                }
             }
         }
     }
@@ -600,6 +676,11 @@ void XWaylandManager::readSizeHints(XWindow *entry)
         entry->minimumSize = QSize(hints.min_width, hints.min_height);
     if (hints.flags & XCB_ICCCM_SIZE_HINT_P_MAX_SIZE)
         entry->maximumSize = QSize(hints.max_width, hints.max_height);
+    if (hints.flags & (XCB_ICCCM_SIZE_HINT_US_POSITION | XCB_ICCCM_SIZE_HINT_P_POSITION)) {
+        entry->positionSpecified = true;
+        if (hints.flags & XCB_ICCCM_SIZE_HINT_P_POSITION)
+            entry->geometry.moveTopLeft(QPoint(hints.x, hints.y));
+    }
 
     if (entry->shellSurface)
         entry->shellSurface->updateSizeHints(entry->minimumSize, entry->maximumSize);
@@ -641,13 +722,73 @@ void XWaylandManager::readWindowType(XWindow *entry)
     const int count = xcb_get_property_value_length(reply) / int(sizeof(xcb_atom_t));
     for (int index = 0; index < count; ++index) {
         const xcb_atom_t type = atoms[index];
-        // Menus, tooltips and the like place themselves and carry no frame.
-        if (type == m_atoms[NetWmWindowTypeMenu] || type == m_atoms[NetWmWindowTypeDropdownMenu]
+        // Menus, toolbars, tooltips, dock and the like place themselves or carry no frame.
+        if (type == m_atoms[NetWmWindowTypeToolbar] || type == m_atoms[NetWmWindowTypeDock]
+            || type == m_atoms[NetWmWindowTypeMenu] || type == m_atoms[NetWmWindowTypeDropdownMenu]
             || type == m_atoms[NetWmWindowTypePopupMenu] || type == m_atoms[NetWmWindowTypeTooltip]
             || type == m_atoms[NetWmWindowTypeCombo] || type == m_atoms[NetWmWindowTypeDnd]
             || type == m_atoms[NetWmWindowTypeSplash]) {
             entry->decorate = false;
             break;
+        }
+    }
+    free(reply);
+
+    if (entry->shellSurface)
+        entry->shellSurface->updateDecorated(entry->decorate);
+}
+
+void XWaylandManager::readTransientFor(XWindow *entry)
+{
+    xcb_window_t prop = XCB_WINDOW_NONE;
+    const xcb_get_property_cookie_t cookie = xcb_icccm_get_wm_transient_for(m_connection, entry->window);
+    if (xcb_icccm_get_wm_transient_for_reply(m_connection, cookie, &prop, nullptr)) {
+        entry->transientFor = prop;
+    } else {
+        entry->transientFor = XCB_WINDOW_NONE;
+    }
+    if (entry->shellSurface)
+        entry->shellSurface->updateTransientFor(entry->transientFor);
+}
+
+void XWaylandManager::readWmState(XWindow *entry)
+{
+    const xcb_get_property_cookie_t cookie =
+            xcb_get_property(m_connection, 0, entry->window, m_atoms[NetWmState], XCB_ATOM_ATOM, 0, 64);
+    xcb_get_property_reply_t *reply = xcb_get_property_reply(m_connection, cookie, nullptr);
+    if (!reply)
+        return;
+
+    bool modal = false;
+    const auto *atoms = static_cast<const xcb_atom_t *>(xcb_get_property_value(reply));
+    const int count = xcb_get_property_value_length(reply) / int(sizeof(xcb_atom_t));
+    for (int index = 0; index < count; ++index) {
+        if (atoms[index] == m_atoms[NetWmStateModal]) {
+            modal = true;
+            break;
+        }
+    }
+    free(reply);
+
+    entry->modal = modal;
+    if (entry->shellSurface)
+        entry->shellSurface->updateModal(entry->modal);
+}
+
+void XWaylandManager::readMotifHints(XWindow *entry)
+{
+    const xcb_get_property_cookie_t cookie =
+            xcb_get_property(m_connection, 0, entry->window, m_atoms[MotifWmHints], m_atoms[MotifWmHints], 0, 5);
+    xcb_get_property_reply_t *reply = xcb_get_property_reply(m_connection, cookie, nullptr);
+    if (!reply)
+        return;
+
+    if (xcb_get_property_value_length(reply) >= int(sizeof(MwmHints))) {
+        const auto *hints = static_cast<const MwmHints *>(xcb_get_property_value(reply));
+        if (hints->flags & kMwmHintsDecorations) {
+            entry->decorate = (hints->decorations != 0);
+            if (entry->shellSurface)
+                entry->shellSurface->updateDecorated(entry->decorate);
         }
     }
     free(reply);
@@ -684,12 +825,12 @@ void XWaylandManager::present(XWindow *entry)
 {
     if (debugEnabled()) {
         qInfo() << "XWM present window" << Qt::hex << entry->window << Qt::dec << "mapped" << entry->mapped << "surface"
-                << (entry->surface != nullptr) << "decorate" << entry->decorate;
+                << (entry->surface != nullptr) << "overrideRedirect" << entry->overrideRedirect << "decorate" << entry->decorate;
     }
     if (!entry->mapped || !entry->surface || entry->managedWindow || entry->unmanagedView)
         return;
 
-    if (!entry->decorate) {
+    if (entry->overrideRedirect) {
         // Placed by the client, drawn above the window stack, never decorated.
         entry->unmanagedView = m_windowManager->addUnmanagedSurface(entry->surface, entry->geometry.topLeft());
         return;
@@ -699,8 +840,15 @@ void XWaylandManager::present(XWindow *entry)
     shellSurface->updateTitle(entry->title);
     shellSurface->updateApplicationId(entry->applicationId);
     shellSurface->updateSizeHints(entry->minimumSize, entry->maximumSize);
+    shellSurface->updateTransientFor(entry->transientFor);
+    shellSurface->updateModal(entry->modal);
+    shellSurface->updateDecorated(entry->decorate);
     entry->shellSurface = shellSurface;
     entry->managedWindow = m_windowManager->addWindow(shellSurface);
+    if (!entry->decorate || entry->positionSpecified) {
+        entry->managedWindow->setPosition(entry->geometry.topLeft());
+        entry->managedWindow->markPlaced();
+    }
 }
 
 void XWaylandManager::withdraw(XWindow *entry)

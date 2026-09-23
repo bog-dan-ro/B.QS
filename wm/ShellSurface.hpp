@@ -36,6 +36,14 @@ public:
     virtual QRect windowGeometry() const = 0;
     virtual QSize minimumSize() const { return {}; }
     virtual QSize maximumSize() const { return {}; }
+    //! The Wayland surface of the parent window, if this is a transient child.
+    virtual QWaylandSurface *parentSurface() const { return nullptr; }
+    //! The parent shell surface, if directly known.
+    virtual ShellSurface *parentShellSurface() const { return nullptr; }
+    //! Whether this window is modal to its parent or application.
+    virtual bool isModal() const { return false; }
+    //! Whether the window manager should provide frame decorations.
+    virtual bool isDecorated() const { return true; }
 
     /*!
      * Tell the client which geometry and state the window manager decided on.
@@ -70,6 +78,9 @@ Q_SIGNALS:
     //! The shell role was destroyed even if its underlying wl_surface remains alive.
     void closed();
     void windowGeometryChanged();
+    void parentSurfaceChanged();
+    void modalChanged();
+    void decorationChanged();
     //! The client asked for an interactive move or resize itself.
     void moveRequested();
     void resizeRequested(Qt::Edges edges);

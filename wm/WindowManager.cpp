@@ -359,31 +359,125 @@ Window *WindowManager::activeWindow() const
     return m_activeWindow;
 }
 
+Window *WindowManager::windowForSurface(const QWaylandSurface *surface) const
+{
+    if (!surface)
+        return nullptr;
+    for (Window *window : m_windows) {
+        if (window->view()->surface() == surface)
+            return window;
+    }
+    for (Window *window : m_knownWindows) {
+        if (window->view()->surface() == surface)
+            return window;
+    }
+    return nullptr;
+}
+
+Window *WindowManager::parentOf(const Window *window) const
+{
+    if (!window || !window->shellSurface())
+        return nullptr;
+    if (ShellSurface *parentRole = window->shellSurface()->parentShellSurface()) {
+        for (Window *w : m_windows) {
+            if (w->shellSurface() == parentRole)
+                return w;
+        }
+        for (Window *w : m_knownWindows) {
+            if (w->shellSurface() == parentRole)
+                return w;
+        }
+    }
+    return windowForSurface(window->shellSurface()->parentSurface());
+}
+
+bool WindowManager::isDescendantOf(const Window *window, const Window *ancestor) const
+{
+    if (!window || !ancestor || window == ancestor)
+        return false;
+    const Window *curr = parentOf(window);
+    int depth = 0;
+    while (curr && depth++ < 32) {
+        if (curr == ancestor)
+            return true;
+        curr = parentOf(curr);
+    }
+    return false;
+}
+
+QList<Window *> WindowManager::transientDescendants(const Window *window) const
+{
+    QList<Window *> descendants;
+    if (!window)
+        return descendants;
+    for (Window *w : m_creationOrder) {
+        if (isDescendantOf(w, window))
+            descendants.append(w);
+    }
+    return descendants;
+}
+
+Window *WindowManager::findModalChild(const Window *window) const
+{
+    if (!window)
+        return nullptr;
+    for (auto it = m_windows.crbegin(); it != m_windows.crend(); ++it) {
+        Window *candidate = *it;
+        if (candidate != window && candidate->shellSurface() && candidate->shellSurface()->isModal()) {
+            if (isDescendantOf(candidate, window))
+                return candidate;
+            if (candidate->processId() > 0 && candidate->processId() == window->processId()
+                && parentOf(candidate) == nullptr) {
+                return candidate;
+            }
+        }
+    }
+    return nullptr;
+}
+
 void WindowManager::activate(Window *window)
 {
     if (window && window->isMinimized()) {
         window->setMinimized(false);
         if (!m_windows.contains(window))
             m_windows.append(window);
+        for (Window *descendant : transientDescendants(window)) {
+            descendant->setMinimized(false);
+            if (!m_windows.contains(descendant))
+                m_windows.append(descendant);
+        }
     }
 
-    raise(window);
+    if (window) {
+        Window *target = window;
+        if (Window *modal = findModalChild(window))
+            target = modal;
 
-    if (m_activeWindow == window)
+        raise(target);
+
+        if (m_activeWindow == target)
+            return;
+
+        if (m_activeWindow)
+            m_activeWindow->setActive(false);
+
+        m_activeWindow = target;
+        target->setActive(true);
+
+        m_damage |= QRegion(target->frameRect());
+
+        emit keyboardFocusRequested(target->view());
+        emit activeWindowChanged(target);
+        emit windowListChanged();
+        emit damaged();
         return;
+    }
 
     if (m_activeWindow)
         m_activeWindow->setActive(false);
-
-    m_activeWindow = window;
-    if (window)
-        window->setActive(true);
-
-    if (window)
-        m_damage |= QRegion(window->frameRect());
-
-    emit keyboardFocusRequested(window ? window->view() : nullptr);
-    emit activeWindowChanged(window);
+    m_activeWindow = nullptr;
+    emit keyboardFocusRequested(nullptr);
+    emit activeWindowChanged(nullptr);
     emit windowListChanged();
     emit damaged();
 }
@@ -418,13 +512,26 @@ void WindowManager::setMinimized(Window *window, bool minimized)
     if (m_grabWindow == window)
         cancelInteraction();
 
+    const QList<Window *> descendants = transientDescendants(window);
+
     m_damage |= QRegion(window->frameRect());
     m_windows.removeOne(window);
     window->setMinimized(true);
 
-    if (m_activeWindow == window) {
+    for (Window *descendant : descendants) {
+        if (!descendant->isMinimized()) {
+            m_damage |= QRegion(descendant->frameRect());
+            m_windows.removeOne(descendant);
+            descendant->setMinimized(true);
+        }
+    }
+
+    if (m_activeWindow == window || descendants.contains(m_activeWindow.data())) {
         m_activeWindow = nullptr;
         window->setActive(false);
+        for (Window *descendant : descendants)
+            descendant->setActive(false);
+
         if (!m_windows.isEmpty()) {
             activate(m_windows.last());
             return;
@@ -439,14 +546,44 @@ void WindowManager::setMinimized(Window *window, bool minimized)
 
 void WindowManager::raise(Window *window)
 {
-    if (!window || m_windows.isEmpty() || m_windows.last() == window)
+    if (!window || m_windows.isEmpty())
         return;
 
-    if (m_windows.removeOne(window)) {
-        m_windows.append(window);
-        m_damage |= QRegion(window->frameRect());
-        emit damaged();
+    Window *root = window;
+    int depth = 0;
+    while (Window *p = parentOf(root)) {
+        if (++depth > 32)
+            break;
+        root = p;
     }
+
+    QList<Window *> family;
+    for (Window *w : std::as_const(m_windows)) {
+        if (w == root || isDescendantOf(w, root))
+            family.append(w);
+    }
+
+    if (family.isEmpty())
+        return;
+
+    QList<Window *> toRaise;
+    toRaise.append(window);
+    for (Window *descendant : transientDescendants(window)) {
+        if (m_windows.contains(descendant))
+            toRaise.append(descendant);
+    }
+
+    for (Window *w : toRaise)
+        family.removeOne(w);
+    family.append(toRaise);
+
+    for (Window *w : family)
+        m_windows.removeOne(w);
+    m_windows.append(family);
+
+    for (Window *w : family)
+        m_damage |= QRegion(w->frameRect());
+    emit damaged();
 }
 
 WindowManager::Hit WindowManager::hitTest(const QPoint &position) const
@@ -458,13 +595,21 @@ WindowManager::Hit WindowManager::hitTest(const QPoint &position) const
 
     for (auto it = m_windows.crbegin(); it != m_windows.crend(); ++it) {
         Window *window = *it;
+        if (!window->isDecorated()) {
+            if (window->clientRect().contains(position)) {
+                if (!window->view()->surface() || window->view()->acceptsInputAt(position))
+                    return { window, window->view(), deco::Region::Client };
+            }
+            continue;
+        }
+
         const deco::Region region = m_decoration->hitTest(window->clientRect(), window->title(), position);
         if (region == deco::Region::None)
             continue;
         if (region == deco::Region::Client) {
             // A surface with a restricted input region is transparent to the
             // pointer: keep looking underneath it.
-            if (window->view()->acceptsInputAt(position))
+            if (!window->view()->surface() || window->view()->acceptsInputAt(position))
                 return { window, window->view(), deco::Region::Client };
             continue;
         }
@@ -544,8 +689,13 @@ bool WindowManager::pointerPress(const QPoint &position, Qt::MouseButton button)
         return true;
 
     const Hit hit = hitTest(position);
-    if (hit.window)
+    if (hit.window) {
+        if (Window *modal = findModalChild(hit.window)) {
+            activate(modal);
+            return true;
+        }
         activate(hit.window);
+    }
 
     if (hit.region == deco::Region::Client || hit.region == deco::Region::None)
         return hit.window == nullptr && hit.view == nullptr;
@@ -755,14 +905,30 @@ void WindowManager::placePendingWindows()
         if (committed.isEmpty())
             continue;
 
-        const QSize frameSize = m_decoration->frameSizeFor(committed);
+        const bool decorated = window->isDecorated();
+        const QMargins margins = decorated ? m_decoration->margins() : QMargins();
+        const QSize frameSize = decorated ? m_decoration->frameSizeFor(committed) : committed;
         const QRect available = availableFrameRect();
+
+        Window *parent = parentOf(window);
+        if (parent && parent->isPlaced()) {
+            const QRect parentFrame = parent->frameRect();
+            int x = parentFrame.center().x() - frameSize.width() / 2;
+            int y = parentFrame.center().y() - frameSize.height() / 2;
+
+            x = qBound(available.left(), x, qMax(available.left(), available.right() - frameSize.width()));
+            y = qBound(available.top(), y, qMax(available.top(), available.bottom() - frameSize.height()));
+
+            window->setPosition(QPoint(x, y) + QPoint(margins.left(), margins.top()));
+            window->markPlaced();
+            continue;
+        }
+
         const int cascade = static_cast<int>(m_placementIndex++ % kCascadeCount) * kCascadeStep;
         const int maximumX = qMax(kCascadeMargin, available.width() - frameSize.width() - kCascadeMargin);
         const int maximumY = qMax(kCascadeMargin, available.height() - frameSize.height() - kCascadeMargin);
         const QPoint frameTopLeft(available.left() + qMin(kCascadeMargin + cascade, maximumX),
                                   available.top() + qMin(kCascadeMargin + cascade, maximumY));
-        const QMargins margins = m_decoration->margins();
         window->setPosition(frameTopLeft + QPoint(margins.left(), margins.top()));
         window->markPlaced();
     }
@@ -804,8 +970,9 @@ SurfaceView *WindowManager::viewForXdgSurface(QWaylandXdgSurface *xdgSurface) co
 
 QPoint WindowManager::constrainFramePosition(Window *window, const QPoint &clientTopLeft) const
 {
-    const QMargins margins = m_decoration->margins();
-    const QSize frameSize = m_decoration->frameSizeFor(window->size());
+    const bool decorated = window ? window->isDecorated() : true;
+    const QMargins margins = decorated ? m_decoration->margins() : QMargins();
+    const QSize frameSize = decorated ? m_decoration->frameSizeFor(window->size()) : window->size();
     QPoint frameTopLeft = clientTopLeft - QPoint(margins.left(), margins.top());
 
     const int maximumX = m_outputSize.width() - kMinimumVisible;

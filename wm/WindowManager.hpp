@@ -99,6 +99,12 @@ public:
     void setMinimized(Window *window, bool minimized);
     void raise(Window *window);
 
+    Window *windowForSurface(const QWaylandSurface *surface) const;
+    Window *parentOf(const Window *window) const;
+    bool isDescendantOf(const Window *window, const Window *ancestor) const;
+    QList<Window *> transientDescendants(const Window *window) const;
+    Window *findModalChild(const Window *window) const;
+
     Hit hitTest(const QPoint &position) const;
     //! Record the popup grab QtWaylandCompositor does not expose publicly.
     void registerPopupGrab(wl_client *client);

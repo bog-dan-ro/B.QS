@@ -42,6 +42,9 @@ public:
     QRect windowGeometry() const override;
     QSize minimumSize() const override;
     QSize maximumSize() const override;
+    QWaylandSurface *parentSurface() const override;
+    bool isModal() const override;
+    bool isDecorated() const override;
 
     void configure(const QSize &size, bool active, bool maximized, bool fullscreen,
                    bool resizing) override;
@@ -53,6 +56,9 @@ public:
     void updateTitle(const QString &title);
     void updateApplicationId(const QString &applicationId);
     void updateSizeHints(const QSize &minimum, const QSize &maximum);
+    void updateTransientFor(xcb_window_t transientFor);
+    void updateModal(bool modal);
+    void updateDecorated(bool decorated);
 
 private:
     XWaylandManager *m_manager = nullptr;
@@ -64,7 +70,10 @@ private:
     QSize m_maximumSize;
     QPoint m_position;
     QSize m_configuredSize;
+    xcb_window_t m_transientFor = XCB_WINDOW_NONE;
     bool m_active = false;
+    bool m_modal = false;
+    bool m_decorated = true;
 };
 
 /*!
@@ -91,6 +100,8 @@ public:
 
     bool start();
 
+    QWaylandSurface *surfaceForWindow(xcb_window_t window) const;
+
     //! X11 calls the shell surfaces need.
     void resizeWindow(xcb_window_t window, const QPoint &position, const QSize &size);
     void focusWindow(xcb_window_t window);
@@ -113,6 +124,7 @@ private:
         NetWmStateFullscreen,
         NetWmStateMaximizedHorizontal,
         NetWmStateMaximizedVertical,
+        NetWmStateModal,
         NetSupported,
         NetSupportingWmCheck,
         NetActiveWindow,
@@ -120,6 +132,8 @@ private:
         NetWmWindowTypeNormal,
         NetWmWindowTypeDialog,
         NetWmWindowTypeUtility,
+        NetWmWindowTypeToolbar,
+        NetWmWindowTypeDock,
         NetWmWindowTypeMenu,
         NetWmWindowTypeDropdownMenu,
         NetWmWindowTypePopupMenu,
@@ -127,6 +141,7 @@ private:
         NetWmWindowTypeCombo,
         NetWmWindowTypeDnd,
         NetWmWindowTypeSplash,
+        MotifWmHints,
         WlSurfaceId,
         WlSurfaceSerial,
         Utf8String,
@@ -141,6 +156,7 @@ private:
         QString applicationId;
         QSize minimumSize;
         QSize maximumSize;
+        xcb_window_t transientFor = XCB_WINDOW_NONE;
         quint32 pendingSurfaceId = 0;
         QPointer<QWaylandSurface> surface;
         QPointer<XShellSurface> shellSurface;
@@ -149,6 +165,8 @@ private:
         bool overrideRedirect = false;
         bool mapped = false;
         bool decorate = true;
+        bool modal = false;
+        bool positionSpecified = false;
         bool supportsDelete = false;
         bool supportsTakeFocus = false;
     };
@@ -173,6 +191,9 @@ private:
     void readSizeHints(XWindow *entry);
     void readProtocols(XWindow *entry);
     void readWindowType(XWindow *entry);
+    void readTransientFor(XWindow *entry);
+    void readWmState(XWindow *entry);
+    void readMotifHints(XWindow *entry);
     void associate(XWindow *entry);
     void retryPendingAssociations();
     void present(XWindow *entry);

@@ -61,6 +61,7 @@ public:
     void setMaximized(bool maximized, const QRect &availableFrameRect);
 
     bool isFullscreen() const;
+    bool isDecorated() const;
 
     /*!
      * A fullscreen request that arrived before the client had committed a size.

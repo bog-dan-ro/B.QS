@@ -25,6 +25,12 @@ Window::Window(ShellSurface *shellSurface, const deco::Decoration *decoration, Q
         emit damaged();
     });
     connect(m_shellSurface, &ShellSurface::applicationIdChanged, this, &Window::applicationIdChanged);
+    connect(m_shellSurface, &ShellSurface::decorationChanged, this, [this] {
+        const QRect previousFrame = frameRect();
+        invalidateTab();
+        m_frameDamage |= QRegion(previousFrame) | QRegion(frameRect());
+        emit damaged();
+    });
     connect(m_shellSurface, &ShellSurface::windowGeometryChanged, this, &Window::adoptCommittedSize);
     if (QWaylandSurface *surface = m_view->surface()) {
         connect(surface, &QWaylandSurface::destinationSizeChanged, this, &Window::adoptCommittedSize);
@@ -96,9 +102,9 @@ QRect Window::clientRect() const
 
 QRect Window::frameRect() const
 {
-    // A fullscreen window IS its client area: no border to draw, and nothing
+    // A window without decoration IS its client area: no border to draw, and nothing
     // outside the buffer for the compositor to have to fill.
-    if (m_fullscreen)
+    if (!isDecorated())
         return clientRect();
     return m_decoration->frameRect(clientRect());
 }
@@ -106,14 +112,14 @@ QRect Window::frameRect() const
 QRect Window::bodyRect() const
 {
     const QRect frame = frameRect();
-    if (m_fullscreen)
+    if (!isDecorated())
         return frame;
     return QRect(QPoint(frame.left(), frame.top() + m_decoration->tabHeight()), frame.bottomRight());
 }
 
 QRect Window::tabRect() const
 {
-    if (m_fullscreen)
+    if (!isDecorated())
         return {};
 
     const QRect client = clientRect();
@@ -124,6 +130,15 @@ QRect Window::tabRect() const
         m_tabRect = m_decoration->tabRect(client, currentTitle);
     }
     return m_tabRect;
+}
+
+bool Window::isDecorated() const
+{
+    if (m_fullscreen)
+        return false;
+    if (m_shellSurface && !m_shellSurface->isDecorated())
+        return false;
+    return true;
 }
 
 bool Window::isActive() const
@@ -155,9 +170,14 @@ void Window::setMaximized(bool maximized, const QRect &availableFrameRect)
     m_maximized = maximized;
     if (maximized) {
         m_restoreRect = clientRect();
-        const QMargins margins = m_decoration->margins();
-        setPosition(availableFrameRect.topLeft() + QPoint(margins.left(), margins.top()));
-        setTargetSize(m_decoration->clientSizeFor(availableFrameRect.size()));
+        if (isDecorated()) {
+            const QMargins margins = m_decoration->margins();
+            setPosition(availableFrameRect.topLeft() + QPoint(margins.left(), margins.top()));
+            setTargetSize(m_decoration->clientSizeFor(availableFrameRect.size()));
+        } else {
+            setPosition(availableFrameRect.topLeft());
+            setTargetSize(availableFrameRect.size());
+        }
     } else if (m_restoreRect.isValid()) {
         setPosition(m_restoreRect.topLeft());
         setTargetSize(m_restoreRect.size());
@@ -342,6 +362,11 @@ void Window::setPressedRegion(deco::Region region)
 
 const QImage &Window::tabImage(qreal devicePixelRatio)
 {
+    if (!isDecorated()) {
+        static const QImage nullImage;
+        return nullImage;
+    }
+
     const QRect tab = tabRect();
     const QString currentTitle = title();
     if (m_tabImage.isNull() || m_tabSize != tab.size() || m_tabTitle != currentTitle || m_tabActive != m_active

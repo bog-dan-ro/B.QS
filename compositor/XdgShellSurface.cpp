@@ -23,6 +23,13 @@ XdgShellSurface::XdgShellSurface(QWaylandXdgToplevel *toplevel, QObject *parent)
     connect(m_toplevel, &QWaylandXdgToplevel::unsetFullscreen, this,
             [this] { emit fullscreenRequested(false); });
     connect(m_toplevel, &QWaylandXdgToplevel::setMinimized, this, &ShellSurface::minimizeRequested);
+    connect(m_toplevel, &QWaylandXdgToplevel::parentToplevelChanged, this, &ShellSurface::parentSurfaceChanged);
+    connect(m_toplevel, &QWaylandXdgToplevel::modalChanged, this, &ShellSurface::modalChanged);
+    connect(m_toplevel, &QWaylandXdgToplevel::decorationModeChanged, this, &ShellSurface::decorationChanged);
+    if (m_toplevel->xdgSurface()) {
+        connect(m_toplevel->xdgSurface(), &QWaylandShellSurface::windowTypeChanged, this,
+                &ShellSurface::decorationChanged);
+    }
 
     if (QWaylandSurface *waylandSurface = surface()) {
         // QWaylandSurface outlives its wl_surface resource.  Watching QObject
@@ -78,6 +85,37 @@ QSize XdgShellSurface::minimumSize() const
 QSize XdgShellSurface::maximumSize() const
 {
     return m_toplevel ? m_toplevel->maxSize() : QSize();
+}
+
+QWaylandSurface *XdgShellSurface::parentSurface() const
+{
+    if (m_toplevel && m_toplevel->parentToplevel() && m_toplevel->parentToplevel()->xdgSurface())
+        return m_toplevel->parentToplevel()->xdgSurface()->surface();
+    return nullptr;
+}
+
+bool XdgShellSurface::isModal() const
+{
+    return m_toplevel ? m_toplevel->isModal() : false;
+}
+
+bool XdgShellSurface::isDecorated() const
+{
+    if (!m_toplevel)
+        return false;
+    if (m_toplevel->decorationMode() == QWaylandXdgToplevel::ClientSideDecoration)
+        return false;
+    if (QWaylandXdgSurface *xdgSurface = m_toplevel->xdgSurface()) {
+        const Qt::WindowType type = xdgSurface->windowType();
+        if ((type & Qt::FramelessWindowHint) != 0)
+            return false;
+        const Qt::WindowType baseType = static_cast<Qt::WindowType>(static_cast<int>(type) & int(Qt::WindowType_Mask));
+        if (baseType == Qt::Tool || baseType == Qt::Popup || baseType == Qt::ToolTip
+            || baseType == Qt::SplashScreen) {
+            return false;
+        }
+    }
+    return true;
 }
 
 void XdgShellSurface::configure(const QSize &size, bool active, bool maximized, bool fullscreen,

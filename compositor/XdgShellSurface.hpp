@@ -23,6 +23,9 @@ public:
     QRect windowGeometry() const override;
     QSize minimumSize() const override;
     QSize maximumSize() const override;
+    QWaylandSurface *parentSurface() const override;
+    bool isModal() const override;
+    bool isDecorated() const override;
 
     void configure(const QSize &size, bool active, bool maximized, bool fullscreen,
                    bool resizing) override;

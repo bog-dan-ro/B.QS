@@ -54,6 +54,11 @@ const QList<ApplicationEntry> &Session::applications() const
     return m_applicationRegistry->visibleApplications();
 }
 
+const DesktopMenu &Session::desktopMenu() const
+{
+    return m_applicationRegistry->desktopMenu();
+}
+
 const QProcessEnvironment &Session::environment() const
 {
     return m_environment;

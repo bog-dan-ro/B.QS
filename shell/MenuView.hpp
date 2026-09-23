@@ -1,6 +1,7 @@
 #pragma once
 
 #include "shell/ShellWidget.hpp"
+#include "shell/applications/DesktopMenu.hpp"
 
 #include <QIcon>
 #include <QList>
@@ -24,17 +25,18 @@ struct MenuItem
     QString description;
     QStringList categories;
     QStringList keywords;
+    QString desktopId;
 
     static MenuItem action(const QString &label, int id, bool enabled = true, bool checked = false, int depth = 0,
                            const QIcon &icon = {})
     {
-        return { label, id, false, enabled, checked, depth, icon, {}, {}, {} };
+        return { label, id, false, enabled, checked, depth, icon, {}, {}, {}, {} };
     }
-    static MenuItem divider() { return { QString(), -1, true, false, false, 0, {}, {}, {}, {} }; }
+    static MenuItem divider() { return { QString(), -1, true, false, false, 0, {}, {}, {}, {}, {} }; }
     static MenuItem launcher(const QString &label, const QString &description, int id, const QStringList &categories,
-                             const QStringList &keywords, const QIcon &icon = {})
+                             const QStringList &keywords, const QIcon &icon = {}, const QString &desktopId = {})
     {
-        return { label, id, false, true, false, 0, icon, description, categories, keywords };
+        return { label, id, false, true, false, 0, icon, description, categories, keywords, desktopId };
     }
 };
 
@@ -54,6 +56,7 @@ public:
 
     void setItems(const QList<MenuItem> &items);
     void setLauncherItems(const QList<MenuItem> &items);
+    void setMenuCategories(const QList<DesktopMenuCategory> &categories);
     QSize preferredSize() const;
 
     void clearHighlight();
@@ -85,6 +88,7 @@ private:
         QString key;
         QString label;
         QIcon icon;
+        QSet<QString> appIds;
     };
 
     void paintPopup(QPainter *painter);
@@ -104,12 +108,14 @@ private:
 
     Mode m_mode = Mode::Popup;
     QList<MenuItem> m_items;
+    QList<DesktopMenuCategory> m_menuCategories;
     QList<Category> m_categories;
     int m_highlight = -1;
     int m_selectedCategory = 0;
     int m_hoverCategory = -1;
     int m_hoverLauncherItem = -1;
     int m_scrollOffset = 0;
+    int m_categoryScrollOffset = 0;
     QString m_query;
     int m_itemHeight = 20;
 };

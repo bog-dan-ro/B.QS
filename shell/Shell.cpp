@@ -7,6 +7,7 @@
 #include "shell/ToolTipView.hpp"
 #include "shell/applications/ApplicationIcon.hpp"
 #include "shell/applications/ApplicationRegistry.hpp"
+#include "shell/applications/DesktopMenu.hpp"
 #include "shell/deskbar/Deskbar.hpp"
 #include "shell/statusnotifier/DBusMenuModel.hpp"
 #include "shell/statusnotifier/StatusNotifierItemProxy.hpp"
@@ -353,6 +354,7 @@ void Shell::syncWindowList()
 void Shell::openMenu(const QPoint &anchor, MenuCorner corner)
 {
     m_activeDBusMenu = nullptr;
+    m_menu->setMenuCategories(m_session->desktopMenu().categories());
     showMenuItems(m_menuItems, anchor, corner, true);
 }
 
@@ -552,7 +554,8 @@ void Shell::reloadMenu()
         const ApplicationEntry &application = applications.at(index);
         const QString description = application.comment.isEmpty() ? application.genericName : application.comment;
         m_menuItems.append(MenuItem::launcher(application.name, description, index, application.categories,
-                                              application.keywords, applicationIcon(application.icon)));
+                                              application.keywords, applicationIcon(application.icon),
+                                              application.id));
     }
 }
 

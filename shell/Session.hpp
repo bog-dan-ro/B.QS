@@ -10,6 +10,7 @@ namespace bqs::shell {
 
 class ApplicationLauncher;
 class ApplicationRegistry;
+class DesktopMenu;
 
 /*!
  * The desktop session: what B.QS launches and the environment it launches into.
@@ -26,6 +27,7 @@ public:
     explicit Session(const QString &waylandSocket, QObject *parent = nullptr);
 
     const QList<ApplicationEntry> &applications() const;
+    const DesktopMenu &desktopMenu() const;
     const QProcessEnvironment &environment() const;
     ApplicationRegistry *applicationRegistry() const;
 

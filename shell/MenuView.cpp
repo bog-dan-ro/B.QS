@@ -8,6 +8,8 @@
 #include <QMouseEvent>
 #include <QPainter>
 
+#include <QCoreApplication>
+
 namespace bqs::shell {
 namespace {
 
@@ -41,25 +43,12 @@ const QColor kLauncherAccent{ 47, 103, 157 };
 const QColor kLauncherText{ 28, 31, 36 };
 const QColor kLauncherSecondaryText{ 91, 96, 105 };
 
-struct CategorySpec
+struct DynamicCategorySpec
 {
-    const char *key;
-    const char *label;
-    const char *icon;
-};
-
-constexpr CategorySpec kCategorySpecs[] = {
-    { "Utility", QT_TRANSLATE_NOOP("MenuView", "Utilities"), "applications-utilities" },
-    { "Development", QT_TRANSLATE_NOOP("MenuView", "Development"), "applications-development" },
-    { "Education", QT_TRANSLATE_NOOP("MenuView", "Education"), "applications-education" },
-    { "Game", QT_TRANSLATE_NOOP("MenuView", "Games"), "applications-games" },
-    { "Graphics", QT_TRANSLATE_NOOP("MenuView", "Graphics"), "applications-graphics" },
-    { "Network", QT_TRANSLATE_NOOP("MenuView", "Internet"), "applications-internet" },
-    { "AudioVideo", QT_TRANSLATE_NOOP("MenuView", "Multimedia"), "applications-multimedia" },
-    { "Office", QT_TRANSLATE_NOOP("MenuView", "Office"), "applications-office" },
-    { "Science", QT_TRANSLATE_NOOP("MenuView", "Science & Math"), "applications-science" },
-    { "Settings", QT_TRANSLATE_NOOP("MenuView", "Settings"), "preferences-system" },
-    { "System", QT_TRANSLATE_NOOP("MenuView", "System"), "applications-system" },
+    QString key;
+    QString label;
+    QString iconName;
+    QIcon icon;
 };
 
 bool hasCategory(const MenuItem &item, const QString &key)
@@ -67,13 +56,148 @@ bool hasCategory(const MenuItem &item, const QString &key)
     return item.categories.contains(key, Qt::CaseInsensitive);
 }
 
-bool belongsToKnownCategory(const MenuItem &item)
+DynamicCategorySpec dynamicCategorySpec(const QString &key)
 {
-    for (const CategorySpec &spec : kCategorySpecs) {
-        if (hasCategory(item, QLatin1String(spec.key)))
-            return true;
+    DynamicCategorySpec spec;
+    spec.key = key;
+
+    if (key.compare(QLatin1String("Utility"), Qt::CaseInsensitive) == 0
+        || key.compare(QLatin1String("Utilities"), Qt::CaseInsensitive) == 0) {
+        spec.label = QCoreApplication::translate("bqs::shell::MenuView", "Utilities");
+        spec.iconName = QStringLiteral("applications-utilities");
+    } else if (key.compare(QLatin1String("Development"), Qt::CaseInsensitive) == 0) {
+        spec.label = QCoreApplication::translate("bqs::shell::MenuView", "Development");
+        spec.iconName = QStringLiteral("applications-development");
+    } else if (key.compare(QLatin1String("Education"), Qt::CaseInsensitive) == 0) {
+        spec.label = QCoreApplication::translate("bqs::shell::MenuView", "Education");
+        spec.iconName = QStringLiteral("applications-education");
+    } else if (key.compare(QLatin1String("Game"), Qt::CaseInsensitive) == 0
+               || key.compare(QLatin1String("Games"), Qt::CaseInsensitive) == 0) {
+        spec.label = QCoreApplication::translate("bqs::shell::MenuView", "Games");
+        spec.iconName = QStringLiteral("applications-games");
+    } else if (key.compare(QLatin1String("Graphics"), Qt::CaseInsensitive) == 0) {
+        spec.label = QCoreApplication::translate("bqs::shell::MenuView", "Graphics");
+        spec.iconName = QStringLiteral("applications-graphics");
+    } else if (key.compare(QLatin1String("Network"), Qt::CaseInsensitive) == 0
+               || key.compare(QLatin1String("Internet"), Qt::CaseInsensitive) == 0) {
+        spec.label = QCoreApplication::translate("bqs::shell::MenuView", "Internet");
+        spec.iconName = QStringLiteral("applications-internet");
+    } else if (key.compare(QLatin1String("AudioVideo"), Qt::CaseInsensitive) == 0
+               || key.compare(QLatin1String("Multimedia"), Qt::CaseInsensitive) == 0) {
+        spec.label = QCoreApplication::translate("bqs::shell::MenuView", "Multimedia");
+        spec.iconName = QStringLiteral("applications-multimedia");
+    } else if (key.compare(QLatin1String("Audio"), Qt::CaseInsensitive) == 0) {
+        spec.label = QCoreApplication::translate("bqs::shell::MenuView", "Audio");
+        spec.iconName = QStringLiteral("applications-multimedia");
+    } else if (key.compare(QLatin1String("Video"), Qt::CaseInsensitive) == 0) {
+        spec.label = QCoreApplication::translate("bqs::shell::MenuView", "Video");
+        spec.iconName = QStringLiteral("applications-multimedia");
+    } else if (key.compare(QLatin1String("Office"), Qt::CaseInsensitive) == 0) {
+        spec.label = QCoreApplication::translate("bqs::shell::MenuView", "Office");
+        spec.iconName = QStringLiteral("applications-office");
+    } else if (key.compare(QLatin1String("Science"), Qt::CaseInsensitive) == 0) {
+        spec.label = QCoreApplication::translate("bqs::shell::MenuView", "Science & Math");
+        spec.iconName = QStringLiteral("applications-science");
+    } else if (key.compare(QLatin1String("Settings"), Qt::CaseInsensitive) == 0) {
+        spec.label = QCoreApplication::translate("bqs::shell::MenuView", "Settings");
+        spec.iconName = QStringLiteral("preferences-system");
+    } else if (key.compare(QLatin1String("System"), Qt::CaseInsensitive) == 0) {
+        spec.label = QCoreApplication::translate("bqs::shell::MenuView", "System");
+        spec.iconName = QStringLiteral("applications-system");
+    } else {
+        QString formatted;
+        formatted.reserve(key.size() + 4);
+        for (int i = 0; i < key.size(); ++i) {
+            const QChar ch = key.at(i);
+            if (ch == QLatin1Char('-') || ch == QLatin1Char('_')) {
+                formatted.append(QLatin1Char(' '));
+            } else if (i > 0 && ch.isUpper() && !key.at(i - 1).isUpper() && key.at(i - 1) != QLatin1Char(' ')) {
+                formatted.append(QLatin1Char(' '));
+                formatted.append(ch);
+            } else {
+                formatted.append(ch);
+            }
+        }
+        spec.label = formatted;
+
+        const QString lower = key.toLower();
+        const QString candidateApp = QStringLiteral("applications-") + lower;
+        if (QIcon::hasThemeIcon(candidateApp)) {
+            spec.iconName = candidateApp;
+        } else if (QIcon::hasThemeIcon(lower)) {
+            spec.iconName = lower;
+        } else {
+            const QString candidatePref = QStringLiteral("preferences-system-") + lower;
+            if (QIcon::hasThemeIcon(candidatePref))
+                spec.iconName = candidatePref;
+            else
+                spec.iconName = QStringLiteral("applications-other");
+        }
     }
-    return false;
+
+    if (!spec.iconName.isEmpty())
+        spec.icon = applicationIcon(spec.iconName);
+
+    return spec;
+}
+
+QList<DynamicCategorySpec> dynamicCategorySpecs(const QList<MenuItem> &items)
+{
+    QList<QString> orderedKeys;
+    QSet<QString> seenKeys;
+
+    static const QStringList s_preferredOrder = {
+        QStringLiteral("Utility"),
+        QStringLiteral("Development"),
+        QStringLiteral("Education"),
+        QStringLiteral("Game"),
+        QStringLiteral("Graphics"),
+        QStringLiteral("Network"),
+        QStringLiteral("AudioVideo"),
+        QStringLiteral("Office"),
+        QStringLiteral("Science"),
+        QStringLiteral("Settings"),
+        QStringLiteral("System"),
+    };
+
+    for (const QString &preferred : s_preferredOrder) {
+        for (const MenuItem &item : items) {
+            if (hasCategory(item, preferred)
+                || (preferred == QLatin1String("AudioVideo")
+                    && (hasCategory(item, QStringLiteral("Audio")) || hasCategory(item, QStringLiteral("Video"))))) {
+                orderedKeys.append(preferred);
+                seenKeys.insert(preferred.toLower());
+                break;
+            }
+        }
+    }
+
+    QStringList extraKeys;
+    for (const MenuItem &item : items) {
+        for (const QString &cat : item.categories) {
+            const QString trimmed = cat.trimmed();
+            if (trimmed.isEmpty())
+                continue;
+            const QString lower = trimmed.toLower();
+            if (lower == QLatin1String("qt") || lower == QLatin1String("gtk") || lower == QLatin1String("gnome")
+                || lower == QLatin1String("kde") || lower == QLatin1String("xfce")
+                || lower.startsWith(QLatin1String("x-"))) {
+                continue;
+            }
+            if (!seenKeys.contains(lower)) {
+                seenKeys.insert(lower);
+                extraKeys.append(trimmed);
+            }
+        }
+    }
+    extraKeys.sort(Qt::CaseInsensitive);
+    orderedKeys.append(extraKeys);
+
+    QList<DynamicCategorySpec> specs;
+    specs.reserve(orderedKeys.size());
+    for (const QString &key : orderedKeys)
+        specs.append(dynamicCategorySpec(key));
+    return specs;
 }
 
 QString displayUserName()
@@ -110,12 +234,24 @@ void MenuView::setLauncherItems(const QList<MenuItem> &items)
     m_query.clear();
     m_selectedCategory = 0;
     m_scrollOffset = 0;
+    m_categoryScrollOffset = 0;
     m_hoverCategory = -1;
     m_hoverLauncherItem = -1;
     rebuildCategories();
     const QList<int> filtered = filteredLauncherItems();
     m_highlight = filtered.isEmpty() ? -1 : filtered.first();
     invalidate();
+}
+
+void MenuView::setMenuCategories(const QList<DesktopMenuCategory> &categories)
+{
+    m_menuCategories = categories;
+    if (m_mode == Mode::Launcher) {
+        rebuildCategories();
+        const QList<int> filtered = filteredLauncherItems();
+        m_highlight = filtered.isEmpty() ? -1 : filtered.first();
+        invalidate();
+    }
 }
 
 QSize MenuView::preferredSize() const
@@ -237,10 +373,24 @@ bool MenuView::scroll(int angleDelta)
     if (m_mode != Mode::Launcher || angleDelta == 0)
         return false;
 
+    const QPoint mousePos = mapFromGlobal(QCursor::pos());
+    const int steps = qMax(1, qAbs(angleDelta) / 120);
+
+    if (mousePos.x() < kSidebarWidth) {
+        const int visibleCategories = qMax(1, (height() - kLauncherFooterHeight - kCategoryTop) / kCategoryHeight);
+        const int maxScroll = qMax(0, m_categories.size() - visibleCategories);
+        const int next = qBound(0, m_categoryScrollOffset + (angleDelta > 0 ? -steps : steps), maxScroll);
+        if (next != m_categoryScrollOffset) {
+            m_categoryScrollOffset = next;
+            invalidate();
+            return true;
+        }
+        return false;
+    }
+
     const QList<int> filtered = filteredLauncherItems();
     const int visibleRows = qMax(1, (height() - kLauncherFooterHeight - kListTop) / kLauncherItemHeight);
     const int maximum = qMax(0, filtered.size() - visibleRows);
-    const int steps = qMax(1, qAbs(angleDelta) / 120);
     const int next = qBound(0, m_scrollOffset + (angleDelta > 0 ? -steps : steps), maximum);
     if (next != m_scrollOffset) {
         m_scrollOffset = next;
@@ -357,8 +507,12 @@ void MenuView::paintLauncher(QPainter *painter)
                       m_query.isEmpty() ? tr("Search applications…") : m_query);
 
     painter->setRenderHint(QPainter::Antialiasing, false);
+    painter->save();
+    painter->setClipRect(QRect(0, kCategoryTop, kSidebarWidth, height() - kLauncherFooterHeight - kCategoryTop));
     for (int index = 0; index < m_categories.size(); ++index) {
         const QRect row = categoryRect(index);
+        if (row.bottom() < kCategoryTop || row.top() >= height() - kLauncherFooterHeight)
+            continue;
         if (index == m_selectedCategory)
             painter->fillRect(row.adjusted(7, 0, -7, 0), kLauncherSelection);
         else if (index == m_hoverCategory)
@@ -390,6 +544,7 @@ void MenuView::paintLauncher(QPainter *painter)
         painter->drawText(row.adjusted(48, 0, -8, 0), Qt::AlignLeft | Qt::AlignVCenter,
                           m_categories.at(index).label);
     }
+    painter->restore();
 
     const QList<int> filtered = filteredLauncherItems();
     const int visibleRows = qMax(1, (height() - kLauncherFooterHeight - kListTop) / kLauncherItemHeight);
@@ -560,16 +715,18 @@ int MenuView::itemAt(const QPoint &position) const
 
 QRect MenuView::categoryRect(int index) const
 {
-    return QRect(0, kCategoryTop + index * kCategoryHeight, kSidebarWidth, kCategoryHeight);
+    return QRect(0, kCategoryTop + (index - m_categoryScrollOffset) * kCategoryHeight, kSidebarWidth, kCategoryHeight);
 }
 
 int MenuView::categoryAt(const QPoint &position) const
 {
-    for (int index = 0; index < m_categories.size(); ++index) {
-        if (categoryRect(index).contains(position))
-            return index;
+    if (position.x() <= 0 || position.x() >= kSidebarWidth || position.y() < kCategoryTop
+        || position.y() >= height() - kLauncherFooterHeight) {
+        return -1;
     }
-    return -1;
+    const int row = (position.y() - kCategoryTop) / kCategoryHeight;
+    const int index = m_categoryScrollOffset + row;
+    return index >= 0 && index < m_categories.size() ? index : -1;
 }
 
 QRect MenuView::launcherItemRect(int visibleRow) const
@@ -585,8 +742,8 @@ int MenuView::launcherItemAt(const QPoint &position) const
         return -1;
     }
     const int row = (position.y() - kListTop) / kLauncherItemHeight;
-    const QList<int> filtered = filteredLauncherItems();
     const int positionInList = m_scrollOffset + row;
+    const QList<int> filtered = filteredLauncherItems();
     return positionInList >= 0 && positionInList < filtered.size() ? filtered.at(positionInList) : -1;
 }
 
@@ -596,10 +753,22 @@ QList<int> MenuView::filteredLauncherItems() const
     const QString category = m_selectedCategory >= 0 && m_selectedCategory < m_categories.size()
             ? m_categories.at(m_selectedCategory).key
             : QStringLiteral("*");
+    const QSet<QString> categoryAppIds = m_selectedCategory >= 0 && m_selectedCategory < m_categories.size()
+            ? m_categories.at(m_selectedCategory).appIds
+            : QSet<QString>{};
+
     for (int index = 0; index < m_items.size(); ++index) {
         const MenuItem &item = m_items.at(index);
-        const bool categoryMatches = category == QLatin1String("*")
-                || (category == QLatin1String("Other") ? !belongsToKnownCategory(item) : hasCategory(item, category));
+        bool categoryMatches = false;
+        if (category == QLatin1String("*")) {
+            categoryMatches = true;
+        } else if (!categoryAppIds.isEmpty()) {
+            const QString idKey = !item.desktopId.isEmpty() ? item.desktopId : QString::number(item.id);
+            categoryMatches = categoryAppIds.contains(idKey)
+                    || (!item.desktopId.isEmpty() && categoryAppIds.contains(item.desktopId));
+        } else {
+            categoryMatches = hasCategory(item, category);
+        }
         if (!categoryMatches)
             continue;
         if (!m_query.isEmpty()) {
@@ -616,30 +785,91 @@ QList<int> MenuView::filteredLauncherItems() const
 void MenuView::rebuildCategories()
 {
     m_categories.clear();
+    m_categoryScrollOffset = 0;
     m_categories.append(
-            { QStringLiteral("*"), tr("All applications"), applicationIcon(QStringLiteral("view-app-grid")) });
+            { QStringLiteral("*"), tr("All applications"), applicationIcon(QStringLiteral("view-app-grid")), {} });
 
-    for (const CategorySpec &spec : kCategorySpecs) {
-        const QString key = QLatin1String(spec.key);
-        bool found = false;
-        for (const MenuItem &item : std::as_const(m_items)) {
-            if (hasCategory(item, key)) {
-                found = true;
-                break;
+    if (!m_menuCategories.isEmpty()) {
+        QSet<QString> allocatedAppIds;
+        auto addCategoryTree = [this, &allocatedAppIds](auto &self, const DesktopMenuCategory &cat) -> void {
+            QSet<QString> allAppIds = cat.appIds;
+            for (const DesktopMenuCategory &sub : cat.subcategories)
+                allAppIds.unite(sub.appIds);
+
+            bool hasApp = false;
+            for (int i = 0; i < m_items.size(); ++i) {
+                const MenuItem &item = m_items.at(i);
+                const QString idKey = !item.desktopId.isEmpty() ? item.desktopId : QString::number(item.id);
+                if (allAppIds.contains(item.desktopId) || allAppIds.contains(idKey)
+                    || hasCategory(item, cat.key) || hasCategory(item, cat.name)) {
+                    hasApp = true;
+                    allocatedAppIds.insert(idKey);
+                    allAppIds.insert(idKey);
+                }
+            }
+
+            if (hasApp) {
+                m_categories.append(Category{ cat.key, cat.title, cat.icon, allAppIds });
+            }
+
+            for (const DesktopMenuCategory &sub : cat.subcategories)
+                self(self, sub);
+        };
+
+        for (const DesktopMenuCategory &cat : m_menuCategories)
+            addCategoryTree(addCategoryTree, cat);
+
+        bool hasOther = false;
+        QSet<QString> otherIds;
+        for (int i = 0; i < m_items.size(); ++i) {
+            const MenuItem &item = m_items.at(i);
+            const QString idKey = !item.desktopId.isEmpty() ? item.desktopId : QString::number(item.id);
+            if (!allocatedAppIds.contains(idKey)) {
+                hasOther = true;
+                otherIds.insert(idKey);
             }
         }
-        if (found) {
-            const QString iconName = QString::fromLatin1(spec.icon);
-            m_categories.append(Category{ key, tr(spec.label), applicationIcon(iconName) });
+        if (hasOther) {
+            m_categories.append({ QStringLiteral("Other"), tr("Other"),
+                                  applicationIcon(QStringLiteral("applications-other")), otherIds });
+        }
+        return;
+    }
+
+    const QList<DynamicCategorySpec> specs = dynamicCategorySpecs(m_items);
+    QSet<QString> allocatedAppIds;
+
+    for (const DynamicCategorySpec &spec : specs) {
+        QSet<QString> appIds;
+        for (int i = 0; i < m_items.size(); ++i) {
+            const MenuItem &item = m_items.at(i);
+            if (hasCategory(item, spec.key)
+                || (spec.key.compare(QLatin1String("AudioVideo"), Qt::CaseInsensitive) == 0
+                    && (hasCategory(item, QStringLiteral("Audio")) || hasCategory(item, QStringLiteral("Video"))))) {
+                const QString idKey = !item.desktopId.isEmpty() ? item.desktopId : QString::number(item.id);
+                appIds.insert(idKey);
+                allocatedAppIds.insert(idKey);
+            }
+        }
+        if (!appIds.isEmpty()) {
+            m_categories.append(Category{ spec.key, spec.label, spec.icon, appIds });
         }
     }
 
     bool hasOther = false;
-    for (const MenuItem &item : std::as_const(m_items))
-        hasOther |= !belongsToKnownCategory(item);
-    if (hasOther)
-        m_categories.append(
-                { QStringLiteral("Other"), tr("Other"), applicationIcon(QStringLiteral("applications-other")) });
+    QSet<QString> otherIds;
+    for (int i = 0; i < m_items.size(); ++i) {
+        const MenuItem &item = m_items.at(i);
+        const QString idKey = !item.desktopId.isEmpty() ? item.desktopId : QString::number(item.id);
+        if (!allocatedAppIds.contains(idKey)) {
+            hasOther = true;
+            otherIds.insert(idKey);
+        }
+    }
+    if (hasOther) {
+        m_categories.append({ QStringLiteral("Other"), tr("Other"),
+                              applicationIcon(QStringLiteral("applications-other")), otherIds });
+    }
 }
 
 void MenuView::ensureLauncherHighlightVisible()

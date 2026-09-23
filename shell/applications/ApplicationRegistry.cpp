@@ -30,15 +30,22 @@ QString desktopFileId(const QDir &root, const QString &fileName)
 } // namespace
 
 ApplicationRegistry::ApplicationRegistry(QObject *parent)
-    : ApplicationRegistry(xdgApplicationDirectories(), { QStringLiteral("BQS") }, parent)
+    : ApplicationRegistry(xdgApplicationDirectories(), xdgCurrentDesktops(), QString(), parent)
 {
 }
 
 ApplicationRegistry::ApplicationRegistry(const QStringList &applicationDirectories, const QStringList &currentDesktops,
                                          QObject *parent)
+    : ApplicationRegistry(applicationDirectories, currentDesktops, QString(), parent)
+{
+}
+
+ApplicationRegistry::ApplicationRegistry(const QStringList &applicationDirectories, const QStringList &currentDesktops,
+                                         const QString &menuFilePath, QObject *parent)
     : QObject(parent),
       m_applicationDirectories(applicationDirectories),
       m_currentDesktops(currentDesktops),
+      m_menuFilePath(menuFilePath),
       m_watcher(this),
       m_reloadTimer(this)
 {
@@ -113,6 +120,15 @@ void ApplicationRegistry::reload()
             visible.append(entry);
     }
 
+    if (m_menuFilePath.isEmpty()) {
+        if (!m_desktopMenu.load(QString(), localeCandidates))
+            m_desktopMenu.loadDefault(localeCandidates);
+    } else {
+        if (!m_desktopMenu.load(m_menuFilePath, localeCandidates))
+            m_desktopMenu.loadDefault(localeCandidates);
+    }
+    m_desktopMenu.resolve(applications);
+
     const bool changed = applications != m_applications;
     m_applications = std::move(applications);
     m_visibleApplications = std::move(visible);
@@ -145,14 +161,46 @@ QStringList ApplicationRegistry::applicationDirectories() const
     return m_applicationDirectories;
 }
 
+const DesktopMenu &ApplicationRegistry::desktopMenu() const
+{
+    return m_desktopMenu;
+}
+
+QStringList ApplicationRegistry::xdgCurrentDesktops()
+{
+    QStringList result;
+    const QString currentDesktop = qEnvironmentVariable("XDG_CURRENT_DESKTOP");
+    if (!currentDesktop.isEmpty()) {
+        const QStringList parts = currentDesktop.split(QLatin1Char(':'), Qt::SkipEmptyParts);
+        for (const QString &part : parts) {
+            const QString trimmed = part.trimmed();
+            if (!trimmed.isEmpty() && !result.contains(trimmed, Qt::CaseInsensitive))
+                result.append(trimmed);
+        }
+    }
+    if (!result.contains(QStringLiteral("BQS"), Qt::CaseInsensitive))
+        result.append(QStringLiteral("BQS"));
+    return result;
+}
+
 QStringList ApplicationRegistry::xdgApplicationDirectories()
 {
-    const QString dataHome = qEnvironmentVariable("XDG_DATA_HOME", QDir::homePath() + QStringLiteral("/.local/share"));
-    QStringList dataDirectories = qEnvironmentVariable("XDG_DATA_DIRS", QStringLiteral("/usr/local/share:/usr/share"))
-                                          .split(QDir::listSeparator(), Qt::SkipEmptyParts);
+    QString dataHome = qEnvironmentVariable("XDG_DATA_HOME");
+    if (dataHome.trimmed().isEmpty())
+        dataHome = QDir::homePath() + QStringLiteral("/.local/share");
+
+    QString rawDataDirs = qEnvironmentVariable("XDG_DATA_DIRS");
+    if (rawDataDirs.trimmed().isEmpty())
+        rawDataDirs = QStringLiteral("/usr/local/share:/usr/share");
+
+    QStringList dataDirectories = rawDataDirs.split(QDir::listSeparator(), Qt::SkipEmptyParts);
     dataDirectories.prepend(dataHome);
 
     QStringList result;
+    // ~/.local/applications is also checked for user overrides
+    const QString userLocalAppDir = QDir::cleanPath(QDir::homePath() + QStringLiteral("/.local/applications"));
+    result.append(userLocalAppDir);
+
     for (const QString &directory : std::as_const(dataDirectories)) {
         const QString applications = QDir::cleanPath(directory + QStringLiteral("/applications"));
         if (!result.contains(applications))

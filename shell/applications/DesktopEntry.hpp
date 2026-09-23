@@ -20,6 +20,9 @@ public:
 
     static Result read(const QString &fileName, const QString &desktopId, const QStringList &currentDesktops,
                        const QStringList &localeCandidates);
+
+    static std::optional<DirectoryEntry> readDirectory(const QString &fileName,
+                                                       const QStringList &localeCandidates);
 };
 
 } // namespace bqs::shell

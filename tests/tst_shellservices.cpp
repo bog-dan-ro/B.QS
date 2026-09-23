@@ -3,6 +3,8 @@
 #include "shell/applications/ApplicationLauncher.hpp"
 #include "shell/applications/ApplicationIcon.hpp"
 #include "shell/applications/ApplicationRegistry.hpp"
+#include "shell/applications/DesktopEntry.hpp"
+#include "shell/applications/DesktopMenu.hpp"
 #include "shell/MenuView.hpp"
 #include "shell/deskbar/Deskbar.hpp"
 #include "shell/deskbar/DeskbarButton.hpp"
@@ -184,6 +186,10 @@ private Q_SLOTS:
     void trayKnobbles();
     void windowMappingLifecycle();
     void minimizedWindowLifecycle();
+    void desktopEntrySpecCompliance();
+    void localDesktopOverride();
+    void desktopMenuSpec();
+    void dynamicMenuViewCategories();
 };
 
 void ShellServicesTest::applicationDiscovery()
@@ -558,6 +564,247 @@ void ShellServicesTest::minimizedWindowLifecycle()
     QVERIFY(!second->isMinimized());
     QVERIFY(manager.windows().contains(second));
     QVERIFY(manager.windowsInCreationOrder().contains(second));
+}
+
+void ShellServicesTest::desktopEntrySpecCompliance()
+{
+    QTemporaryDir temporary;
+    QVERIFY(temporary.isValid());
+    const QString dir = temporary.path();
+
+    // 1. Whitespace around '=' and Desktop Actions
+    const QString spacedDesktop = dir + QStringLiteral("/spaced.desktop");
+    const QString spacedContent = QStringLiteral(
+        "[Desktop Entry]\n"
+        "Type = Application\n"
+        "Name = Spaced App\n"
+        "Name[ro] = Aplicatie Cu Spatii\n"
+        "Exec = /bin/true %u\n"
+        "Categories = Utility; Development;\n"
+        "Actions = Edit;New;\n"
+        "StartupNotify = true\n"
+        "StartupWMClass = spaced-wm\n"
+        "\n"
+        "[Desktop Action Edit]\n"
+        "Name = Edit File\n"
+        "Exec = /bin/editor %u\n"
+        "Icon = document-edit\n"
+        "\n"
+        "[Desktop Action New]\n"
+        "Name = New Window\n"
+        "Exec = /bin/editor --new-window\n"
+        "Icon = window-new\n"
+    );
+    QVERIFY(writeFile(spacedDesktop, spacedContent));
+
+    auto parsed = DesktopEntry::read(spacedDesktop, QStringLiteral("spaced.desktop"), { QStringLiteral("BQS") }, { QStringLiteral("ro") });
+    QVERIFY(parsed.application.has_value());
+    QCOMPARE(parsed.application->name, QStringLiteral("Aplicatie Cu Spatii"));
+    QCOMPARE(parsed.application->exec, QStringLiteral("/bin/true %u"));
+    QCOMPARE(parsed.application->categories, QStringList({ QStringLiteral("Utility"), QStringLiteral("Development") }));
+    QVERIFY(parsed.application->startupNotify);
+    QCOMPARE(parsed.application->startupWMClass, QStringLiteral("spaced-wm"));
+    QCOMPARE(parsed.application->actions.size(), 2);
+    QCOMPARE(parsed.application->actions.at(0).id, QStringLiteral("Edit"));
+    QCOMPARE(parsed.application->actions.at(0).name, QStringLiteral("Edit File"));
+    QCOMPARE(parsed.application->actions.at(0).exec, QStringLiteral("/bin/editor %u"));
+    QCOMPARE(parsed.application->actions.at(0).icon, QStringLiteral("document-edit"));
+    QCOMPARE(parsed.application->actions.at(1).id, QStringLiteral("New"));
+
+    // 2. DirectoryEntry (.directory reading)
+    const QString dirFile = dir + QStringLiteral("/test.directory");
+    const QString dirContent = QStringLiteral(
+        "[Desktop Entry]\n"
+        "Type = Directory\n"
+        "Name = Custom Folder\n"
+        "Name[ro] = Dosar Personalizat\n"
+        "Comment = Folder description\n"
+        "Icon = folder-custom\n"
+    );
+    QVERIFY(writeFile(dirFile, dirContent));
+
+    auto dirMeta = DesktopEntry::readDirectory(dirFile, { QStringLiteral("ro") });
+    QVERIFY(dirMeta.has_value());
+    QCOMPARE(dirMeta->name, QStringLiteral("Dosar Personalizat"));
+    QCOMPARE(dirMeta->comment, QStringLiteral("Folder description"));
+    QCOMPARE(dirMeta->icon, QStringLiteral("folder-custom"));
+}
+
+void ShellServicesTest::localDesktopOverride()
+{
+    QTemporaryDir temporary;
+    QVERIFY(temporary.isValid());
+    const QString localApps = temporary.filePath(QStringLiteral("local_apps"));
+    const QString localShareApps = temporary.filePath(QStringLiteral("local_share/applications"));
+    const QString systemApps = temporary.filePath(QStringLiteral("system/applications"));
+    QVERIFY(QDir().mkpath(localApps));
+    QVERIFY(QDir().mkpath(localShareApps));
+    QVERIFY(QDir().mkpath(systemApps));
+
+    // File in system
+    QVERIFY(writeFile(systemApps + QStringLiteral("/app1.desktop"), desktopEntry(QStringLiteral("System App 1"))));
+    // Overridden by ~/.local/share/applications
+    QVERIFY(writeFile(localShareApps + QStringLiteral("/app1.desktop"), desktopEntry(QStringLiteral("Local Share App 1"))));
+
+    // File in system
+    QVERIFY(writeFile(systemApps + QStringLiteral("/app2.desktop"), desktopEntry(QStringLiteral("System App 2"))));
+    // Overridden by ~/.local/applications
+    QVERIFY(writeFile(localApps + QStringLiteral("/app2.desktop"), desktopEntry(QStringLiteral("Local App 2"))));
+
+    // Precedence: localApps, localShareApps, systemApps
+    ApplicationRegistry registry({ localApps, localShareApps, systemApps }, { QStringLiteral("BQS") });
+    QCOMPARE(registry.applications().size(), 2);
+    QCOMPARE(registry.findById(QStringLiteral("app1.desktop"))->name, QStringLiteral("Local Share App 1"));
+    QCOMPARE(registry.findById(QStringLiteral("app2.desktop"))->name, QStringLiteral("Local App 2"));
+}
+
+void ShellServicesTest::desktopMenuSpec()
+{
+    QTemporaryDir temporary;
+    QVERIFY(temporary.isValid());
+    const QString menuDir = temporary.filePath(QStringLiteral("menus"));
+    const QString dirDirs = temporary.filePath(QStringLiteral("desktop-directories"));
+    QVERIFY(QDir().mkpath(menuDir));
+    QVERIFY(QDir().mkpath(dirDirs));
+
+    // Write directory entries
+    QVERIFY(writeFile(dirDirs + QStringLiteral("/devtools.directory"), QStringLiteral(
+        "[Desktop Entry]\nType=Directory\nName=Dev Tools\nIcon=applications-development\n"
+    )));
+    QVERIFY(writeFile(dirDirs + QStringLiteral("/games.directory"), QStringLiteral(
+        "[Desktop Entry]\nType=Directory\nName=Awesome Games\nIcon=applications-games\n"
+    )));
+
+    // Write a .menu file
+    const QString menuFile = menuDir + QStringLiteral("/applications.menu");
+    const QString menuXml = QStringLiteral(
+        "<!DOCTYPE Menu PUBLIC \"-//freedesktop//DTD Menu 1.0//EN\"\n"
+        " \"http://www.freedesktop.org/standards/menu-spec/1.0/menu.dtd\">\n"
+        "<Menu>\n"
+        "  <Name>Applications</Name>\n"
+        "  <DirectoryDir>%1</DirectoryDir>\n"
+        "  <Menu>\n"
+        "    <Name>Development</Name>\n"
+        "    <Directory>devtools.directory</Directory>\n"
+        "    <Include>\n"
+        "      <Category>Development</Category>\n"
+        "    </Include>\n"
+        "  </Menu>\n"
+        "  <Menu>\n"
+        "    <Name>Games</Name>\n"
+        "    <Directory>games.directory</Directory>\n"
+        "    <Include>\n"
+        "      <Category>Game</Category>\n"
+        "    </Include>\n"
+        "    <Exclude>\n"
+        "      <Filename>boring-game.desktop</Filename>\n"
+        "    </Exclude>\n"
+        "  </Menu>\n"
+        "  <Menu>\n"
+        "    <Name>Unallocated</Name>\n"
+        "    <OnlyUnallocated/>\n"
+        "    <Include>\n"
+        "      <All/>\n"
+        "    </Include>\n"
+        "  </Menu>\n"
+        "</Menu>\n"
+    ).arg(dirDirs);
+    QVERIFY(writeFile(menuFile, menuXml));
+
+    DesktopMenu menu;
+    QVERIFY(menu.load(menuFile));
+
+    ApplicationEntry devApp;
+    devApp.id = QStringLiteral("ide.desktop");
+    devApp.name = QStringLiteral("Qt Creator");
+    devApp.categories = { QStringLiteral("Development"), QStringLiteral("IDE") };
+
+    ApplicationEntry funGame;
+    funGame.id = QStringLiteral("fun-game.desktop");
+    funGame.name = QStringLiteral("Fun Game");
+    funGame.categories = { QStringLiteral("Game") };
+
+    ApplicationEntry boringGame;
+    boringGame.id = QStringLiteral("boring-game.desktop");
+    boringGame.name = QStringLiteral("Boring Game");
+    boringGame.categories = { QStringLiteral("Game") };
+
+    ApplicationEntry miscApp;
+    miscApp.id = QStringLiteral("calculator.desktop");
+    miscApp.name = QStringLiteral("Calculator");
+    miscApp.categories = { QStringLiteral("Utility") };
+
+    QList<ApplicationEntry> apps = { devApp, funGame, boringGame, miscApp };
+    menu.resolve(apps);
+
+    const auto &categories = menu.categories();
+    QCOMPARE(categories.size(), 3);
+
+    // Development menu
+    const DesktopMenuCategory *devCat = menu.findCategory(QStringLiteral("Development"));
+    QVERIFY(devCat);
+    QCOMPARE(devCat->title, QStringLiteral("Dev Tools"));
+    QCOMPARE(devCat->iconName, QStringLiteral("applications-development"));
+    QVERIFY(devCat->appIds.contains(QStringLiteral("ide.desktop")));
+    QCOMPARE(devCat->appIds.size(), 1);
+
+    // Games menu: fun-game is included, boring-game was excluded
+    const DesktopMenuCategory *gamesCat = menu.findCategory(QStringLiteral("Games"));
+    QVERIFY(gamesCat);
+    QCOMPARE(gamesCat->title, QStringLiteral("Awesome Games"));
+    QVERIFY(gamesCat->appIds.contains(QStringLiteral("fun-game.desktop")));
+    QVERIFY(!gamesCat->appIds.contains(QStringLiteral("boring-game.desktop")));
+
+    // Unallocated menu (OnlyUnallocated):
+    // ide and fun-game were matched by regular menus (allocated).
+    // boring-game matched an <Include> in Games, so according to the spec Section 6:
+    // "Note that an entry that is included in a menu but excluded again by a later <Exclude>
+    // is still considered allocated (for the purposes of <OnlyUnallocated>)"
+    // So only miscApp (calculator) remains unallocated!
+    const DesktopMenuCategory *unallocCat = menu.findCategory(QStringLiteral("Unallocated"));
+    QVERIFY(unallocCat);
+    QVERIFY(unallocCat->appIds.contains(QStringLiteral("calculator.desktop")));
+    QVERIFY(!unallocCat->appIds.contains(QStringLiteral("ide.desktop")));
+    QVERIFY(!unallocCat->appIds.contains(QStringLiteral("fun-game.desktop")));
+    QVERIFY(!unallocCat->appIds.contains(QStringLiteral("boring-game.desktop")));
+
+    // Test MenuView dynamic categories integration
+    MenuView menuView;
+    menuView.setMenuCategories(categories);
+    QList<MenuItem> items;
+    for (int i = 0; i < apps.size(); ++i) {
+        items.append(MenuItem::launcher(apps.at(i).name, QString(), i, apps.at(i).categories,
+                                        {}, {}, apps.at(i).id));
+    }
+    menuView.setLauncherItems(items);
+}
+
+void ShellServicesTest::dynamicMenuViewCategories()
+{
+    MenuView menu;
+    QList<MenuItem> items = {
+        MenuItem::launcher(QStringLiteral("SDR Radio"), QStringLiteral("Ham radio software"), 100,
+                           { QStringLiteral("HamRadio") }, {}, {}, QStringLiteral("sdr.desktop")),
+        MenuItem::launcher(QStringLiteral("Calculator"), QStringLiteral("Math tool"), 101,
+                           { QStringLiteral("Utility") }, {}, {}, QStringLiteral("calc.desktop")),
+        MenuItem::launcher(QStringLiteral("Physics Sim"), QStringLiteral("Simulation"), 102,
+                           { QStringLiteral("Science") }, {}, {}, QStringLiteral("physics.desktop")),
+        MenuItem::launcher(QStringLiteral("Misc Daemon"), QStringLiteral("No category tool"), 103,
+                           {}, {}, {}, QStringLiteral("daemon.desktop")),
+    };
+
+    menu.setLauncherItems(items);
+    menu.resize(menu.preferredSize());
+    QVERIFY(!menu.backingImage(1.0).isNull());
+
+    // Search for SDR Radio and trigger
+    QSignalSpy launched(&menu, &MenuView::triggered);
+    QKeyEvent search(QEvent::KeyPress, Qt::Key_S, Qt::NoModifier, QStringLiteral("s"));
+    QVERIFY(menu.handleKey(&search));
+    QKeyEvent enter(QEvent::KeyPress, Qt::Key_Return, Qt::NoModifier);
+    QVERIFY(menu.handleKey(&enter));
+    QCOMPARE(launched.count(), 1);
+    QCOMPARE(launched.first(), QVariantList({ 100 }));
 }
 
 QTEST_MAIN(ShellServicesTest)

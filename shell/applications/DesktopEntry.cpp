@@ -60,8 +60,9 @@ QStringList splitList(const QString &value)
         } else if (character == QLatin1Char('\\')) {
             escaped = true;
         } else if (character == QLatin1Char(';')) {
-            if (!item.isEmpty())
-                result.append(unescape(item));
+            const QString trimmed = item.trimmed();
+            if (!trimmed.isEmpty())
+                result.append(unescape(trimmed));
             item.clear();
         } else {
             item.append(character);
@@ -69,8 +70,9 @@ QStringList splitList(const QString &value)
     }
     if (escaped)
         item.append(QLatin1Char('\\'));
-    if (!item.isEmpty())
-        result.append(unescape(item));
+    const QString trimmed = item.trimmed();
+    if (!trimmed.isEmpty())
+        result.append(unescape(trimmed));
     return result;
 }
 
@@ -111,28 +113,61 @@ bool tryExecExists(const QString &tryExec)
     return !QStandardPaths::findExecutable(tryExec).isEmpty();
 }
 
+static void addLocaleVariants(QStringList &list, const QString &localeStr)
+{
+    if (localeStr.isEmpty() || localeStr == QLatin1String("C") || localeStr == QLatin1String("POSIX"))
+        return;
+
+    QString clean = localeStr;
+    const qsizetype dot = clean.indexOf(QLatin1Char('.'));
+    if (dot >= 0)
+        clean.truncate(dot);
+
+    QString modifier;
+    const qsizetype at = clean.indexOf(QLatin1Char('@'));
+    if (at >= 0) {
+        modifier = clean.mid(at + 1);
+        clean.truncate(at);
+    }
+
+    QString lang;
+    QString country;
+    const qsizetype underscore = clean.indexOf(QLatin1Char('_'));
+    if (underscore >= 0) {
+        lang = clean.left(underscore);
+        country = clean.mid(underscore + 1);
+    } else {
+        lang = clean;
+    }
+
+    if (!country.isEmpty() && !modifier.isEmpty())
+        list.append(lang + QLatin1Char('_') + country + QLatin1Char('@') + modifier);
+    if (!country.isEmpty())
+        list.append(lang + QLatin1Char('_') + country);
+    if (!modifier.isEmpty())
+        list.append(lang + QLatin1Char('@') + modifier);
+    list.append(lang);
+}
+
 } // namespace
 
 QStringList DesktopEntry::currentLocaleCandidates()
 {
     QStringList result;
     const QLocale locale;
-    QString name = locale.name();
-    if (!name.isEmpty() && name != QLatin1String("C")) {
-        result.append(name);
-        const qsizetype separator = name.indexOf(QLatin1Char('_'));
-        if (separator > 0)
-            result.append(name.left(separator));
-    }
+    addLocaleVariants(result, locale.name());
 
     for (QString language : locale.uiLanguages()) {
         language.replace(QLatin1Char('-'), QLatin1Char('_'));
-        if (!language.isEmpty())
-            result.append(language);
-        const qsizetype separator = language.indexOf(QLatin1Char('_'));
-        if (separator > 0)
-            result.append(language.left(separator));
+        addLocaleVariants(result, language);
     }
+
+    for (const char *envVar : { "LC_ALL", "LC_MESSAGES", "LANG" }) {
+        const QString envVal = qEnvironmentVariable(envVar);
+        if (!envVal.isEmpty())
+            addLocaleVariants(result, envVal);
+    }
+
     result.removeDuplicates();
     return result;
 }
@@ -145,7 +180,9 @@ DesktopEntry::Result DesktopEntry::read(const QString &fileName, const QString &
         return {};
 
     QHash<QString, QString> values;
-    bool inDesktopEntry = false;
+    QHash<QString, QHash<QString, QString>> actionValues;
+    QString currentGroup;
+
     QTextStream stream(&file);
     stream.setEncoding(QStringConverter::Utf8);
     while (!stream.atEnd()) {
@@ -156,15 +193,23 @@ DesktopEntry::Result DesktopEntry::read(const QString &fileName, const QString &
         if (trimmed.isEmpty() || trimmed.startsWith(QLatin1Char('#')))
             continue;
         if (trimmed.startsWith(QLatin1Char('[')) && trimmed.endsWith(QLatin1Char(']'))) {
-            inDesktopEntry = trimmed == QLatin1String("[Desktop Entry]");
+            currentGroup = trimmed.mid(1, trimmed.size() - 2).toString();
             continue;
         }
-        if (!inDesktopEntry)
-            continue;
         const qsizetype equals = line.indexOf(QLatin1Char('='));
         if (equals <= 0)
             continue;
-        values.insert(line.left(equals).trimmed(), line.mid(equals + 1));
+
+        const QString key = line.left(equals).trimmed();
+        const QString val = line.mid(equals + 1).trimmed();
+
+        if (currentGroup == QLatin1String("Desktop Entry")) {
+            values.insert(key, val);
+        } else if (currentGroup.startsWith(QLatin1String("Desktop Action "))) {
+            const QString actionId = currentGroup.mid(15).trimmed();
+            if (!actionId.isEmpty())
+                actionValues[actionId].insert(key, val);
+        }
     }
 
     Result result;
@@ -200,8 +245,77 @@ DesktopEntry::Result DesktopEntry::read(const QString &fileName, const QString &
     entry.terminal = booleanValue(values.value(QStringLiteral("Terminal")));
     entry.noDisplay = booleanValue(values.value(QStringLiteral("NoDisplay")));
     entry.dbusActivatable = booleanValue(values.value(QStringLiteral("DBusActivatable")));
+    entry.startupNotify = booleanValue(values.value(QStringLiteral("StartupNotify")));
+    entry.startupWMClass = unescape(values.value(QStringLiteral("StartupWMClass")));
+
+    const QStringList actionIds = splitList(values.value(QStringLiteral("Actions")));
+    for (const QString &actionId : actionIds) {
+        if (actionId.isEmpty())
+            continue;
+        const auto it = actionValues.constFind(actionId);
+        if (it == actionValues.cend())
+            continue;
+        const auto &act = *it;
+        const QString actName = localizedValue(act, QStringLiteral("Name"), localeCandidates);
+        const QString actExec = unescape(act.value(QStringLiteral("Exec")));
+        if (actName.isEmpty() || actExec.isEmpty())
+            continue;
+        ApplicationAction action;
+        action.id = actionId;
+        action.name = actName;
+        action.exec = actExec;
+        action.icon = unescape(act.value(QStringLiteral("Icon")));
+        entry.actions.append(std::move(action));
+    }
+
     result.application = std::move(entry);
     return result;
+}
+
+std::optional<DirectoryEntry> DesktopEntry::readDirectory(const QString &fileName,
+                                                          const QStringList &localeCandidates)
+{
+    QFile file(fileName);
+    if (!file.open(QIODevice::ReadOnly | QIODevice::Text))
+        return std::nullopt;
+
+    QHash<QString, QString> values;
+    bool inDesktopEntry = false;
+    QTextStream stream(&file);
+    stream.setEncoding(QStringConverter::Utf8);
+    while (!stream.atEnd()) {
+        QString line = stream.readLine();
+        if (!line.isEmpty() && line.back() == QLatin1Char('\r'))
+            line.chop(1);
+        const QStringView trimmed = QStringView(line).trimmed();
+        if (trimmed.isEmpty() || trimmed.startsWith(QLatin1Char('#')))
+            continue;
+        if (trimmed.startsWith(QLatin1Char('[')) && trimmed.endsWith(QLatin1Char(']'))) {
+            inDesktopEntry = trimmed == QLatin1String("[Desktop Entry]");
+            continue;
+        }
+        if (!inDesktopEntry)
+            continue;
+        const qsizetype equals = line.indexOf(QLatin1Char('='));
+        if (equals <= 0)
+            continue;
+        values.insert(line.left(equals).trimmed(), line.mid(equals + 1).trimmed());
+    }
+
+    const QString type = values.value(QStringLiteral("Type"));
+    if (!type.isEmpty() && type != QLatin1String("Directory"))
+        return std::nullopt;
+
+    DirectoryEntry entry;
+    entry.hidden = booleanValue(values.value(QStringLiteral("Hidden")));
+    if (entry.hidden)
+        return std::nullopt;
+
+    entry.noDisplay = booleanValue(values.value(QStringLiteral("NoDisplay")));
+    entry.name = localizedValue(values, QStringLiteral("Name"), localeCandidates);
+    entry.comment = localizedValue(values, QStringLiteral("Comment"), localeCandidates);
+    entry.icon = unescape(values.value(QStringLiteral("Icon")));
+    return entry;
 }
 
 } // namespace bqs::shell

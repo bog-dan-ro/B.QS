@@ -107,6 +107,8 @@ qt_add_executable(bqs
     shell/applications/ApplicationRegistry.hpp
     shell/applications/DesktopEntry.cpp
     shell/applications/DesktopEntry.hpp
+    shell/applications/DesktopMenu.cpp
+    shell/applications/DesktopMenu.hpp
     shell/deskbar/Deskbar.cpp
     shell/deskbar/Deskbar.hpp
     shell/deskbar/DeskbarButton.cpp

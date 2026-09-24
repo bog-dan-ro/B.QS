@@ -1,65 +1,5 @@
 qt_add_executable(tst_shellservices
     tst_shellservices.cpp
-    ../decorations/BeLook.cpp
-    ../decorations/BeLook.hpp
-    ../decorations/BeDecoration.cpp
-    ../decorations/BeDecoration.hpp
-    ../compositor/SurfaceView.cpp
-    ../compositor/SurfaceView.hpp
-    ../shell/ShellWidget.cpp
-    ../shell/ShellWidget.hpp
-    ../shell/MenuView.cpp
-    ../shell/MenuView.hpp
-    ../shell/menu/LauncherDelegates.cpp
-    ../shell/menu/LauncherDelegates.hpp
-    ../shell/menu/LauncherView.cpp
-    ../shell/menu/LauncherView.hpp
-    ../shell/menu/PopupMenuView.cpp
-    ../shell/menu/PopupMenuView.hpp
-    ../shell/ToolTipView.cpp
-    ../shell/ToolTipView.hpp
-    ../shell/applications/ApplicationEntry.hpp
-    ../shell/applications/ApplicationIcon.cpp
-    ../shell/applications/ApplicationIcon.hpp
-    ../shell/applications/ApplicationLauncher.cpp
-    ../shell/applications/ApplicationLauncher.hpp
-    ../shell/applications/ApplicationRegistry.cpp
-    ../shell/applications/ApplicationRegistry.hpp
-    ../shell/applications/DesktopEntry.cpp
-    ../shell/applications/DesktopEntry.hpp
-    ../shell/applications/DesktopMenu.cpp
-    ../shell/applications/DesktopMenu.hpp
-    ../shell/deskbar/Deskbar.cpp
-    ../shell/deskbar/Deskbar.hpp
-    ../shell/deskbar/DeskbarButton.cpp
-    ../shell/deskbar/DeskbarButton.hpp
-    ../shell/deskbar/RunningAppsArea.cpp
-    ../shell/deskbar/RunningAppsArea.hpp
-    ../shell/deskbar/RunningAppWidget.cpp
-    ../shell/deskbar/RunningAppWidget.hpp
-    ../shell/deskbar/TrayWidget.cpp
-    ../shell/deskbar/TrayWidget.hpp
-    ../shell/deskbar/status/StatusAreaWidget.cpp
-    ../shell/deskbar/status/StatusAreaWidget.hpp
-    ../shell/deskbar/status/StatusNotifierWidget.cpp
-    ../shell/deskbar/status/StatusNotifierWidget.hpp
-    ../shell/statusnotifier/DBusMenuModel.cpp
-    ../shell/statusnotifier/DBusMenuModel.hpp
-    ../shell/statusnotifier/StatusNotifierHost.cpp
-    ../shell/statusnotifier/StatusNotifierHost.hpp
-    ../shell/statusnotifier/StatusNotifierItemProxy.cpp
-    ../shell/statusnotifier/StatusNotifierItemProxy.hpp
-    ../shell/statusnotifier/StatusNotifierManager.cpp
-    ../shell/statusnotifier/StatusNotifierManager.hpp
-    ../shell/statusnotifier/StatusNotifierTypes.cpp
-    ../shell/statusnotifier/StatusNotifierTypes.hpp
-    ../shell/statusnotifier/StatusNotifierWatcher.cpp
-    ../shell/statusnotifier/StatusNotifierWatcher.hpp
-    ../wm/ShellSurface.hpp
-    ../wm/Window.cpp
-    ../wm/Window.hpp
-    ../wm/WindowManager.cpp
-    ../wm/WindowManager.hpp
 )
 
 target_include_directories(tst_shellservices
@@ -69,13 +9,9 @@ target_include_directories(tst_shellservices
 
 target_link_libraries(tst_shellservices
     PRIVATE
-        Qt6::Concurrent
-        Qt6::Core
-        Qt6::DBus
-        Qt6::Gui
+        BQS::Shell
+        BQS::Wm
         Qt6::Test
-        Qt6::WaylandCompositor
-        Qt6::Widgets
 )
 
 add_test(

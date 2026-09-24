@@ -29,6 +29,7 @@ endif()
 # Accelerated client buffers need a client buffer integration of our own, which
 # lives in Qt's private compositor API. See compositor/DmabufClientBuffer.hpp.
 find_package(Qt6 6.10 REQUIRED COMPONENTS WaylandCompositorPrivate)
+
 find_package(PkgConfig REQUIRED)
 pkg_check_modules(WaylandServer REQUIRED IMPORTED_TARGET wayland-server)
 pkg_check_modules(Egl REQUIRED IMPORTED_TARGET egl)
@@ -45,142 +46,8 @@ pkg_check_modules(Libseat REQUIRED IMPORTED_TARGET libseat)
 # XWayland support: B.QS is the X window manager inside it.
 pkg_check_modules(Xcb REQUIRED IMPORTED_TARGET xcb xcb-composite xcb-icccm)
 pkg_get_variable(WAYLAND_PROTOCOLS_DIR wayland-protocols pkgdatadir)
+
 qt_standard_project_setup(REQUIRES 6.10)
-
-qt_add_executable(bqs
-    main.cpp
-    compositor/Compositor.cpp
-    compositor/Compositor.hpp
-    compositor/DmabufClientBuffer.cpp
-    compositor/DmabufClientBuffer.hpp
-    compositor/DmabufIntegrationPlugin.cpp
-    compositor/DmabufIntegrationPlugin.hpp
-    compositor/LinuxDmabuf.cpp
-    compositor/LinuxDmabuf.hpp
-    compositor/SurfaceView.cpp
-    compositor/SurfaceView.hpp
-    compositor/XWaylandManager.cpp
-    compositor/XWaylandManager.hpp
-    compositor/XdgShellSurface.cpp
-    compositor/XdgShellSurface.hpp
-    compositor/XdgToplevelDrag.cpp
-    compositor/XdgToplevelDrag.hpp
-    compositor/bqs-dmabuf.json
-    decorations/BeDecoration.cpp
-    decorations/BeDecoration.hpp
-    decorations/BeLook.cpp
-    decorations/BeLook.hpp
-    platform/BufferAge.cpp
-    platform/BufferAge.hpp
-    platform/CursorTheme.cpp
-    platform/CursorTheme.hpp
-    platform/DmabufImport.cpp
-    platform/DmabufImport.hpp
-    platform/SeatSession.cpp
-    platform/SeatSession.hpp
-    platform/XWaylandServer.cpp
-    platform/XWaylandServer.hpp
-    platform/backend/KmsBackend.cpp
-    platform/backend/KmsBackend.hpp
-    platform/backend/NestedWindow.cpp
-    platform/backend/NestedWindow.hpp
-    platform/input/LibinputSeat.cpp
-    platform/input/LibinputSeat.hpp
-    renderer/DrawPrimitives.hpp
-    renderer/Gl13Renderer.cpp
-    renderer/Gl13Renderer.hpp
-    renderer/RendererCaps.hpp
-    shell/MenuView.cpp
-    shell/MenuView.hpp
-    shell/menu/LauncherDelegates.cpp
-    shell/menu/LauncherDelegates.hpp
-    shell/menu/LauncherView.cpp
-    shell/menu/LauncherView.hpp
-    shell/menu/PopupMenuView.cpp
-    shell/menu/PopupMenuView.hpp
-    shell/Session.cpp
-    shell/Session.hpp
-    shell/Shell.cpp
-    shell/Shell.hpp
-    shell/ShellWidget.cpp
-    shell/ShellWidget.hpp
-    shell/ToolTipView.cpp
-    shell/ToolTipView.hpp
-    shell/applications/ApplicationEntry.hpp
-    shell/applications/ApplicationIcon.cpp
-    shell/applications/ApplicationIcon.hpp
-    shell/applications/ApplicationLauncher.cpp
-    shell/applications/ApplicationLauncher.hpp
-    shell/applications/ApplicationRegistry.cpp
-    shell/applications/ApplicationRegistry.hpp
-    shell/applications/DesktopEntry.cpp
-    shell/applications/DesktopEntry.hpp
-    shell/applications/DesktopMenu.cpp
-    shell/applications/DesktopMenu.hpp
-    shell/deskbar/Deskbar.cpp
-    shell/deskbar/Deskbar.hpp
-    shell/deskbar/DeskbarButton.cpp
-    shell/deskbar/DeskbarButton.hpp
-    shell/deskbar/RunningAppWidget.cpp
-    shell/deskbar/RunningAppWidget.hpp
-    shell/deskbar/RunningAppsArea.cpp
-    shell/deskbar/RunningAppsArea.hpp
-    shell/deskbar/TrayLayout.cpp
-    shell/deskbar/TrayLayout.hpp
-    shell/deskbar/TrayWidget.cpp
-    shell/deskbar/TrayWidget.hpp
-    shell/deskbar/status/StatusAreaWidget.cpp
-    shell/deskbar/status/StatusAreaWidget.hpp
-    shell/deskbar/status/StatusNotifierWidget.cpp
-    shell/deskbar/status/StatusNotifierWidget.hpp
-    shell/statusnotifier/DBusMenuModel.cpp
-    shell/statusnotifier/DBusMenuModel.hpp
-    shell/statusnotifier/StatusNotifierHost.cpp
-    shell/statusnotifier/StatusNotifierHost.hpp
-    shell/statusnotifier/StatusNotifierItemProxy.cpp
-    shell/statusnotifier/StatusNotifierItemProxy.hpp
-    shell/statusnotifier/StatusNotifierManager.cpp
-    shell/statusnotifier/StatusNotifierManager.hpp
-    shell/statusnotifier/StatusNotifierTypes.cpp
-    shell/statusnotifier/StatusNotifierTypes.hpp
-    shell/statusnotifier/StatusNotifierWatcher.cpp
-    shell/statusnotifier/StatusNotifierWatcher.hpp
-    wm/ShellSurface.hpp
-    wm/Window.cpp
-    wm/Window.hpp
-    wm/WindowManager.cpp
-    wm/WindowManager.hpp
-)
-
-qt_generate_wayland_protocol_server_sources(bqs
-    FILES
-        "${WAYLAND_PROTOCOLS_DIR}/stable/linux-dmabuf/linux-dmabuf-v1.xml"
-        "${WAYLAND_PROTOCOLS_DIR}/staging/xdg-toplevel-drag/xdg-toplevel-drag-v1.xml"
-        "${WAYLAND_PROTOCOLS_DIR}/stable/xdg-shell/xdg-shell.xml"
-)
-
-qt_add_resources(bqs "bqsshell"
-    PREFIX "/bqs"
-    BASE shell/resources
-    FILES
-        shell/resources/bqs-logo.png
-        # Haiku's own cursors; see shell/resources/cursors/README.md.
-        shell/resources/cursors/Pointer.png
-        shell/resources/cursors/ResizeEastWest.png
-        shell/resources/cursors/ResizeNorthSouth.png
-        shell/resources/cursors/ResizeNorthEastSouthWest.png
-        shell/resources/cursors/ResizeNorthWestSouthEast.png
-)
-
-target_include_directories(bqs
-    PRIVATE
-        ${CMAKE_CURRENT_SOURCE_DIR}
-        ${CMAKE_CURRENT_SOURCE_DIR}/compositor
-)
-
-# The dma-buf client buffer integration registers itself as a static Qt plugin
-# inside this executable; see compositor/DmabufIntegrationPlugin.hpp.
-target_compile_definitions(bqs PRIVATE QT_STATICPLUGIN)
 
 # Optional development uAPI. Ordinary builds retain GL composition, and old
 # Wildcat headers compile without the experimental presentation path.
@@ -192,32 +59,34 @@ find_path(BQS_WILDCAT_INCLUDE_DIR
 )
 if(BQS_WILDCAT_INCLUDE_DIR)
     message(STATUS "Wildcat presentation headers: ${BQS_WILDCAT_INCLUDE_DIR}")
-    set_source_files_properties(platform/backend/KmsBackend.cpp PROPERTIES
-        INCLUDE_DIRECTORIES "${BQS_WILDCAT_INCLUDE_DIR}"
-        COMPILE_DEFINITIONS BQS_HAVE_WILDCAT_DRM=1
-    )
 else()
     message(STATUS "Wildcat presentation headers not found; GL composition only")
 endif()
 
+add_subdirectory(platform)
+add_subdirectory(decorations)
+add_subdirectory(compositor)
+add_subdirectory(wm)
+add_subdirectory(shell)
+add_subdirectory(renderer)
+
+qt_add_executable(bqs
+    main.cpp
+)
+
+target_include_directories(bqs
+    PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}
+)
+
+# The dma-buf client buffer integration registers itself as a static Qt plugin
+# inside this executable; see compositor/DmabufIntegrationPlugin.hpp.
+target_compile_definitions(bqs PRIVATE QT_STATICPLUGIN)
+
 target_link_libraries(bqs
     PRIVATE
-        Qt6::Core
-        Qt6::Concurrent
-        Qt6::DBus
-        Qt6::Gui
-        Qt6::OpenGL
-        Qt6::WaylandCompositor
-        Qt6::WaylandCompositorPrivate
-        Qt6::Widgets
-        OpenGL::GL
-        PkgConfig::Egl
-        PkgConfig::Gbm
-        PkgConfig::Libinput
-        PkgConfig::Libseat
-        PkgConfig::Libdrm
-        PkgConfig::WaylandServer
-        PkgConfig::Xcb
+        BQS::Backends
+        BQS::Compositor
 )
 
 install(TARGETS bqs

@@ -1,0 +1,71 @@
+qt_add_library(bqs_surface_view STATIC
+    SurfaceView.cpp
+    SurfaceView.hpp
+)
+add_library(BQS::SurfaceView ALIAS bqs_surface_view)
+
+target_include_directories(bqs_surface_view
+    PUBLIC
+        $<BUILD_INTERFACE:${CMAKE_SOURCE_DIR}>
+)
+
+target_link_libraries(bqs_surface_view
+    PUBLIC
+        Qt6::Core
+        Qt6::Gui
+        Qt6::WaylandCompositor
+)
+
+qt_add_library(bqs_compositor STATIC
+    Compositor.cpp
+    Compositor.hpp
+    DmabufClientBuffer.cpp
+    DmabufClientBuffer.hpp
+    DmabufIntegrationPlugin.cpp
+    DmabufIntegrationPlugin.hpp
+    LinuxDmabuf.cpp
+    LinuxDmabuf.hpp
+    XWaylandManager.cpp
+    XWaylandManager.hpp
+    XdgShellSurface.cpp
+    XdgShellSurface.hpp
+    XdgToplevelDrag.cpp
+    XdgToplevelDrag.hpp
+    bqs-dmabuf.json
+)
+add_library(BQS::Compositor ALIAS bqs_compositor)
+
+qt_generate_wayland_protocol_server_sources(bqs_compositor
+    FILES
+        "${WAYLAND_PROTOCOLS_DIR}/stable/linux-dmabuf/linux-dmabuf-v1.xml"
+        "${WAYLAND_PROTOCOLS_DIR}/staging/xdg-toplevel-drag/xdg-toplevel-drag-v1.xml"
+        "${WAYLAND_PROTOCOLS_DIR}/stable/xdg-shell/xdg-shell.xml"
+)
+
+target_include_directories(bqs_compositor
+    PUBLIC
+        $<BUILD_INTERFACE:${CMAKE_SOURCE_DIR}>
+        $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}>
+        $<BUILD_INTERFACE:${CMAKE_CURRENT_BINARY_DIR}>
+)
+
+# The dma-buf client buffer integration registers itself as a static Qt plugin
+# inside this executable; see compositor/DmabufIntegrationPlugin.hpp.
+target_compile_definitions(bqs_compositor PRIVATE QT_STATICPLUGIN)
+
+target_link_libraries(bqs_compositor
+    PUBLIC
+        BQS::SurfaceView
+        BQS::Decorations
+        BQS::Platform
+        bqs_wm
+        bqs_shell
+        Qt6::Core
+        Qt6::Gui
+        Qt6::WaylandCompositor
+        Qt6::WaylandCompositorPrivate
+        PkgConfig::Libdrm
+        PkgConfig::WaylandServer
+        PkgConfig::Xcb
+        PkgConfig::Egl
+)

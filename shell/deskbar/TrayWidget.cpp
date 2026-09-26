@@ -31,10 +31,11 @@ TrayWidget::TrayWidget(StatusNotifierManager *manager, QWidget *parent) : QWidge
     m_layout->setSpacing(2);
     setMinimumHeight(21);
 
-    m_clock = new QLabel(this);
-    m_clock->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
-    m_clock->setFixedHeight(20);
-    m_layout->addWidget(m_clock, TrayLayout::Anchor::TopRight);
+    m_systemMonitor = new SystemMonitorApplet(this);
+    m_layout->addWidget(m_systemMonitor, TrayLayout::Anchor::TopLeft, 0);
+
+    m_clock = new ClockApplet(this);
+    m_layout->addWidget(m_clock, TrayLayout::Anchor::TopRight, 0);
 
     if (manager) {
         connect(manager, &StatusNotifierManager::itemAdded, this, &TrayWidget::addItem);
@@ -42,13 +43,6 @@ TrayWidget::TrayWidget(StatusNotifierManager *manager, QWidget *parent) : QWidge
         for (StatusNotifierItemProxy *item : manager->items())
             addItem(item);
     }
-
-    m_clockTimer = new QTimer(this);
-    m_clockTimer->setInterval(1000);
-    m_clockTimer->setTimerType(Qt::TimerType::CoarseTimer);
-    connect(m_clockTimer, &QTimer::timeout, this, &TrayWidget::updateClock);
-    updateClock();
-    m_clockTimer->start();
 }
 
 void TrayWidget::setOrientation(Qt::Orientation orientation)
@@ -62,8 +56,20 @@ void TrayWidget::setOrientation(Qt::Orientation orientation)
     update();
 }
 
+void TrayWidget::setPaused(bool paused)
+{
+    if (m_paused == paused)
+        return;
+    m_paused = paused;
+    const auto applets = findChildren<DeskbarApplet *>();
+    for (DeskbarApplet *applet : applets)
+        applet->setPaused(paused);
+}
+
 void TrayWidget::addCustomWidget(QWidget *widget, TrayLayout::Anchor anchor, int index)
 {
+    if (auto *applet = qobject_cast<DeskbarApplet *>(widget))
+        applet->setPaused(m_paused);
     m_layout->addWidget(widget, anchor, index);
     updateGeometry();
     update();
@@ -116,14 +122,6 @@ void TrayWidget::paintEvent(QPaintEvent *event)
     }
 }
 
-void TrayWidget::updateClock()
-{
-    const QString text = QTime::currentTime().toString(QStringLiteral("HH:mm"));
-    if (m_clock->text() != text) {
-        m_clock->setText(text);
-        updateGeometry();
-    }
-}
 
 QRect TrayWidget::gripRect() const
 {

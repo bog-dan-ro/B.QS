@@ -8,8 +8,10 @@
 
 namespace bqs::shell {
 
+class ClockApplet;
 class DeskbarButton;
 class StatusNotifierManager;
+class SystemMonitorApplet;
 class TrayWidget;
 
 class Deskbar final : public ShellWidget
@@ -35,6 +37,12 @@ public:
     int preferredWidth() const;
     QSize preferredSize() const;
     QPoint menuAnchor() const;
+
+    bool isPaused() const;
+    void setPaused(bool paused);
+    TrayWidget *trayWidget() const { return m_tray; }
+    SystemMonitorApplet *systemMonitor() const;
+    ClockApplet *clock() const;
 
 Q_SIGNALS:
     void widthChanged(int width);

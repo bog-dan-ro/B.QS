@@ -126,15 +126,19 @@ public:
     //! The output region the windows and popups have dirtied, cleared as read.
     QRegion takeDamage();
 
+    bool hasFullscreenWindow() const;
+
 Q_SIGNALS:
     void damaged();
     void activeWindowChanged(Window *window);
     void windowListChanged();
     void keyboardFocusRequested(SurfaceView *view);
+    void fullscreenChanged(bool active);
 
 private:
     //! Grant or withdraw exclusive fullscreen, setting the hardware mode first.
     void applyFullscreen(Window *window, bool fullscreen);
+    void updateFullscreenState();
 
     enum class Interaction { None, Move, Resize, Button };
 
@@ -172,6 +176,7 @@ private:
     deco::Region m_grabRegion = deco::Region::None;
     QPoint m_pointerPosition;
     qsizetype m_placementIndex = 0;
+    bool m_fullscreenActive = false;
 };
 
 } // namespace wm

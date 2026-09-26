@@ -22,6 +22,12 @@ qt_add_library(bqs_shell STATIC
     applications/DesktopMenu.hpp
     deskbar/Deskbar.cpp
     deskbar/Deskbar.hpp
+    deskbar/applets/ClockApplet.cpp
+    deskbar/applets/ClockApplet.hpp
+    deskbar/applets/DeskbarApplet.cpp
+    deskbar/applets/DeskbarApplet.hpp
+    deskbar/applets/SystemMonitorApplet.cpp
+    deskbar/applets/SystemMonitorApplet.hpp
     deskbar/DeskbarButton.cpp
     deskbar/DeskbarButton.hpp
     deskbar/RunningAppWidget.cpp

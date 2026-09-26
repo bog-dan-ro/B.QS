@@ -1,13 +1,12 @@
 #pragma once
 
 #include "shell/deskbar/TrayLayout.hpp"
+#include "shell/deskbar/applets/ClockApplet.hpp"
+#include "shell/deskbar/applets/SystemMonitorApplet.hpp"
 #include "shell/statusnotifier/StatusNotifierItemProxy.hpp"
 
 #include <QHash>
 #include <QWidget>
-
-class QLabel;
-class QTimer;
 
 namespace bqs::shell {
 
@@ -24,6 +23,12 @@ public:
     void setOrientation(Qt::Orientation orientation);
     TrayLayout *trayLayout() const { return m_layout; }
     void addCustomWidget(QWidget *widget, TrayLayout::Anchor anchor = TrayLayout::Anchor::TopLeft, int index = -1);
+
+    bool isPaused() const { return m_paused; }
+    void setPaused(bool paused);
+
+    SystemMonitorApplet *systemMonitor() const { return m_systemMonitor; }
+    ClockApplet *clock() const { return m_clock; }
 
     bool isResizing() const { return m_resizing; }
     bool isGripPosition(const QPoint &pos) const;
@@ -48,14 +53,13 @@ private Q_SLOTS:
     void removeItem(bqs::shell::StatusNotifierItemProxy *item);
 
 private:
-    void updateClock();
-
     TrayLayout *m_layout = nullptr;
     QHash<StatusNotifierItemProxy *, StatusNotifierWidget *> m_statusWidgets;
-    QLabel *m_clock = nullptr;
-    QTimer *m_clockTimer = nullptr;
+    SystemMonitorApplet *m_systemMonitor = nullptr;
+    ClockApplet *m_clock = nullptr;
     Qt::Orientation m_orientation = Qt::Horizontal;
     bool m_resizing = false;
+    bool m_paused = false;
     QPoint m_dragStartPos;
     int m_startWidth = 0;
 };

@@ -11,6 +11,9 @@
 #include "shell/deskbar/RunningAppWidget.hpp"
 #include "shell/deskbar/TrayLayout.hpp"
 #include "shell/deskbar/TrayWidget.hpp"
+#include "shell/deskbar/applets/ClockApplet.hpp"
+#include "shell/deskbar/applets/DeskbarApplet.hpp"
+#include "shell/deskbar/applets/SystemMonitorApplet.hpp"
 #include "shell/deskbar/status/StatusNotifierWidget.hpp"
 #include "shell/statusnotifier/DBusMenuModel.hpp"
 #include "shell/statusnotifier/StatusNotifierTypes.hpp"
@@ -26,6 +29,7 @@
 #include <QDBusVariant>
 #include <QDir>
 #include <QFile>
+#include <QPainter>
 #include <QSignalSpy>
 #include <QTemporaryDir>
 #include <QTest>
@@ -191,6 +195,7 @@ public:
     }
 
     void requestMinimize() { emit minimizeRequested(); }
+    void requestFullscreen(bool fullscreen) { emit fullscreenRequested(fullscreen); }
     void closeRole() { emit closed(); }
 
 private:
@@ -228,6 +233,10 @@ private Q_SLOTS:
     void launcherScrollbarInteraction();
     void trayLayoutAnchoring();
     void deskbarKnobbleResize();
+    void systemMonitorMetricsParsing();
+    void systemMonitorVisualRendering();
+    void appletFullscreenPauseResume();
+    void windowManagerFullscreenSignal();
 };
 
 void ShellServicesTest::applicationDiscovery()
@@ -1266,6 +1275,225 @@ void ShellServicesTest::deskbarKnobbleResize()
     QMouseEvent release(QEvent::MouseButtonRelease, QPointF(5, 10), QPointF(500, 34), Qt::LeftButton, Qt::NoButton, Qt::NoModifier);
     QCoreApplication::sendEvent(tray, &release);
     QVERIFY(!tray->isResizing());
+}
+
+void ShellServicesTest::systemMonitorMetricsParsing()
+{
+    QTemporaryDir tempDir;
+    QVERIFY(tempDir.isValid());
+
+    const QString statFile = tempDir.filePath(QStringLiteral("stat"));
+    const QString meminfoFile = tempDir.filePath(QStringLiteral("meminfo"));
+    const QString wildcatFile = tempDir.filePath(QStringLiteral("wildcat_state"));
+    const QString drmVramFile = tempDir.filePath(QStringLiteral("mem_info_vram_used"));
+    const QString drmTotalFile = tempDir.filePath(QStringLiteral("mem_info_vram_total"));
+
+    // Write initial stat
+    {
+        QFile f(statFile);
+        const bool ok = f.open(QIODevice::WriteOnly | QIODevice::Text);
+        QVERIFY(ok);
+        f.write("cpu  100 0 50 850 0 0 0 0\n");
+    }
+
+    // Write meminfo
+    {
+        QFile f(meminfoFile);
+        const bool ok = f.open(QIODevice::WriteOnly | QIODevice::Text);
+        QVERIFY(ok);
+        f.write("MemTotal:        8000000 kB\n"
+                "MemFree:         2000000 kB\n"
+                "MemAvailable:    6000000 kB\n"
+                "Buffers:          200000 kB\n"
+                "Cached:          1800000 kB\n");
+    }
+
+    // Write wildcat_state
+    {
+        QFile f(wildcatFile);
+        const bool ok = f.open(QIODevice::WriteOnly | QIODevice::Text);
+        QVERIFY(ok);
+        f.write("fastclear      off armed=0 retired=0 outstanding=0 owner=(nil)\n"
+                "tex_blocks        32768 total, 24576 free, 120 allocs, peak 5000;\n");
+    }
+
+    SystemMonitorApplet monitor;
+    monitor.setProcPaths(statFile, meminfoFile, wildcatFile);
+
+    // Initial CPU sample establishes baseline
+    QCOMPARE(monitor.metrics().cpuUsage, 0.0);
+
+    // RAM: Total 8000000 kB = 8,192,000,000 bytes, Used = 2000000 kB = 2,048,000,000 bytes (25%)
+    QCOMPARE(monitor.metrics().ramTotalBytes, 8000000ULL * 1024ULL);
+    QCOMPARE(monitor.metrics().ramUsedBytes, 2000000ULL * 1024ULL);
+    QCOMPARE(monitor.metrics().ramUsage, 0.25);
+
+    // GPU: Total 32768 blocks * 2048 = 67,108,864 bytes.
+    // Free 24576 blocks -> Used = 8192 blocks (25%)
+    QVERIFY(monitor.metrics().hasGpuMem);
+    QCOMPARE(monitor.metrics().gpuMemTotalBytes, 32768ULL * 2048ULL);
+    QCOMPARE(monitor.metrics().gpuMemUsedBytes, 8192ULL * 2048ULL);
+    QCOMPARE(monitor.metrics().gpuMemUsage, 0.25);
+
+    // Verify ToolTip content
+    QVERIFY(monitor.toolTip().contains(QStringLiteral("RAM: 1.9 GiB / 7.6 GiB (25%)")));
+    QVERIFY(monitor.toolTip().contains(QStringLiteral("GPU Mem: 16.0 MiB / 64.0 MiB (25%)")));
+
+    // Advance CPU time: Delta total = 100, Delta busy = 50 -> 50% CPU
+    {
+        QFile f(statFile);
+        const bool ok = f.open(QIODevice::WriteOnly | QIODevice::Text | QIODevice::Truncate);
+        QVERIFY(ok);
+        f.write("cpu  130 0 70 900 0 0 0 0\n");
+    }
+    monitor.sampleMetrics();
+    QCOMPARE(monitor.metrics().cpuUsage, 0.5);
+    QVERIFY(monitor.toolTip().contains(QStringLiteral("CPU: 50%")));
+
+    // Now test DRM sysfs fallback (directory containing mem_info_vram_used and mem_info_vram_total)
+    {
+        QFile uf(drmVramFile);
+        const bool okU = uf.open(QIODevice::WriteOnly);
+        QVERIFY(okU);
+        uf.write("1073741824\n"); // 1 GiB
+        QFile tf(drmTotalFile);
+        const bool okT = tf.open(QIODevice::WriteOnly);
+        QVERIFY(okT);
+        tf.write("2147483648\n"); // 2 GiB
+    }
+    monitor.setProcPaths(statFile, meminfoFile, tempDir.path());
+    QVERIFY(monitor.metrics().hasGpuMem);
+    QCOMPARE(monitor.metrics().gpuMemUsage, 0.5);
+    QCOMPARE(monitor.metrics().gpuMemUsedBytes, 1073741824ULL);
+    QCOMPARE(monitor.metrics().gpuMemTotalBytes, 2147483648ULL);
+}
+
+void ShellServicesTest::systemMonitorVisualRendering()
+{
+    SystemMonitorApplet monitor;
+    monitor.resize(28, 20);
+
+    SystemMetrics m;
+    m.cpuUsage = 0.5;
+    m.gpuMemUsage = 0.25;
+    m.ramUsage = 0.75;
+    m.hasGpuMem = true;
+    monitor.setMetrics(m);
+
+    QImage img(monitor.size(), QImage::Format_ARGB32_Premultiplied);
+    img.fill(Qt::transparent);
+    QPainter p(&img);
+    monitor.render(&p);
+    p.end();
+
+    QVERIFY(!img.isNull());
+    QCOMPARE(img.size(), QSize(28, 20));
+
+    // Verify dark navy background is present: rgb(54, 54, 81)
+    const QColor bg(54, 54, 81);
+    bool foundBg = false;
+    bool foundCpuBlue = false;
+    bool foundGpuLilac = false;
+    bool foundRamGreen = false;
+
+    for (int y = 0; y < img.height(); ++y) {
+        for (int x = 0; x < img.width(); ++x) {
+            const QColor c = img.pixelColor(x, y);
+            if (c == bg)
+                foundBg = true;
+            else if (c == QColor(115, 115, 245))
+                foundCpuBlue = true;
+            else if (c == QColor(171, 130, 194))
+                foundGpuLilac = true;
+            else if (c == QColor(80, 200, 120))
+                foundRamGreen = true;
+        }
+    }
+
+    QVERIFY(foundBg);
+    QVERIFY(foundCpuBlue);
+    QVERIFY(foundGpuLilac);
+    QVERIFY(foundRamGreen);
+}
+
+void ShellServicesTest::appletFullscreenPauseResume()
+{
+    Deskbar deskbar(nullptr);
+    deskbar.resize(136, 600);
+
+    SystemMonitorApplet *sysMon = deskbar.systemMonitor();
+    ClockApplet *clock = deskbar.clock();
+
+    QVERIFY(sysMon != nullptr);
+    QVERIFY(clock != nullptr);
+
+    QVERIFY(!deskbar.isPaused());
+    QVERIFY(!sysMon->isPaused());
+    QVERIFY(!clock->isPaused());
+
+    // Pause deskbar
+    deskbar.setPaused(true);
+    QVERIFY(deskbar.isPaused());
+    QVERIFY(sysMon->isPaused());
+    QVERIFY(clock->isPaused());
+
+    // Resume deskbar
+    deskbar.setPaused(false);
+    QVERIFY(!deskbar.isPaused());
+    QVERIFY(!sysMon->isPaused());
+    QVERIFY(!clock->isPaused());
+}
+
+void ShellServicesTest::windowManagerFullscreenSignal()
+{
+    bqs::deco::Decoration decoration(QApplication::font());
+    bqs::wm::WindowManager manager(&decoration);
+    manager.setOutputSize(QSize(1024, 768));
+
+    QVERIFY(!manager.hasFullscreenWindow());
+
+    auto *surface = new FakeShellSurface;
+    bqs::wm::Window *window = manager.addWindow(surface);
+    QVERIFY(window != nullptr);
+
+    QSignalSpy fullscreenSpy(&manager, &bqs::wm::WindowManager::fullscreenChanged);
+
+    // Request fullscreen
+    surface->requestFullscreen(true);
+    QCOMPARE(fullscreenSpy.size(), 1);
+    QCOMPARE(fullscreenSpy.takeFirst().at(0).toBool(), true);
+    QVERIFY(manager.hasFullscreenWindow());
+    QVERIFY(window->isFullscreen());
+
+    // Leave fullscreen
+    surface->requestFullscreen(false);
+    QCOMPARE(fullscreenSpy.size(), 1);
+    QCOMPARE(fullscreenSpy.takeFirst().at(0).toBool(), false);
+    QVERIFY(!manager.hasFullscreenWindow());
+    QVERIFY(!window->isFullscreen());
+
+    // Enter fullscreen again, then minimize
+    surface->requestFullscreen(true);
+    QCOMPARE(fullscreenSpy.size(), 1);
+    QCOMPARE(fullscreenSpy.takeFirst().at(0).toBool(), true);
+    QVERIFY(manager.hasFullscreenWindow());
+
+    surface->requestMinimize();
+    QCOMPARE(fullscreenSpy.size(), 1);
+    QCOMPARE(fullscreenSpy.takeFirst().at(0).toBool(), false);
+    QVERIFY(!manager.hasFullscreenWindow());
+
+    // Restore from minimize
+    manager.activate(window);
+    QCOMPARE(fullscreenSpy.size(), 1);
+    QCOMPARE(fullscreenSpy.takeFirst().at(0).toBool(), true);
+    QVERIFY(manager.hasFullscreenWindow());
+
+    // Unmap window
+    surface->setMapped(false);
+    QCOMPARE(fullscreenSpy.size(), 1);
+    QCOMPARE(fullscreenSpy.takeFirst().at(0).toBool(), false);
+    QVERIFY(!manager.hasFullscreenWindow());
 }
 
 QTEST_MAIN(ShellServicesTest)

@@ -89,6 +89,9 @@ Shell::Shell(wm::WindowManager *windowManager, const QString &waylandSocket, QOb
     connect(m_menu, &MenuView::triggered, this, &Shell::activateMenuItem);
     connect(m_menu, &MenuView::dismissed, this, &Shell::closeMenu);
     connect(m_windowManager, &wm::WindowManager::windowListChanged, this, &Shell::syncWindowList);
+    connect(m_windowManager, &wm::WindowManager::fullscreenChanged, this, [this](bool hasFullscreen) {
+        m_deskbar->setPaused(hasFullscreen);
+    });
     connect(m_session, &Session::applicationsChanged, this, [this] {
         reloadMenu();
         if (m_menuVisible && !m_activeDBusMenu)

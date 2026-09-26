@@ -89,7 +89,7 @@ void WindowManager::applyFullscreen(Window *window, bool fullscreen)
     if (!window)
         return;
 
-    if (fullscreen && (window->committedSize().isEmpty() || !window->view()->hasContent())) {
+    if (fullscreen && (window->committedSize().isEmpty() || !hasMappedContent(window))) {
         window->setFullscreenPending(true);
         // Still answer the client, as the protocol requires.
         window->requestConfigure();
@@ -126,6 +126,25 @@ void WindowManager::applyFullscreen(Window *window, bool fullscreen)
     if (fullscreen) {
         raise(window);
         activate(window);
+    }
+    updateFullscreenState();
+}
+
+bool WindowManager::hasFullscreenWindow() const
+{
+    for (const Window *window : m_windows) {
+        if (window && window->isFullscreen())
+            return true;
+    }
+    return false;
+}
+
+void WindowManager::updateFullscreenState()
+{
+    const bool active = hasFullscreenWindow();
+    if (m_fullscreenActive != active) {
+        m_fullscreenActive = active;
+        emit fullscreenChanged(m_fullscreenActive);
     }
 }
 
@@ -254,8 +273,10 @@ void WindowManager::unmapWindow(Window *window)
     if (m_grabWindow == window)
         cancelInteraction();
 
-    if (wasVisible)
+    if (wasVisible) {
         m_damage |= QRegion(window->frameRect());
+        updateFullscreenState();
+    }
 
     if (m_activeWindow == window) {
         m_activeWindow = nullptr;
@@ -446,6 +467,7 @@ void WindowManager::activate(Window *window)
             if (!m_windows.contains(descendant))
                 m_windows.append(descendant);
         }
+        updateFullscreenState();
     }
 
     if (window) {
@@ -525,6 +547,8 @@ void WindowManager::setMinimized(Window *window, bool minimized)
             descendant->setMinimized(true);
         }
     }
+
+    updateFullscreenState();
 
     if (m_activeWindow == window || descendants.contains(m_activeWindow.data())) {
         m_activeWindow = nullptr;

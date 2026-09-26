@@ -3,6 +3,8 @@
 #include "decorations/BeLook.hpp"
 #include "shell/deskbar/DeskbarButton.hpp"
 #include "shell/deskbar/TrayWidget.hpp"
+#include "shell/deskbar/applets/ClockApplet.hpp"
+#include "shell/deskbar/applets/SystemMonitorApplet.hpp"
 
 #include <QBoxLayout>
 #include <QIcon>
@@ -111,6 +113,27 @@ QSize Deskbar::preferredSize() const
 QPoint Deskbar::menuAnchor() const
 {
     return QPoint(width(), m_startButton->geometry().bottom() + 1);
+}
+
+bool Deskbar::isPaused() const
+{
+    return m_tray ? m_tray->isPaused() : false;
+}
+
+void Deskbar::setPaused(bool paused)
+{
+    if (m_tray)
+        m_tray->setPaused(paused);
+}
+
+SystemMonitorApplet *Deskbar::systemMonitor() const
+{
+    return m_tray ? m_tray->systemMonitor() : nullptr;
+}
+
+ClockApplet *Deskbar::clock() const
+{
+    return m_tray ? m_tray->clock() : nullptr;
 }
 
 void Deskbar::paintEvent(QPaintEvent *event)

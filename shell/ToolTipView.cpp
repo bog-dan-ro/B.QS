@@ -2,6 +2,7 @@
 
 #include "decorations/BeLook.hpp"
 
+#include <algorithm>
 #include <QFontMetrics>
 #include <QPainter>
 
@@ -32,11 +33,19 @@ void ToolTipView::setContent(const QIcon &icon, const QString &title, const QStr
 QSize ToolTipView::preferredSize() const
 {
     const QFontMetrics metrics(font());
-    const int textWidth = qMax(metrics.horizontalAdvance(m_title), metrics.horizontalAdvance(m_subTitle));
-    const int lines = !m_title.isEmpty() + !m_subTitle.isEmpty();
-    const int textHeight = qMax(1, lines) * metrics.height();
+    QFont titleFont = font();
+    titleFont.setBold(true);
+    const QFontMetrics titleMetrics(titleFont);
+
+    int textWidth = !m_title.isEmpty() ? titleMetrics.horizontalAdvance(m_title) : 0;
+    const QStringList subLines = !m_subTitle.isEmpty() ? m_subTitle.split(QLatin1Char('\n')) : QStringList();
+    for (const QString &line : subLines)
+        textWidth = (std::max)(textWidth, metrics.horizontalAdvance(line));
+
+    const int lines = (!m_title.isEmpty() ? 1 : 0) + int(subLines.size());
+    const int textHeight = (std::max)(1, lines) * metrics.height();
     const int iconWidth = m_icon.isNull() ? 0 : kIconSize + kTextGap;
-    return QSize(2 * kMargin + iconWidth + textWidth, 2 * kMargin + qMax(kIconSize, textHeight));
+    return QSize(2 * kMargin + iconWidth + textWidth, 2 * kMargin + (std::max)(kIconSize, textHeight));
 }
 
 void ToolTipView::paintEvent(QPaintEvent *event)
@@ -64,7 +73,11 @@ void ToolTipView::paintEvent(QPaintEvent *event)
     }
     if (!m_subTitle.isEmpty()) {
         painter.setFont(font());
-        painter.drawText(textLeft, baseline, m_subTitle);
+        const QStringList subLines = m_subTitle.split(QLatin1Char('\n'));
+        for (const QString &line : subLines) {
+            painter.drawText(textLeft, baseline, line);
+            baseline += metrics.height();
+        }
     }
 }
 

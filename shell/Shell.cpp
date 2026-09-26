@@ -86,6 +86,9 @@ Shell::Shell(wm::WindowManager *windowManager, const QString &waylandSocket, QOb
     connect(m_deskbar, &Deskbar::statusMenuRequested, this, &Shell::openStatusMenu);
     connect(m_deskbar, &Deskbar::statusToolTipRequested, this, &Shell::showStatusToolTip);
     connect(m_deskbar, &Deskbar::statusToolTipHidden, this, &Shell::hideStatusToolTip);
+    connect(m_deskbar, &Deskbar::customMenuRequested, this, &Shell::openCustomMenu);
+    connect(m_deskbar, &Deskbar::toolTipRequested, this, &Shell::showToolTip);
+    connect(m_deskbar, &Deskbar::toolTipHidden, this, &Shell::hideToolTip);
     connect(m_menu, &MenuView::triggered, this, &Shell::activateMenuItem);
     connect(m_menu, &MenuView::dismissed, this, &Shell::closeMenu);
     connect(m_windowManager, &wm::WindowManager::windowListChanged, this, &Shell::syncWindowList);
@@ -383,12 +386,14 @@ void Shell::syncWindowList()
 void Shell::openMenu(const QPoint &anchor, MenuCorner corner)
 {
     m_activeDBusMenu = nullptr;
+    m_customMenuHandler = nullptr;
     m_menu->setMenuCategories(m_session->desktopMenu().categories());
     showMenuItems(m_menuItems, anchor, corner, true);
 }
 
 void Shell::openStatusMenu(StatusNotifierItemProxy *item, const QPoint &anchor)
 {
+    m_customMenuHandler = nullptr;
     if (!item)
         return;
     DBusMenuModel *model = item->menuModel();
@@ -449,13 +454,22 @@ void Shell::showMenuItems(const QList<MenuItem> &items, const QPoint &anchor, Me
     emit damaged();
 }
 
-void Shell::showStatusToolTip(StatusNotifierItemProxy *item, const QPoint &anchor)
+void Shell::openCustomMenu(const QList<MenuItem> &items, const QPoint &anchor, std::function<void(int)> onTriggered)
 {
-    if (!item || m_menuVisible)
+    m_activeDBusMenu = nullptr;
+    m_customMenuHandler = std::move(onTriggered);
+    showMenuItems(items, anchor, MenuCorner::TopRight, false);
+}
+
+void Shell::showToolTip(const QIcon &icon, const QString &title, const QString &subTitle, const QPoint &anchor)
+{
+    if (m_menuVisible)
         return;
-    m_toolTip->setContent(item->toolTipIcon(), item->toolTipTitle(), item->toolTipSubTitle());
+    m_toolTip->setContent(icon, title, subTitle);
     const QSize size = m_toolTip->preferredSize();
     QPoint topLeft = anchor + QPoint(12, 18);
+    if (topLeft.x() + size.width() > m_outputSize.width())
+        topLeft.setX(anchor.x() - size.width() - 8);
     topLeft.setX(qBound(0, topLeft.x(), qMax(0, m_outputSize.width() - size.width())));
     topLeft.setY(qBound(0, topLeft.y(), qMax(0, m_outputSize.height() - size.height())));
     const QRect geometry(topLeft, size);
@@ -469,13 +483,25 @@ void Shell::showStatusToolTip(StatusNotifierItemProxy *item, const QPoint &ancho
     emit damaged();
 }
 
-void Shell::hideStatusToolTip()
+void Shell::hideToolTip()
 {
     if (!m_toolTipVisible)
         return;
     m_toolTipVisible = false;
     m_damage |= QRegion(m_toolTipGeometry);
     emit damaged();
+}
+
+void Shell::showStatusToolTip(StatusNotifierItemProxy *item, const QPoint &anchor)
+{
+    if (!item)
+        return;
+    showToolTip(item->toolTipIcon(), item->toolTipTitle(), item->toolTipSubTitle(), anchor);
+}
+
+void Shell::hideStatusToolTip()
+{
+    hideToolTip();
 }
 
 void Shell::closeMenu()
@@ -485,6 +511,7 @@ void Shell::closeMenu()
 
     m_menuVisible = false;
     m_desktopMenuPending = false;
+    m_customMenuHandler = nullptr;
     m_damage |= QRegion(m_menuGeometry);
     m_menu->clearHighlight();
     m_deskbar->setMenuOpen(false);
@@ -501,7 +528,14 @@ void Shell::closeMenu()
 void Shell::activateMenuItem(int id)
 {
     QPointer<DBusMenuModel> dbusMenu = m_activeDBusMenu;
+    auto customHandler = std::move(m_customMenuHandler);
+    m_customMenuHandler = nullptr;
     closeMenu();
+
+    if (customHandler) {
+        customHandler(id);
+        return;
+    }
 
     if (dbusMenu) {
         dbusMenu->trigger(id);

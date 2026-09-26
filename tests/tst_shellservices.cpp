@@ -235,6 +235,7 @@ private Q_SLOTS:
     void deskbarKnobbleResize();
     void systemMonitorMetricsParsing();
     void systemMonitorVisualRendering();
+    void systemMonitorOptionsMenuAndDetailedToolTip();
     void appletFullscreenPauseResume();
     void windowManagerFullscreenSignal();
 };
@@ -1414,6 +1415,139 @@ void ShellServicesTest::systemMonitorVisualRendering()
     QVERIFY(foundCpuBlue);
     QVERIFY(foundGpuLilac);
     QVERIFY(foundRamGreen);
+}
+
+void ShellServicesTest::systemMonitorOptionsMenuAndDetailedToolTip()
+{
+    QTemporaryDir tempDir;
+    QVERIFY(tempDir.isValid());
+
+    const QString statFile = tempDir.filePath(QStringLiteral("stat"));
+    const QString meminfoFile = tempDir.filePath(QStringLiteral("meminfo"));
+    const QString wildcatFile = tempDir.filePath(QStringLiteral("wildcat_state"));
+
+    {
+        QFile f(statFile);
+        QVERIFY(f.open(QIODevice::WriteOnly | QIODevice::Text));
+        f.write("cpu  100 0 50 850 0 0 0 0\n"
+                "cpu0 50 0 25 425 0 0 0 0\n"
+                "cpu1 50 0 25 425 0 0 0 0\n");
+    }
+    {
+        QFile f(meminfoFile);
+        QVERIFY(f.open(QIODevice::WriteOnly | QIODevice::Text));
+        f.write("MemTotal:        8000000 kB\n"
+                "MemFree:         2000000 kB\n"
+                "MemAvailable:    6000000 kB\n"
+                "Buffers:          200000 kB\n"
+                "Cached:          1800000 kB\n"
+                "SwapTotal:       2000000 kB\n"
+                "SwapFree:        1000000 kB\n");
+    }
+    {
+        QFile f(wildcatFile);
+        QVERIFY(f.open(QIODevice::WriteOnly | QIODevice::Text));
+        f.write("fastclear      off armed=0 retired=0 outstanding=0 owner=(nil)\n"
+                "tex_blocks        32768 total, 24576 free, 120 allocs, peak 5000;\n");
+    }
+
+    SystemMonitorApplet monitor;
+    monitor.setProcPaths(statFile, meminfoFile, wildcatFile);
+
+    // Initial check: default interval is 1000ms
+    QCOMPARE(monitor.updateInterval(), 1000);
+
+    // Check menu items
+    const QList<MenuItem> items = monitor.buildMenuItems();
+    QVERIFY(!items.isEmpty());
+    QCOMPARE(items.at(0).label, QStringLiteral("Refresh Now"));
+    QCOMPARE(items.at(0).id, int(SystemMonitorApplet::ActionRefreshNow));
+    QVERIFY(items.at(1).separator);
+
+    // Find interval items
+    bool found250 = false;
+    bool found500 = false;
+    bool found1000 = false;
+    for (const MenuItem &item : items) {
+        if (item.id == 250) {
+            found250 = true;
+            QVERIFY(!item.checked);
+        } else if (item.id == 500) {
+            found500 = true;
+            QVERIFY(!item.checked);
+        } else if (item.id == 1000) {
+            found1000 = true;
+            QVERIFY(item.checked);
+        }
+    }
+    QVERIFY(found250 && found500 && found1000);
+
+    // Trigger interval change to 500ms
+    QSignalSpy intervalSpy(&monitor, &SystemMonitorApplet::updateIntervalChanged);
+    monitor.handleMenuItemTriggered(SystemMonitorApplet::Interval500ms);
+    QCOMPARE(monitor.updateInterval(), 500);
+    QCOMPARE(intervalSpy.size(), 1);
+    QCOMPARE(intervalSpy.takeFirst().at(0).toInt(), 500);
+
+    // Rebuild menu items and verify 500ms is now checked
+    const QList<MenuItem> updatedItems = monitor.buildMenuItems();
+    for (const MenuItem &item : updatedItems) {
+        if (item.id == 500)
+            QVERIFY(item.checked);
+        else if (item.id == 1000)
+            QVERIFY(!item.checked);
+    }
+
+    // Advance CPU time: Delta total = 100, Delta busy = 50 (user 30, sys 20)
+    {
+        QFile f(statFile);
+        QVERIFY(f.open(QIODevice::WriteOnly | QIODevice::Text | QIODevice::Truncate));
+        f.write("cpu  130 0 70 900 0 0 0 0\n"
+                "cpu0 65 0 35 450 0 0 0 0\n"
+                "cpu1 65 0 35 450 0 0 0 0\n");
+    }
+    monitor.sampleMetrics();
+
+    // Verify detailed tooltip contents
+    QCOMPARE(monitor.toolTipTitle(), QStringLiteral("System Monitor"));
+    const QString detailed = monitor.toolTipDetailedText();
+    QVERIFY(detailed.contains(QStringLiteral("CPU: 50%")));
+    QVERIFY(detailed.contains(QStringLiteral("2 cores")));
+    QVERIFY(detailed.contains(QStringLiteral("User: 30%")));
+    QVERIFY(detailed.contains(QStringLiteral("System: 20%")));
+    QVERIFY(detailed.contains(QStringLiteral("RAM: 1.9 GiB / 7.6 GiB (25%)")));
+    QVERIFY(detailed.contains(QStringLiteral("Free: 5.7 GiB")));
+    QVERIFY(detailed.contains(QStringLiteral("Swap: 976.6 MiB / 1.9 GiB (50%)")));
+    QVERIFY(detailed.contains(QStringLiteral("GPU: 16.0 MiB / 64.0 MiB (25%)")));
+    QVERIFY(detailed.contains(QStringLiteral("XVR-1200 (120 allocs, peak 5000)")));
+    QVERIFY(detailed.contains(QStringLiteral("Update interval: 500 ms")));
+
+    // Test mouse events and signal emissions
+    QSignalSpy menuSpy(&monitor, &SystemMonitorApplet::menuRequested);
+    QSignalSpy tipSpy(&monitor, &SystemMonitorApplet::toolTipRequested);
+    QSignalSpy hideSpy(&monitor, &SystemMonitorApplet::toolTipHidden);
+
+    // Mouse move emits toolTipRequested
+    QMouseEvent moveEv(QEvent::MouseMove, QPointF(5, 5), QPointF(5, 5), QPointF(100, 100),
+                       Qt::NoButton, Qt::NoButton, Qt::NoModifier);
+    QCoreApplication::sendEvent(&monitor, &moveEv);
+    QCOMPARE(tipSpy.size(), 1);
+    QCOMPARE(tipSpy.takeFirst().at(0).toPoint(), QPoint(100, 100));
+
+    // Leave emits toolTipHidden
+    QEvent leaveEv(QEvent::Leave);
+    QCoreApplication::sendEvent(&monitor, &leaveEv);
+    QCOMPARE(hideSpy.size(), 1);
+
+    // Right-click release emits menuRequested
+    QMouseEvent pressEv(QEvent::MouseButtonPress, QPointF(5, 5), QPointF(5, 5), QPointF(100, 100),
+                        Qt::RightButton, Qt::RightButton, Qt::NoModifier);
+    QCoreApplication::sendEvent(&monitor, &pressEv);
+    QMouseEvent releaseEv(QEvent::MouseButtonRelease, QPointF(5, 5), QPointF(5, 5), QPointF(100, 100),
+                          Qt::RightButton, Qt::NoButton, Qt::NoModifier);
+    QCoreApplication::sendEvent(&monitor, &releaseEv);
+    QCOMPARE(menuSpy.size(), 1);
+    QCOMPARE(menuSpy.takeFirst().at(0).toPoint(), QPoint(100, 100));
 }
 
 void ShellServicesTest::appletFullscreenPauseResume()

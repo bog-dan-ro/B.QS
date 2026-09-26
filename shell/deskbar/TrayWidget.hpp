@@ -5,13 +5,16 @@
 #include "shell/deskbar/applets/SystemMonitorApplet.hpp"
 #include "shell/statusnotifier/StatusNotifierItemProxy.hpp"
 
+#include <functional>
 #include <QHash>
+#include <QIcon>
 #include <QWidget>
 
 namespace bqs::shell {
 
 class StatusNotifierManager;
 class StatusNotifierWidget;
+struct MenuItem;
 
 class TrayWidget final : public QWidget
 {
@@ -40,6 +43,9 @@ Q_SIGNALS:
     void statusMenuRequested(bqs::shell::StatusNotifierItemProxy *item, const QPoint &globalPosition);
     void statusToolTipRequested(bqs::shell::StatusNotifierItemProxy *item, const QPoint &globalPosition);
     void statusToolTipHidden();
+    void customMenuRequested(const QList<bqs::shell::MenuItem> &items, const QPoint &anchor, std::function<void(int)> onTriggered);
+    void toolTipRequested(const QIcon &icon, const QString &title, const QString &subTitle, const QPoint &anchor);
+    void toolTipHidden();
 
 protected:
     void paintEvent(QPaintEvent *event) override;

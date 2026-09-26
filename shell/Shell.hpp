@@ -1,5 +1,6 @@
 #pragma once
 
+#include <functional>
 #include <QColor>
 #include <QEvent>
 #include <QHash>
@@ -94,6 +95,9 @@ private:
     void openStatusMenu(StatusNotifierItemProxy *item, const QPoint &anchor);
     void showStatusMenu();
     void showMenuItems(const QList<MenuItem> &items, const QPoint &anchor, MenuCorner corner, bool applicationMenu);
+    void openCustomMenu(const QList<MenuItem> &items, const QPoint &anchor, std::function<void(int)> onTriggered);
+    void showToolTip(const QIcon &icon, const QString &title, const QString &subTitle, const QPoint &anchor);
+    void hideToolTip();
     void showStatusToolTip(StatusNotifierItemProxy *item, const QPoint &anchor);
     void hideStatusToolTip();
     void closeMenu();
@@ -122,6 +126,7 @@ private:
     bool m_toolTipVisible = false;
     bool m_desktopMenuPending = false;
     QPointer<DBusMenuModel> m_activeDBusMenu;
+    std::function<void(int)> m_customMenuHandler;
     QPoint m_statusMenuAnchor;
     QHash<QString, QList<QPointer<wm::Window>>> m_runningApplications;
 

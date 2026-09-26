@@ -1,6 +1,7 @@
 #include "shell/deskbar/Deskbar.hpp"
 
 #include "decorations/BeLook.hpp"
+#include "shell/MenuView.hpp"
 #include "shell/deskbar/DeskbarButton.hpp"
 #include "shell/deskbar/TrayWidget.hpp"
 #include "shell/deskbar/applets/ClockApplet.hpp"
@@ -49,6 +50,9 @@ Deskbar::Deskbar(StatusNotifierManager *statusNotifierManager, QWidget *parent) 
     connect(m_tray, &TrayWidget::statusMenuRequested, this, &Deskbar::statusMenuRequested);
     connect(m_tray, &TrayWidget::statusToolTipRequested, this, &Deskbar::statusToolTipRequested);
     connect(m_tray, &TrayWidget::statusToolTipHidden, this, &Deskbar::statusToolTipHidden);
+    connect(m_tray, &TrayWidget::customMenuRequested, this, &Deskbar::customMenuRequested);
+    connect(m_tray, &TrayWidget::toolTipRequested, this, &Deskbar::toolTipRequested);
+    connect(m_tray, &TrayWidget::toolTipHidden, this, &Deskbar::toolTipHidden);
     connect(m_tray, &TrayWidget::widthChangeRequested, this, &Deskbar::setPreferredWidth);
 }
 

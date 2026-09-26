@@ -1,6 +1,7 @@
 #include "shell/deskbar/TrayWidget.hpp"
 
 #include "decorations/BeLook.hpp"
+#include "shell/MenuView.hpp"
 #include "shell/deskbar/status/StatusNotifierWidget.hpp"
 #include "shell/statusnotifier/StatusNotifierManager.hpp"
 
@@ -33,6 +34,16 @@ TrayWidget::TrayWidget(StatusNotifierManager *manager, QWidget *parent) : QWidge
 
     m_systemMonitor = new SystemMonitorApplet(this);
     m_layout->addWidget(m_systemMonitor, TrayLayout::Anchor::TopLeft, 0);
+
+    connect(m_systemMonitor, &SystemMonitorApplet::menuRequested, this, [this](const QPoint &pos) {
+        emit customMenuRequested(m_systemMonitor->buildMenuItems(), pos, [this](int id) {
+            m_systemMonitor->handleMenuItemTriggered(id);
+        });
+    });
+    connect(m_systemMonitor, &SystemMonitorApplet::toolTipRequested, this, [this](const QPoint &pos) {
+        emit toolTipRequested(QIcon(), m_systemMonitor->toolTipTitle(), m_systemMonitor->toolTipDetailedText(), pos);
+    });
+    connect(m_systemMonitor, &SystemMonitorApplet::toolTipHidden, this, &TrayWidget::toolTipHidden);
 
     m_clock = new ClockApplet(this);
     m_layout->addWidget(m_clock, TrayLayout::Anchor::TopRight, 0);

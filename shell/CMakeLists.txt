@@ -32,8 +32,6 @@ qt_add_library(bqs_shell STATIC
     deskbar/TrayLayout.hpp
     deskbar/TrayWidget.cpp
     deskbar/TrayWidget.hpp
-    deskbar/status/StatusAreaWidget.cpp
-    deskbar/status/StatusAreaWidget.hpp
     deskbar/status/StatusNotifierWidget.cpp
     deskbar/status/StatusNotifierWidget.hpp
     menu/LauncherDelegates.cpp

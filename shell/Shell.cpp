@@ -76,6 +76,9 @@ Shell::Shell(wm::WindowManager *windowManager, const QString &waylandSocket, QOb
             }
         }
     });
+    connect(m_deskbar, &Deskbar::widthChanged, this, [this](int) {
+        relayout();
+    });
     connect(m_deskbar, &Deskbar::statusItemActivated, this, [this](StatusNotifierItemProxy *item) {
         if (item)
             m_windowManager->activateMinimizedForProcess(item->processId());
@@ -102,6 +105,7 @@ void Shell::setOutputSize(const QSize &size)
         return;
 
     m_outputSize = size;
+    m_deskbar->setMaxWidth((std::max)(Deskbar::kDeskbarMinWidth, size.width() / 2));
     relayout();
 }
 
@@ -279,6 +283,21 @@ void Shell::addDamage(const QRegion &region)
 bool Shell::coversPoint(const QPoint &position) const
 {
     return layerAt(position, nullptr) != nullptr;
+}
+
+Qt::CursorShape Shell::cursorShape(const QPoint &position) const
+{
+    if (m_pointerTarget)
+        return m_pointerTarget->cursor().shape();
+
+    QPoint local;
+    ShellWidget *layer = layerAt(position, &local);
+    if (!layer)
+        return Qt::ArrowCursor;
+
+    QWidget *child = layer->childAt(local);
+    QWidget *target = child ? child : static_cast<QWidget *>(layer);
+    return target ? target->cursor().shape() : Qt::ArrowCursor;
 }
 
 void Shell::relayout()

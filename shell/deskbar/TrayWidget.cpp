@@ -1,10 +1,11 @@
 #include "shell/deskbar/TrayWidget.hpp"
 
 #include "decorations/BeLook.hpp"
-#include "shell/deskbar/status/StatusAreaWidget.hpp"
+#include "shell/deskbar/status/StatusNotifierWidget.hpp"
+#include "shell/statusnotifier/StatusNotifierManager.hpp"
 
-#include <QBoxLayout>
 #include <QLabel>
+#include <QMouseEvent>
 #include <QPainter>
 #include <QTimer>
 #include <QTime>
@@ -24,21 +25,24 @@ void paintKnobble(QPainter *painter, const QPoint &position)
 
 TrayWidget::TrayWidget(StatusNotifierManager *manager, QWidget *parent) : QWidget(parent)
 {
-    auto *layout = new QBoxLayout(QBoxLayout::LeftToRight, this);
-    layout->setContentsMargins(4 + kGripExtent, 0, 7, 1);
-    layout->setSpacing(3);
+    setMouseTracking(true);
+    m_layout = new TrayLayout(this);
+    m_layout->setContentsMargins(4 + kGripExtent, 0, 7, 1);
+    m_layout->setSpacing(2);
+    setMinimumHeight(21);
 
-    m_statusArea = new StatusAreaWidget(manager, this);
     m_clock = new QLabel(this);
     m_clock->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
-    m_clock->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Preferred);
-    layout->addWidget(m_statusArea);
-    layout->addWidget(m_clock, 1);
+    m_clock->setFixedHeight(20);
+    m_layout->addWidget(m_clock, TrayLayout::Anchor::TopRight);
 
-    connect(m_statusArea, &StatusAreaWidget::itemActivated, this, &TrayWidget::statusItemActivated);
-    connect(m_statusArea, &StatusAreaWidget::menuRequested, this, &TrayWidget::statusMenuRequested);
-    connect(m_statusArea, &StatusAreaWidget::toolTipRequested, this, &TrayWidget::statusToolTipRequested);
-    connect(m_statusArea, &StatusAreaWidget::toolTipHidden, this, &TrayWidget::statusToolTipHidden);
+    if (manager) {
+        connect(manager, &StatusNotifierManager::itemAdded, this, &TrayWidget::addItem);
+        connect(manager, &StatusNotifierManager::itemRemoved, this, &TrayWidget::removeItem);
+        for (StatusNotifierItemProxy *item : manager->items())
+            addItem(item);
+    }
+
     m_clockTimer = new QTimer(this);
     m_clockTimer->setInterval(1000);
     m_clockTimer->setTimerType(Qt::TimerType::CoarseTimer);
@@ -50,13 +54,45 @@ TrayWidget::TrayWidget(StatusNotifierManager *manager, QWidget *parent) : QWidge
 void TrayWidget::setOrientation(Qt::Orientation orientation)
 {
     m_orientation = orientation;
-    auto *layout = qobject_cast<QBoxLayout *>(this->layout());
-    layout->setDirection(orientation == Qt::Horizontal ? QBoxLayout::LeftToRight : QBoxLayout::TopToBottom);
     if (orientation == Qt::Horizontal)
-        layout->setContentsMargins(4 + kGripExtent, 0, 7, 1);
+        m_layout->setContentsMargins(4 + kGripExtent, 0, 7, 1);
     else
-        layout->setContentsMargins(4, 1 + kGripExtent, 7, 1);
-    m_statusArea->setOrientation(orientation);
+        m_layout->setContentsMargins(4, 1 + kGripExtent, 7, 1);
+    updateGeometry();
+    update();
+}
+
+void TrayWidget::addCustomWidget(QWidget *widget, TrayLayout::Anchor anchor, int index)
+{
+    m_layout->addWidget(widget, anchor, index);
+    updateGeometry();
+    update();
+}
+
+void TrayWidget::addItem(StatusNotifierItemProxy *item)
+{
+    if (m_statusWidgets.contains(item))
+        return;
+    auto *widget = new StatusNotifierWidget(item, this);
+    connect(widget, &StatusNotifierWidget::activated, this, &TrayWidget::statusItemActivated);
+    connect(widget, &StatusNotifierWidget::menuRequested, this, &TrayWidget::statusMenuRequested);
+    connect(widget, &StatusNotifierWidget::toolTipRequested, this, &TrayWidget::statusToolTipRequested);
+    connect(widget, &StatusNotifierWidget::toolTipHidden, this, &TrayWidget::statusToolTipHidden);
+    m_statusWidgets.insert(item, widget);
+    m_layout->addWidget(widget, TrayLayout::Anchor::Flow);
+    updateGeometry();
+    update();
+}
+
+void TrayWidget::removeItem(StatusNotifierItemProxy *item)
+{
+    auto *widget = m_statusWidgets.take(item);
+    if (widget) {
+        m_layout->removeWidget(widget);
+        delete widget;
+        updateGeometry();
+        update();
+    }
 }
 
 void TrayWidget::paintEvent(QPaintEvent *event)
@@ -83,8 +119,74 @@ void TrayWidget::paintEvent(QPaintEvent *event)
 void TrayWidget::updateClock()
 {
     const QString text = QTime::currentTime().toString(QStringLiteral("HH:mm"));
-    if (m_clock->text() != text)
+    if (m_clock->text() != text) {
         m_clock->setText(text);
+        updateGeometry();
+    }
+}
+
+QRect TrayWidget::gripRect() const
+{
+    if (m_orientation == Qt::Horizontal)
+        return QRect(0, 0, 4 + kGripExtent, height());
+    return QRect(0, 0, width(), 1 + kGripExtent);
+}
+
+bool TrayWidget::isGripPosition(const QPoint &pos) const
+{
+    return gripRect().contains(pos);
+}
+
+void TrayWidget::mousePressEvent(QMouseEvent *event)
+{
+    if (event->button() == Qt::LeftButton && isGripPosition(event->position().toPoint())) {
+        m_resizing = true;
+        m_dragStartPos = event->globalPosition().toPoint();
+        m_startWidth = parentWidget() ? parentWidget()->width() : width();
+        setCursor(m_orientation == Qt::Horizontal ? Qt::SizeHorCursor : Qt::SizeVerCursor);
+        event->accept();
+        return;
+    }
+    QWidget::mousePressEvent(event);
+}
+
+void TrayWidget::mouseMoveEvent(QMouseEvent *event)
+{
+    if (m_resizing) {
+        if (m_orientation == Qt::Horizontal) {
+            const int deltaX = event->globalPosition().toPoint().x() - m_dragStartPos.x();
+            const int newWidth = m_startWidth - deltaX;
+            emit widthChangeRequested(newWidth);
+        }
+        event->accept();
+        return;
+    }
+
+    if (isGripPosition(event->position().toPoint())) {
+        setCursor(m_orientation == Qt::Horizontal ? Qt::SizeHorCursor : Qt::SizeVerCursor);
+    } else {
+        unsetCursor();
+    }
+    QWidget::mouseMoveEvent(event);
+}
+
+void TrayWidget::mouseReleaseEvent(QMouseEvent *event)
+{
+    if (m_resizing && event->button() == Qt::LeftButton) {
+        m_resizing = false;
+        if (!isGripPosition(event->position().toPoint()))
+            unsetCursor();
+        event->accept();
+        return;
+    }
+    QWidget::mouseReleaseEvent(event);
+}
+
+void TrayWidget::leaveEvent(QEvent *event)
+{
+    if (!m_resizing)
+        unsetCursor();
+    QWidget::leaveEvent(event);
 }
 
 } // namespace bqs::shell

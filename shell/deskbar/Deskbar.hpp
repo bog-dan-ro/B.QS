@@ -19,15 +19,25 @@ class Deskbar final : public ShellWidget
 public:
     explicit Deskbar(StatusNotifierManager *statusNotifierManager, QWidget *parent = nullptr);
 
+    static constexpr int kDeskbarMinWidth = 136;
+    static constexpr int kDeskbarDefaultMaxWidth = 800;
+
     void setApplications(const QList<RunningAppsArea::Application> &applications);
     void setMenuOpen(bool open);
     void setOrientation(Qt::Orientation orientation);
+
+    void setPreferredWidth(int width);
+    void setMaxWidth(int maxWidth);
+    int minWidth() const { return kDeskbarMinWidth; }
+    int maxWidth() const { return m_maxWidth; }
+    static int defaultMinWidth() { return kDeskbarMinWidth; }
 
     int preferredWidth() const;
     QSize preferredSize() const;
     QPoint menuAnchor() const;
 
 Q_SIGNALS:
+    void widthChanged(int width);
     void logoClicked();
     void applicationActivated(const QString &applicationId);
     void statusItemActivated(bqs::shell::StatusNotifierItemProxy *item);
@@ -43,6 +53,8 @@ private:
     TrayWidget *m_tray = nullptr;
     RunningAppsArea *m_apps = nullptr;
     Qt::Orientation m_orientation = Qt::Vertical;
+    int m_preferredWidth = kDeskbarMinWidth;
+    int m_maxWidth = kDeskbarDefaultMaxWidth;
 };
 
 } // namespace bqs::shell

@@ -1,37 +1,38 @@
 #pragma once
 
 #include <QLayout>
-#include <QObject>
+#include <QList>
 
 namespace bqs::shell {
 
-class TrayLayout final : protected QLayout
+class TrayLayout final : public QLayout
 {
     Q_OBJECT
+
 public:
     enum class Anchor { TopLeft, Flow, TopRight };
 
-public:
-    TrayLayout(QWidget *parent = nullptr);
-    ~TrayLayout();
+    explicit TrayLayout(QWidget *parent = nullptr);
+    ~TrayLayout() override;
 
     void addWidget(QWidget *widget, Anchor anchor = Anchor::Flow, int index = -1);
 
-protected:
     // QLayoutItem interface
-    QSize sizeHint() const final;
-    QSize minimumSize() const final;
-    Qt::Orientations expandingDirections() const final;
-    void setGeometry(const QRect &rect) final;
-    bool hasHeightForWidth() const final;
-    int heightForWidth(int width) const final;
-    int minimumHeightForWidth(int width) const final;
+    QSize sizeHint() const override;
+    QSize minimumSize() const override;
+    Qt::Orientations expandingDirections() const override;
+    void setGeometry(const QRect &rect) override;
+    bool hasHeightForWidth() const override;
+    int heightForWidth(int width) const override;
+    int minimumHeightForWidth(int width) const override;
 
     // QLayout interface
-    void addItem(QLayoutItem *item) final;
-    QLayoutItem *itemAt(int index) const final;
-    QLayoutItem *takeAt(int index) final;
-    int count() const final;
+    void addItem(QLayoutItem *item) override;
+    QLayoutItem *itemAt(int index) const override;
+    QLayoutItem *takeAt(int index) override;
+    int count() const override;
+    int indexOf(const QWidget *widget) const override;
+    int indexOf(const QLayoutItem *item) const override;
 
 private:
     void sortItems();
@@ -40,10 +41,12 @@ private:
 private:
     struct LayoutItem
     {
-        QLayoutItem *item;
-        Anchor anchor;
-        int index;
+        QLayoutItem *item = nullptr;
+        Anchor anchor = Anchor::Flow;
+        int index = 0;
     };
     QList<LayoutItem> m_items;
+    int m_globalIndex = 1000;
 };
+
 } // namespace bqs::shell

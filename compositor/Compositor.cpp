@@ -811,8 +811,8 @@ void Compositor::clearPointerFocus()
 
 Qt::CursorShape Compositor::cursorShape(const QPoint &position) const
 {
-    if (!m_windowManager->isInteracting() && m_shell->coversPoint(position))
-        return Qt::ArrowCursor;
+    if (!m_windowManager->isInteracting() && (m_shell->isPointerGrabbed() || m_shell->coversPoint(position)))
+        return m_shell->cursorShape(position);
 
     // The client that has the pointer asked for no pointer; over its own
     // window, and while B.QS is not dragging its frame, that is its call.

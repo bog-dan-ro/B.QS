@@ -9,6 +9,7 @@
 #include "shell/deskbar/Deskbar.hpp"
 #include "shell/deskbar/DeskbarButton.hpp"
 #include "shell/deskbar/RunningAppWidget.hpp"
+#include "shell/deskbar/TrayLayout.hpp"
 #include "shell/deskbar/TrayWidget.hpp"
 #include "shell/deskbar/status/StatusNotifierWidget.hpp"
 #include "shell/statusnotifier/DBusMenuModel.hpp"
@@ -225,6 +226,8 @@ private Q_SLOTS:
     void dynamicMenuViewCategories();
     void toolbarDragFollowsCursor();
     void launcherScrollbarInteraction();
+    void trayLayoutAnchoring();
+    void deskbarKnobbleResize();
 };
 
 void ShellServicesTest::applicationDiscovery()
@@ -1040,6 +1043,229 @@ void ShellServicesTest::launcherScrollbarInteraction()
     // Scroll down with wheel using local coordinates, then back up
     QVERIFY(menu.scroll(-120, QPoint(300, 200)));
     QVERIFY(menu.scroll(120, QPoint(300, 200)));
+}
+
+void ShellServicesTest::trayLayoutAnchoring()
+{
+    auto makeWidget = [](const QSize &size) {
+        auto *w = new QWidget;
+        w->setFixedSize(size);
+        return w;
+    };
+
+    // --- Example 1 ---
+    // 3 custom widgets fit on row 0: SM(20), AV(20), CL(20). Total row width = 60.
+    // DN(20) wraps to row 1, followed by flow icons I1..I6.
+    {
+        QWidget container;
+        auto *layout = new TrayLayout(&container);
+        layout->setContentsMargins(0, 0, 0, 0);
+        layout->setSpacing(0);
+
+        auto *sm = makeWidget(QSize(20, 20));
+        auto *av = makeWidget(QSize(20, 20));
+        auto *dn = makeWidget(QSize(20, 20));
+        auto *cl = makeWidget(QSize(20, 20));
+
+        layout->addWidget(sm, TrayLayout::Anchor::TopLeft, 0);
+        layout->addWidget(av, TrayLayout::Anchor::TopLeft, 1);
+        layout->addWidget(dn, TrayLayout::Anchor::TopLeft, 2);
+        layout->addWidget(cl, TrayLayout::Anchor::TopRight, 0);
+
+        QList<QWidget *> icons;
+        for (int i = 0; i < 6; ++i) {
+            auto *icon = makeWidget(QSize(20, 20));
+            icons.append(icon);
+            layout->addWidget(icon, TrayLayout::Anchor::Flow, i);
+        }
+
+        container.resize(60, 80);
+        layout->setGeometry(QRect(0, 0, 60, 80));
+
+        // Row 0: | SM | AV | CL |
+        QCOMPARE(sm->geometry(), QRect(0, 0, 20, 20));
+        QCOMPARE(av->geometry(), QRect(20, 0, 20, 20));
+        QCOMPARE(cl->geometry(), QRect(40, 0, 20, 20));
+
+        // Row 1: | DN | I1 | I2 |
+        QCOMPARE(dn->geometry(), QRect(0, 20, 20, 20));
+        QCOMPARE(icons[0]->geometry(), QRect(20, 20, 20, 20));
+        QCOMPARE(icons[1]->geometry(), QRect(40, 20, 20, 20));
+
+        // Row 2: | I3 | I4 | I5 |
+        QCOMPARE(icons[2]->geometry(), QRect(0, 40, 20, 20));
+        QCOMPARE(icons[3]->geometry(), QRect(20, 40, 20, 20));
+        QCOMPARE(icons[4]->geometry(), QRect(40, 40, 20, 20));
+
+        // Row 3: | I6 |
+        QCOMPARE(icons[5]->geometry(), QRect(0, 60, 20, 20));
+
+        QCOMPARE(layout->heightForWidth(60), 80);
+    }
+
+    // --- Example 2 ---
+    // All 4 custom widgets fit on row 0 and also 2 notification icons.
+    // Row 0: | SM | AV | DN | I1 | I2 | CL |
+    // Row 1: | I3 | I4 | I5 | I6 |
+    // Total row width = 120 (6 * 20)
+    {
+        QWidget container;
+        auto *layout = new TrayLayout(&container);
+        layout->setContentsMargins(0, 0, 0, 0);
+        layout->setSpacing(0);
+
+        auto *sm = makeWidget(QSize(20, 20));
+        auto *av = makeWidget(QSize(20, 20));
+        auto *dn = makeWidget(QSize(20, 20));
+        auto *cl = makeWidget(QSize(20, 20));
+
+        layout->addWidget(sm, TrayLayout::Anchor::TopLeft, 0);
+        layout->addWidget(av, TrayLayout::Anchor::TopLeft, 1);
+        layout->addWidget(dn, TrayLayout::Anchor::TopLeft, 2);
+        layout->addWidget(cl, TrayLayout::Anchor::TopRight, 0);
+
+        QList<QWidget *> icons;
+        for (int i = 0; i < 6; ++i) {
+            auto *icon = makeWidget(QSize(20, 20));
+            icons.append(icon);
+            layout->addWidget(icon, TrayLayout::Anchor::Flow, i);
+        }
+
+        container.resize(120, 40);
+        layout->setGeometry(QRect(0, 0, 120, 40));
+
+        // Row 0: | SM | AV | DN | I1 | I2 | CL |
+        QCOMPARE(sm->geometry(), QRect(0, 0, 20, 20));
+        QCOMPARE(av->geometry(), QRect(20, 0, 20, 20));
+        QCOMPARE(dn->geometry(), QRect(40, 0, 20, 20));
+        QCOMPARE(icons[0]->geometry(), QRect(60, 0, 20, 20));
+        QCOMPARE(icons[1]->geometry(), QRect(80, 0, 20, 20));
+        QCOMPARE(cl->geometry(), QRect(100, 0, 20, 20));
+
+        // Row 1: | I3 | I4 | I5 | I6 |
+        QCOMPARE(icons[2]->geometry(), QRect(0, 20, 20, 20));
+        QCOMPARE(icons[3]->geometry(), QRect(20, 20, 20, 20));
+        QCOMPARE(icons[4]->geometry(), QRect(40, 20, 20, 20));
+        QCOMPARE(icons[5]->geometry(), QRect(60, 20, 20, 20));
+
+        QCOMPARE(layout->heightForWidth(120), 40);
+    }
+
+    // --- Example 3 ---
+    // First widget width is two times notification icons (SM is 40x20).
+    // Row 0: |   SM    | AV | DN | CL | (width 40 + 20 + 20 + 20 = 100)
+    // Row 1: | I1 | I2 | I3 | I4 | I5 | (5 * 20 = 100)
+    // Row 2: | I6 |
+    {
+        QWidget container;
+        auto *layout = new TrayLayout(&container);
+        layout->setContentsMargins(0, 0, 0, 0);
+        layout->setSpacing(0);
+
+        auto *sm = makeWidget(QSize(40, 20));
+        auto *av = makeWidget(QSize(20, 20));
+        auto *dn = makeWidget(QSize(20, 20));
+        auto *cl = makeWidget(QSize(20, 20));
+
+        layout->addWidget(sm, TrayLayout::Anchor::TopLeft, 0);
+        layout->addWidget(av, TrayLayout::Anchor::TopLeft, 1);
+        layout->addWidget(dn, TrayLayout::Anchor::TopLeft, 2);
+        layout->addWidget(cl, TrayLayout::Anchor::TopRight, 0);
+
+        QList<QWidget *> icons;
+        for (int i = 0; i < 6; ++i) {
+            auto *icon = makeWidget(QSize(20, 20));
+            icons.append(icon);
+            layout->addWidget(icon, TrayLayout::Anchor::Flow, i);
+        }
+
+        container.resize(100, 60);
+        layout->setGeometry(QRect(0, 0, 100, 60));
+
+        // Row 0: |   SM    | AV | DN | CL |
+        QCOMPARE(sm->geometry(), QRect(0, 0, 40, 20));
+        QCOMPARE(av->geometry(), QRect(40, 0, 20, 20));
+        QCOMPARE(dn->geometry(), QRect(60, 0, 20, 20));
+        QCOMPARE(cl->geometry(), QRect(80, 0, 20, 20));
+
+        // Row 1: | I1 | I2 | I3 | I4 | I5 |
+        QCOMPARE(icons[0]->geometry(), QRect(0, 20, 20, 20));
+        QCOMPARE(icons[1]->geometry(), QRect(20, 20, 20, 20));
+        QCOMPARE(icons[2]->geometry(), QRect(40, 20, 20, 20));
+        QCOMPARE(icons[3]->geometry(), QRect(60, 20, 20, 20));
+        QCOMPARE(icons[4]->geometry(), QRect(80, 20, 20, 20));
+
+        // Row 2: | I6 |
+        QCOMPARE(icons[5]->geometry(), QRect(0, 40, 20, 20));
+
+        QCOMPARE(layout->heightForWidth(100), 60);
+    }
+}
+
+void ShellServicesTest::deskbarKnobbleResize()
+{
+    Deskbar deskbar(nullptr);
+    deskbar.resize(136, 600);
+
+    auto *tray = deskbar.findChild<TrayWidget *>();
+    QVERIFY(tray);
+
+    // Grip geometry checks
+    QVERIFY(tray->isGripPosition(QPoint(2, 5)));
+    QVERIFY(tray->isGripPosition(QPoint(10, 5)));
+    QVERIFY(!tray->isGripPosition(QPoint(25, 5)));
+
+    // Hover cursor
+    QMouseEvent hoverGrip(QEvent::MouseMove, QPointF(5, 10), QPointF(890, 34), Qt::NoButton, Qt::NoButton, Qt::NoModifier);
+    QCoreApplication::sendEvent(tray, &hoverGrip);
+    QCOMPARE(tray->cursor().shape(), Qt::SizeHorCursor);
+
+    QMouseEvent hoverBody(QEvent::MouseMove, QPointF(50, 10), QPointF(935, 34), Qt::NoButton, Qt::NoButton, Qt::NoModifier);
+    QCoreApplication::sendEvent(tray, &hoverBody);
+    QCOMPARE(tray->cursor().shape(), Qt::ArrowCursor);
+
+    // Drag resize
+    QCOMPARE(deskbar.preferredWidth(), Deskbar::kDeskbarMinWidth);
+    QCOMPARE(deskbar.width(), Deskbar::kDeskbarMinWidth);
+
+    // Left click on grip to start resize
+    QMouseEvent press(QEvent::MouseButtonPress, QPointF(5, 10), QPointF(890, 34), Qt::LeftButton, Qt::LeftButton, Qt::NoModifier);
+    QCoreApplication::sendEvent(tray, &press);
+    QVERIFY(tray->isResizing());
+    QCOMPARE(tray->cursor().shape(), Qt::SizeHorCursor);
+
+    // Drag left by 50px (global X 890 -> 840)
+    QSignalSpy widthSpy(&deskbar, &Deskbar::widthChanged);
+    QMouseEvent dragLeft(QEvent::MouseMove, QPointF(-45, 10), QPointF(840, 34), Qt::LeftButton, Qt::LeftButton, Qt::NoModifier);
+    QCoreApplication::sendEvent(tray, &dragLeft);
+    QCOMPARE(widthSpy.size(), 1);
+    QCOMPARE(widthSpy.takeFirst().at(0).toInt(), 186);
+    QCOMPARE(deskbar.preferredWidth(), 186);
+    QCOMPARE(deskbar.width(), 186);
+
+    // Drag right past min width (global X 890 -> 950)
+    QMouseEvent dragRight(QEvent::MouseMove, QPointF(65, 10), QPointF(950, 34), Qt::LeftButton, Qt::LeftButton, Qt::NoModifier);
+    QCoreApplication::sendEvent(tray, &dragRight);
+    QCOMPARE(deskbar.preferredWidth(), Deskbar::kDeskbarMinWidth);
+    QCOMPARE(deskbar.width(), Deskbar::kDeskbarMinWidth);
+
+    // Max width limit
+    deskbar.setMaxWidth(300);
+    QCOMPARE(deskbar.maxWidth(), 300);
+    QMouseEvent dragFarLeft(QEvent::MouseMove, QPointF(-385, 10), QPointF(500, 34), Qt::LeftButton, Qt::LeftButton, Qt::NoModifier);
+    QCoreApplication::sendEvent(tray, &dragFarLeft);
+    QCOMPARE(deskbar.preferredWidth(), 300);
+    QCOMPARE(deskbar.width(), 300);
+
+    // Dynamic shrink when max width reduced below current width
+    deskbar.setMaxWidth(200);
+    QCOMPARE(deskbar.preferredWidth(), 200);
+    QCOMPARE(deskbar.width(), 200);
+
+    // Release mouse
+    QMouseEvent release(QEvent::MouseButtonRelease, QPointF(5, 10), QPointF(500, 34), Qt::LeftButton, Qt::NoButton, Qt::NoModifier);
+    QCoreApplication::sendEvent(tray, &release);
+    QVERIFY(!tray->isResizing());
 }
 
 QTEST_MAIN(ShellServicesTest)

@@ -17,6 +17,9 @@ constexpr int kDeskbarWidth = 136;
 
 Deskbar::Deskbar(StatusNotifierManager *statusNotifierManager, QWidget *parent) : ShellWidget(parent)
 {
+    setMinimumWidth(kDeskbarMinWidth);
+    setMaximumWidth(m_maxWidth);
+
     auto *layout = new QBoxLayout(QBoxLayout::TopToBottom, this);
     layout->setContentsMargins(0, 0, 0, 0);
     layout->setSpacing(0);
@@ -30,7 +33,7 @@ Deskbar::Deskbar(StatusNotifierManager *statusNotifierManager, QWidget *parent) 
     m_startButton->setFixedHeight(24);
 
     m_tray = new TrayWidget(statusNotifierManager, this);
-    m_tray->setFixedHeight(21);
+    m_tray->setMinimumHeight(21);
     m_apps = new RunningAppsArea(this);
 
     layout->addWidget(m_startButton);
@@ -44,6 +47,7 @@ Deskbar::Deskbar(StatusNotifierManager *statusNotifierManager, QWidget *parent) 
     connect(m_tray, &TrayWidget::statusMenuRequested, this, &Deskbar::statusMenuRequested);
     connect(m_tray, &TrayWidget::statusToolTipRequested, this, &Deskbar::statusToolTipRequested);
     connect(m_tray, &TrayWidget::statusToolTipHidden, this, &Deskbar::statusToolTipHidden);
+    connect(m_tray, &TrayWidget::widthChangeRequested, this, &Deskbar::setPreferredWidth);
 }
 
 void Deskbar::setApplications(const QList<RunningAppsArea::Application> &applications)
@@ -71,16 +75,36 @@ void Deskbar::setOrientation(Qt::Orientation orientation)
     invalidate();
 }
 
+void Deskbar::setPreferredWidth(int width)
+{
+    const int clamped = std::clamp(width, kDeskbarMinWidth, m_maxWidth);
+    if (m_preferredWidth == clamped)
+        return;
+    m_preferredWidth = clamped;
+    resize(m_preferredWidth, height());
+    updateGeometry();
+    invalidate();
+    emit widthChanged(m_preferredWidth);
+}
+
+void Deskbar::setMaxWidth(int maxWidth)
+{
+    m_maxWidth = (std::max)(kDeskbarMinWidth, maxWidth);
+    setMaximumWidth(m_maxWidth);
+    if (m_preferredWidth > m_maxWidth)
+        setPreferredWidth(m_maxWidth);
+}
+
 int Deskbar::preferredWidth() const
 {
-    return m_orientation == Qt::Vertical ? kDeskbarWidth : sizeHint().width();
+    return m_orientation == Qt::Vertical ? m_preferredWidth : sizeHint().width();
 }
 
 QSize Deskbar::preferredSize() const
 {
     QSize preferred = layout()->sizeHint();
     if (m_orientation == Qt::Vertical)
-        preferred.setWidth(kDeskbarWidth);
+        preferred.setWidth(m_preferredWidth);
     return preferred;
 }
 

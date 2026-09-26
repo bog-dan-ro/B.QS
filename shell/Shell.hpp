@@ -77,6 +77,7 @@ public:
     bool isPointerGrabbed() const;
     //! True when a shell layer is under \a position, so the pointer is ours.
     bool coversPoint(const QPoint &position) const;
+    Qt::CursorShape cursorShape(const QPoint &position) const;
 
 Q_SIGNALS:
     void damaged();

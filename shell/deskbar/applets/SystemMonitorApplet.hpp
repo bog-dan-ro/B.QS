@@ -2,6 +2,7 @@
 
 #include "shell/deskbar/applets/DeskbarApplet.hpp"
 
+class QSettings;
 class QTimer;
 
 namespace bqs::shell {
@@ -55,6 +56,11 @@ public:
     int updateInterval() const { return m_updateIntervalMs; }
     void setUpdateInterval(int ms);
 
+    void loadSettings();
+    void saveSettings() const;
+    void setSettings(QSettings *settings);
+    QSettings *settings() const { return m_customSettings; }
+
     void sampleMetrics();
 
     void setProcPaths(const QString &statPath = QString(),
@@ -101,6 +107,7 @@ private:
     QString m_gpuPath;
 
     int m_updateIntervalMs = 1000;
+    QSettings *m_customSettings = nullptr;
     bool m_isHovered = false;
     QPoint m_lastGlobalPos;
 

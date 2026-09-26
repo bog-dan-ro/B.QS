@@ -12,7 +12,6 @@
 #include "shell/deskbar/TrayLayout.hpp"
 #include "shell/deskbar/TrayWidget.hpp"
 #include "shell/deskbar/applets/ClockApplet.hpp"
-#include "shell/deskbar/applets/DeskbarApplet.hpp"
 #include "shell/deskbar/applets/SystemMonitorApplet.hpp"
 #include "shell/deskbar/status/StatusNotifierWidget.hpp"
 #include "shell/statusnotifier/DBusMenuModel.hpp"
@@ -30,6 +29,7 @@
 #include <QDir>
 #include <QFile>
 #include <QPainter>
+#include <QSettings>
 #include <QSignalSpy>
 #include <QTemporaryDir>
 #include <QTest>
@@ -212,6 +212,8 @@ class ShellServicesTest final : public QObject
     Q_OBJECT
 
 private Q_SLOTS:
+    void initTestCase();
+    void cleanupTestCase();
     void applicationDiscovery();
     void concurrentLocalizedDiscovery();
     void execExpansion();
@@ -238,7 +240,22 @@ private Q_SLOTS:
     void systemMonitorOptionsMenuAndDetailedToolTip();
     void appletFullscreenPauseResume();
     void windowManagerFullscreenSignal();
+
+private:
+    std::unique_ptr<QTemporaryDir> m_tempSettingsDir;
 };
+
+void ShellServicesTest::initTestCase()
+{
+    m_tempSettingsDir = std::make_unique<QTemporaryDir>();
+    QVERIFY(m_tempSettingsDir->isValid());
+    qputenv("BQS_SETTINGS_FILE", m_tempSettingsDir->filePath(QStringLiteral("test_settings.ini")).toUtf8());
+}
+
+void ShellServicesTest::cleanupTestCase()
+{
+    qunsetenv("BQS_SETTINGS_FILE");
+}
 
 void ShellServicesTest::applicationDiscovery()
 {
@@ -1548,6 +1565,24 @@ void ShellServicesTest::systemMonitorOptionsMenuAndDetailedToolTip()
     QCoreApplication::sendEvent(&monitor, &releaseEv);
     QCOMPARE(menuSpy.size(), 1);
     QCOMPARE(menuSpy.takeFirst().at(0).toPoint(), QPoint(100, 100));
+
+    // Test QSettings persistence
+    const QString customIniPath = tempDir.filePath(QStringLiteral("custom_settings.ini"));
+    QSettings customSettings(customIniPath, QSettings::IniFormat);
+    customSettings.setValue(QStringLiteral("SystemMonitor/UpdateInterval"), 250);
+
+    SystemMonitorApplet customMonitor;
+    customMonitor.setSettings(&customSettings);
+    QCOMPARE(customMonitor.updateInterval(), 250);
+
+    // Changing it through customMonitor persists back to customSettings
+    customMonitor.setUpdateInterval(2000);
+    QCOMPARE(customSettings.value(QStringLiteral("SystemMonitor/UpdateInterval")).toInt(), 2000);
+
+    // Creating another monitor with the same settings file loads 2000ms
+    SystemMonitorApplet reloadedMonitor;
+    reloadedMonitor.setSettings(&customSettings);
+    QCOMPARE(reloadedMonitor.updateInterval(), 2000);
 }
 
 void ShellServicesTest::appletFullscreenPauseResume()

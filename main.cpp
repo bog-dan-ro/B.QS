@@ -76,6 +76,7 @@ int main(int argc, char *argv[])
     app.setStyle(new bqs::style::BQSStyle);
     app.setPalette(app.style()->standardPalette());
 #endif
+    QCoreApplication::setOrganizationName(QStringLiteral("BQS"));
     QCoreApplication::setApplicationName(QStringLiteral("B.QS"));
     QCoreApplication::setApplicationVersion(QStringLiteral("0.1.0"));
     bqs::shell::configureApplicationIconTheme();

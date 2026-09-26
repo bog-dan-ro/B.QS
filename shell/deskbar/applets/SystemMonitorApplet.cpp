@@ -6,6 +6,7 @@
 #include <QFileInfo>
 #include <QMouseEvent>
 #include <QPainter>
+#include <QSettings>
 #include <QTimer>
 
 #include <algorithm>
@@ -55,13 +56,13 @@ SystemMonitorApplet::SystemMonitorApplet(QWidget *parent) : DeskbarApplet(parent
     setMouseTracking(true);
 
     m_timer = new QTimer(this);
-    m_timer->setInterval(m_updateIntervalMs);
     m_timer->setTimerType(Qt::TimerType::CoarseTimer);
     connect(m_timer, &QTimer::timeout, this, [this] {
         sampleMetrics();
         update();
     });
 
+    loadSettings();
     sampleMetrics();
     m_timer->start();
 }
@@ -78,12 +79,55 @@ void SystemMonitorApplet::setMetrics(const SystemMetrics &metrics)
     update();
 }
 
+void SystemMonitorApplet::setSettings(QSettings *settings)
+{
+    m_customSettings = settings;
+    loadSettings();
+}
+
+void SystemMonitorApplet::loadSettings()
+{
+    int interval = 1000;
+    if (m_customSettings) {
+        interval = m_customSettings->value(QStringLiteral("SystemMonitor/UpdateInterval"), 1000).toInt();
+    } else if (qEnvironmentVariableIsSet("BQS_SETTINGS_FILE")) {
+        QSettings settings(qEnvironmentVariable("BQS_SETTINGS_FILE"), QSettings::IniFormat);
+        interval = settings.value(QStringLiteral("SystemMonitor/UpdateInterval"), 1000).toInt();
+    } else {
+        QSettings settings(QStringLiteral("BQS"), QStringLiteral("B.QS"));
+        interval = settings.value(QStringLiteral("SystemMonitor/UpdateInterval"), 1000).toInt();
+    }
+
+    if (interval <= 0)
+        interval = 1000;
+
+    m_updateIntervalMs = interval;
+    if (m_timer)
+        m_timer->setInterval(m_updateIntervalMs);
+    updateToolTip();
+}
+
+void SystemMonitorApplet::saveSettings() const
+{
+    if (m_customSettings) {
+        m_customSettings->setValue(QStringLiteral("SystemMonitor/UpdateInterval"), m_updateIntervalMs);
+    } else if (qEnvironmentVariableIsSet("BQS_SETTINGS_FILE")) {
+        QSettings settings(qEnvironmentVariable("BQS_SETTINGS_FILE"), QSettings::IniFormat);
+        settings.setValue(QStringLiteral("SystemMonitor/UpdateInterval"), m_updateIntervalMs);
+    } else {
+        QSettings settings(QStringLiteral("BQS"), QStringLiteral("B.QS"));
+        settings.setValue(QStringLiteral("SystemMonitor/UpdateInterval"), m_updateIntervalMs);
+    }
+}
+
 void SystemMonitorApplet::setUpdateInterval(int ms)
 {
     if (m_updateIntervalMs == ms)
         return;
     m_updateIntervalMs = ms;
-    m_timer->setInterval(ms);
+    if (m_timer)
+        m_timer->setInterval(ms);
+    saveSettings();
     updateToolTip();
     emit updateIntervalChanged(ms);
 }

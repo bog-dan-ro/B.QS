@@ -27,6 +27,7 @@ namespace bqs {
 
 class Gl13Renderer;
 class LinuxDmabuf;
+class PointerConstraints;
 class SurfaceView;
 class XWaylandManager;
 class XdgToplevelDragManager;
@@ -105,6 +106,9 @@ public:
     void handleMousePress(const QPoint &position, Qt::MouseButton button);
     void handleMouseRelease(const QPoint &position, Qt::MouseButton button, Qt::MouseButtons buttons);
     void handleMouseMove(const QPoint &position);
+    //! Send unclipped motion to relative-pointer clients; true while locked.
+    bool handleRelativeMouseMove(const QPointF &delta, const QPointF &unaccelerated,
+                                 quint64 timeUsec);
     void handleMouseWheel(const QPoint &angleDelta);
     void handleKeyPress(QKeyEvent *event);
     void handleKeyRelease(QKeyEvent *event);
@@ -136,6 +140,8 @@ public:
 
 Q_SIGNALS:
     void renderRequested();
+    //! The hardware/host cursor shape changed; framebuffer pixels did not.
+    void cursorShapeChanged();
     void quitRequested();
 
 protected:
@@ -157,6 +163,7 @@ private:
     QWaylandXdgShell *m_xdgShell = nullptr;
     QWaylandXdgDecorationManagerV1 *m_xdgDecoration = nullptr;
     LinuxDmabuf *m_linuxDmabuf = nullptr;
+    std::unique_ptr<PointerConstraints> m_pointerConstraints;
     XdgToplevelDragManager *m_xdgToplevelDragManager = nullptr;
     QPointer<QWaylandXdgToplevel> m_dragToplevel;
     QPoint m_dragOffset;

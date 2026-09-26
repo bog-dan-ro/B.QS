@@ -25,6 +25,8 @@ qt_add_library(bqs_compositor STATIC
     DmabufIntegrationPlugin.hpp
     LinuxDmabuf.cpp
     LinuxDmabuf.hpp
+    PointerConstraints.cpp
+    PointerConstraints.hpp
     XWaylandManager.cpp
     XWaylandManager.hpp
     XdgShellSurface.cpp
@@ -38,6 +40,8 @@ add_library(BQS::Compositor ALIAS bqs_compositor)
 qt_generate_wayland_protocol_server_sources(bqs_compositor
     FILES
         "${WAYLAND_PROTOCOLS_DIR}/stable/linux-dmabuf/linux-dmabuf-v1.xml"
+        "${WAYLAND_PROTOCOLS_DIR}/unstable/pointer-constraints/pointer-constraints-unstable-v1.xml"
+        "${WAYLAND_PROTOCOLS_DIR}/unstable/relative-pointer/relative-pointer-unstable-v1.xml"
         "${WAYLAND_PROTOCOLS_DIR}/staging/xdg-toplevel-drag/xdg-toplevel-drag-v1.xml"
         "${WAYLAND_PROTOCOLS_DIR}/stable/xdg-shell/xdg-shell.xml"
 )

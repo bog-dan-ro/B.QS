@@ -194,9 +194,14 @@ void LibinputSeat::handleEvent(libinput_event *event)
     }
     case LIBINPUT_EVENT_POINTER_MOTION: {
         libinput_event_pointer *pointer = libinput_event_get_pointer_event(event);
-        movePointerTo(m_pointer
-                      + QPointF(libinput_event_pointer_get_dx(pointer),
-                                libinput_event_pointer_get_dy(pointer)));
+        const QPointF delta(libinput_event_pointer_get_dx(pointer),
+                            libinput_event_pointer_get_dy(pointer));
+        const QPointF unaccelerated(libinput_event_pointer_get_dx_unaccelerated(pointer),
+                                    libinput_event_pointer_get_dy_unaccelerated(pointer));
+        const bool locked = m_compositor->handleRelativeMouseMove(
+                delta, unaccelerated, libinput_event_pointer_get_time_usec(pointer));
+        if (!locked)
+            movePointerTo(m_pointer + delta);
         reportRate(libinput_event_pointer_get_time_usec(pointer));
         break;
     }

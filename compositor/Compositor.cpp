@@ -5,6 +5,7 @@
 #include "compositor/XdgShellSurface.hpp"
 #include "compositor/XdgToplevelDrag.hpp"
 #include "compositor/LinuxDmabuf.hpp"
+#include "compositor/PointerConstraints.hpp"
 #include "compositor/SurfaceView.hpp"
 #include "platform/BufferAge.hpp"
 #include "platform/XWaylandServer.hpp"
@@ -246,6 +247,10 @@ void Compositor::initialize()
     m_windowManager->setOutput(m_output);
     QWaylandCompositor::create();
 
+    // Games need both globals: relative motion carries unclipped mouse deltas,
+    // while pointer lock suppresses the ordinary absolute cursor motion.
+    m_pointerConstraints = std::make_unique<PointerConstraints>(this);
+
     /*
      * QWaylandXdgPopupPrivate accepts xdg_popup.grab but its handler is still
      * unimplemented in Qt 6.10, and the public popup API does not expose the
@@ -454,21 +459,38 @@ void Compositor::render(Gl13Renderer *renderer, const QSize &logicalSize, qreal 
 
     // Exact, opaque, unscaled fullscreen only. A popup/crop/offset goes through
     // GL so it cannot disappear behind a successful whole-display copy.
-    if (exclusive && m_directPresenter && devicePixelRatio == 1.0
-        && m_windowManager->popups().isEmpty()) {
+    const bool noPopups = m_windowManager->popups().isEmpty();
+    bool directExact = false;
+    bool directAttempted = false;
+    if (exclusive && m_directPresenter && devicePixelRatio == 1.0 && noPopups) {
         SurfaceView *view = exclusive->view();
         QWaylandSurface *surface = view->surface();
         QWaylandBufferRef buffer = view->currentBuffer();
         const platform::DmabufDescription *description =
                 LinuxDmabuf::descriptionFor(buffer.wl_buffer());
         DirectPresentationResult direct = DirectPresentationResult::Failed;
-        if (description && description->size == logicalSize
-            && exclusive->clientRect() == outputRect
-            && view->surfaceRect() == outputRect
-            && surface->bufferScale() == 1
-            && surface->contentOrientation() == Qt::PrimaryOrientation
-            && surface->sourceGeometry() == QRectF(outputRect))
+        directExact = description && description->size == logicalSize
+                && exclusive->clientRect() == outputRect
+                && view->surfaceRect() == outputRect
+                && surface->bufferScale() == 1
+                && surface->contentOrientation() == Qt::PrimaryOrientation
+                && surface->sourceGeometry() == QRectF(outputRect);
+        if (directExact) {
+            directAttempted = true;
             direct = m_directPresenter(*description);
+        } else if (qEnvironmentVariableIntValue("BQS_DIRECT_TRACE") == 1) {
+            static bool reported = false;
+            if (!reported) {
+                qInfo() << "B.QS direct candidate is not exact: dmabuf"
+                        << (description != nullptr) << "buffer"
+                        << (description ? description->size : QSize()) << "logical" << logicalSize
+                        << "client" << exclusive->clientRect() << "surface" << view->surfaceRect()
+                        << "scale" << surface->bufferScale() << "orientation"
+                        << surface->contentOrientation() << "source" << surface->sourceGeometry()
+                        << "output" << outputRect;
+                reported = true;
+            }
+        }
         if (direct != DirectPresentationResult::Failed) {
             if (!m_directPresentationActive)
                 qInfo() << "B.QS direct presentation for" << exclusive->title();
@@ -486,6 +508,12 @@ void Compositor::render(Gl13Renderer *renderer, const QSize &logicalSize, qreal 
         }
     }
     if (m_directPresentationActive) {
+        if (qEnvironmentVariableIntValue("BQS_DIRECT_TRACE") == 1) {
+            qInfo() << "B.QS direct eligibility lost: exclusive" << (exclusive != nullptr)
+                    << "devicePixelRatio" << devicePixelRatio << "popups"
+                    << m_windowManager->popups().size() << "exact" << directExact
+                    << "backend attempted" << directAttempted;
+        }
         const platform::DmabufDescription *description = nullptr;
         if (m_directPresentationView && m_directPresentationView->currentBuffer().hasContent()) {
             QWaylandBufferRef buffer = m_directPresentationView->currentBuffer();
@@ -741,6 +769,17 @@ void Compositor::handleMouseMove(const QPoint &position)
     forwardPointerMove(position);
 }
 
+bool Compositor::handleRelativeMouseMove(const QPointF &delta, const QPointF &unaccelerated,
+                                         quint64 timeUsec)
+{
+    if (!m_pointerConstraints || !defaultSeat() || !defaultSeat()->mouseFocus())
+        return false;
+
+    QWaylandSurface *surface = defaultSeat()->mouseFocus()->surface();
+    return surface
+            && m_pointerConstraints->sendRelativeMotion(surface, delta, unaccelerated, timeUsec);
+}
+
 void Compositor::handleMouseWheel(const QPoint &angleDelta)
 {
     if (m_windowManager->isInteracting() || m_pointerConsumed)
@@ -845,7 +884,7 @@ QWaylandSeat *Compositor::createSeat()
                 if (m_clientHidCursor == hidden)
                     return;
                 m_clientHidCursor = hidden;
-                emit renderRequested();
+                emit cursorShapeChanged();
             });
     return seat;
 }

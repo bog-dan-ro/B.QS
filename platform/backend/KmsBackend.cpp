@@ -36,21 +36,44 @@ constexpr uint32_t kFormat = GBM_FORMAT_XRGB8888;
 //! What a driver without DRM_CAP_CURSOR_* is entitled to assume.
 constexpr uint64_t kDefaultCursorSize = 64;
 
-#ifdef DRM_WILDCAT_FEATURE_SCANOUT_LEASE
 /*
  * drmIoctl() retries both EINTR and EAGAIN.  EAGAIN is part of the lease
- * protocol, though: PRESENT uses it to say that the producer has not emitted
- * its FRAME boundary yet.  Preserve that result for the event loop while
- * retaining the conventional EINTR retry.
+ * protocol, though: PRESENT and the PRESENT_COPY bootstrap use it to say that
+ * the producer has not emitted its FRAME boundary yet.  Preserve that result
+ * for the event loop while retaining the conventional EINTR retry.
  */
-int scanoutLeaseIoctl(int fd, drm_wildcat_scanout_lease *lease)
+int wildcatIoctl(int fd, unsigned long request, void *argument)
 {
     int result;
 
     do {
-        result = ::ioctl(fd, DRM_IOCTL_WILDCAT_SCANOUT_LEASE, lease);
+        result = ::ioctl(fd, request, argument);
     } while (result < 0 && errno == EINTR);
     return result;
+}
+
+/*
+ * Opening an otherwise unused primary node can grant DRM master implicitly.
+ * In that case drmSetMaster() returns EINVAL even though the fd is already the
+ * master, so always ask the kernel for the resulting state.
+ */
+bool acquireDrmMaster(int fd)
+{
+    if (drmSetMaster(fd) == 0)
+        return true;
+
+    const int setMasterError = errno;
+    if (drmIsMaster(fd) == 1)
+        return true;
+
+    errno = setMasterError;
+    return false;
+}
+
+#ifdef DRM_WILDCAT_FEATURE_SCANOUT_LEASE
+int scanoutLeaseIoctl(int fd, drm_wildcat_scanout_lease *lease)
+{
+    return wildcatIoctl(fd, DRM_IOCTL_WILDCAT_SCANOUT_LEASE, lease);
 }
 #endif
 
@@ -205,11 +228,9 @@ bool KmsBackend::openDevice(const QString &devicePath)
         return false;
     }
 
-    // A card nobody else holds gives master implicitly; an error only matters
-    // if something else is still in charge of the display.
-    if (drmSetMaster(m_fd) == 0) {
-        m_master = true;
-    } else if (errno != EINVAL && errno != EACCES) {
+    // A card nobody else holds may already have made this fd master on open.
+    m_master = acquireDrmMaster(m_fd);
+    if (!m_master) {
         qCritical() << "B.QS could not become DRM master:" << strerror(errno);
         return false;
     }
@@ -582,6 +603,8 @@ bool KmsBackend::startInput()
     // state; nothing else is going to maintain it.
     m_compositor->setOwnsInput(true);
     connect(m_seat, &platform::LibinputSeat::pointerMoved, this, &KmsBackend::updateCursor);
+    connect(m_compositor, &Compositor::cursorShapeChanged, this,
+            [this] { updateCursor(m_seat->pointerPosition()); });
     updateCursor(m_seat->pointerPosition());
     return true;
 }
@@ -714,17 +737,24 @@ void KmsBackend::destroyCursor()
  */
 void KmsBackend::handleSessionActive(bool active)
 {
-    m_running = active;
     if (m_seat)
         m_seat->setSuspended(!active);
     if (!active) {
         // The kernel's master-drop callback has already revoked the lease.
+        m_running = false;
+        m_master = false;
         m_scanoutLeaseActive = false;
         return;
     }
 
-    if (drmSetMaster(m_fd) == 0)
-        m_master = true;
+    m_master = acquireDrmMaster(m_fd);
+    if (!m_master) {
+        m_running = false;
+        qWarning("B.QS could not regain DRM master: %s", std::strerror(errno));
+        return;
+    }
+
+    m_running = true;
     if (drmModeSetCrtc(m_fd, m_crtcId, m_fbId, 0, 0, &m_connectorId, 1, &m_mode) != 0)
         qWarning("B.QS could not take the output back: %s", std::strerror(errno));
 
@@ -749,12 +779,28 @@ DirectPresentationResult KmsBackend::presentDirect(
         const platform::DmabufDescription &description)
 {
 #ifdef DRM_WILDCAT_FEATURE_PRESENT_COPY
-    if (!m_running || !m_master || description.size != outputSize()
-        || description.format != DRM_FORMAT_XRGB8888 || description.flags
-        || description.planeCount != 1 || description.planes[0].offset
-        || (description.modifierSet && description.modifier != DRM_FORMAT_MOD_LINEAR
-            && description.modifier != DRM_FORMAT_MOD_INVALID))
+    const bool supported = m_running && m_master && description.size == outputSize()
+            && description.format == DRM_FORMAT_XRGB8888 && !description.flags
+            && description.planeCount == 1 && !description.planes[0].offset
+            && (!description.modifierSet || description.modifier == DRM_FORMAT_MOD_LINEAR
+                || description.modifier == DRM_FORMAT_MOD_INVALID);
+    if (!supported) {
+        if (qEnvironmentVariableIntValue("BQS_DIRECT_TRACE") == 1) {
+            static bool reported = false;
+            if (!reported) {
+                qInfo() << "B.QS direct candidate unsupported by backend: running" << m_running
+                        << "master" << m_master << "size" << description.size
+                        << "output" << outputSize() << "format"
+                        << QString::number(description.format, 16) << "flags" << description.flags
+                        << "planes" << description.planeCount << "offset"
+                        << (description.planeCount ? description.planes[0].offset : 0)
+                        << "modifier set" << description.modifierSet << "modifier"
+                        << QString::number(description.modifier, 16);
+                reported = true;
+            }
+        }
         return DirectPresentationResult::Failed;
+    }
 
     // GBM manages the imported handle's lifetime with Mesa. A raw PRIME import
     // followed by GEM_CLOSE can close an existing EGL import's same-file handle.
@@ -787,18 +833,26 @@ DirectPresentationResult KmsBackend::presentDirect(
         if (!result) {
             m_framePresented = true;
             m_frameDirect = true;
-        } else if (error == EAGAIN) {
+        } else if (error == EAGAIN || error == ESTALE) {
             /*
-             * The producer is still building the next frame.  Retain the
-             * previous scanout, suppress the client's frame callback and poll
-             * again after returning to the event loop.  drmIoctl() cannot be
-             * used here because libdrm retries EAGAIN internally forever.
+             * EAGAIN means the producer is still building the next frame.
+             * ESTALE means its completed frame belongs to a newer wl_buffer
+             * commit than the one Qt has latched so far.  Both are transient:
+             * retain the previous scanout, suppress the client's frame
+             * callback and poll again after returning to the event loop.
+             * drmIoctl() cannot be used here because libdrm retries EAGAIN
+             * internally forever.
              */
             result = 0;
             m_framePresented = true;
             m_frameDirect = true;
             m_frameDeferred = true;
         } else {
+            if (qEnvironmentVariableIntValue("BQS_DIRECT_TRACE") == 1) {
+                qInfo() << "B.QS active direct presentation failed:"
+                        << strerror(error) << "handle" << handle
+                        << "size" << description.size;
+            }
             // Preserve the current image for the GL/TEXCOPY fallback which
             // Compositor::render() continues building after false is returned.
             revokeDirect(&description);
@@ -816,9 +870,19 @@ DirectPresentationResult KmsBackend::presentDirect(
         glFinish();
         if (m_tracePresentation)
             m_frameFinishNs = timer.nsecsElapsed();
-        result = drmIoctl(m_fd, DRM_IOCTL_WILDCAT_PRESENT_COPY, &copy);
+        result = wildcatIoctl(m_fd, DRM_IOCTL_WILDCAT_PRESENT_COPY, &copy);
         error = errno;
-        if (!result && m_scanoutLeaseSupported) {
+        if (result && error == EAGAIN) {
+            /* The wl_buffer commit can reach us just before Mesa's FRAME
+             * submission.  Keep the current scanout, withhold the client's
+             * next frame callback, and retry this same completed buffer from
+             * the event loop.  Falling into GL here consumes the token with
+             * TEXCOPY and can lose this race forever. */
+            result = 0;
+            m_framePresented = true;
+            m_frameDirect = true;
+            m_frameDeferred = true;
+        } else if (!result && m_scanoutLeaseSupported) {
             /* Bootstrap is deliberately completed here, before render()
              * sends the client's next frame callback.  That makes ACQUIRE the
              * exact boundary between the private target and hidden scanout. */
@@ -853,7 +917,8 @@ DirectPresentationResult KmsBackend::presentDirect(
     }
     if (m_tracePresentation)
         m_frameCopyNs = timer.nsecsElapsed() - m_frameFinishNs;
-    if (!result && qEnvironmentVariableIntValue("BQS_DIRECT_TRACE") == 1) {
+    if (!result && !m_frameDeferred
+        && qEnvironmentVariableIntValue("BQS_DIRECT_TRACE") == 1) {
         static unsigned frame = 0;
         ++frame;
         if (frame <= 4 || frame % 120 == 0) {

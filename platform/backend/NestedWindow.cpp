@@ -24,6 +24,9 @@ NestedWindow::NestedWindow(Compositor *compositor)
      */
     m_compositor->setFullRepaint(true);
     connect(m_compositor, &Compositor::renderRequested, this, &NestedWindow::requestUpdate);
+    connect(m_compositor, &Compositor::cursorShapeChanged, this, [this] {
+        updateCursor(mapToOutput(mapFromGlobal(QCursor::pos())));
+    });
 }
 
 bool NestedWindow::event(QEvent *event)

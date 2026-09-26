@@ -18,7 +18,13 @@ constexpr int kCascadeMargin = 16;
 //! How much of a window's frame must stay reachable on the output.
 constexpr int kMinimumVisible = 64;
 
-bool hasMappedContent(Window *window)
+/*
+ * GCC 16.2 on sparc64 has been observed to miscompile an inlined copy of this
+ * function by assuming QWaylandView::surface() is non-null and deleting the
+ * ShellSurface fallback.  Keep the correctly emitted out-of-line form: roles
+ * without a QWaylandSurface are valid here (the X11 and test adapters use it).
+ */
+Q_NEVER_INLINE bool hasMappedContent(Window *window)
 {
     SurfaceView *view = window->view();
     return view->surface() ? view->hasContent() : window->shellSurface()->isMapped();

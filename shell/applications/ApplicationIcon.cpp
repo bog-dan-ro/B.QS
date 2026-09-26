@@ -41,9 +41,15 @@ QIcon applicationIcon(QStringView iconName)
         return {};
 
     const QString name = iconName.toString();
-    if (QFileInfo(name).isAbsolute())
-        return QIcon(name);
-    return QIcon::fromTheme(name);
+    const QIcon icon = QFileInfo(name).isAbsolute() ? QIcon(name) : QIcon::fromTheme(name);
+    if (!icon.isNull())
+        return icon;
+
+    // Desktop files in the wild routinely name icons that are not installed
+    // with the application.  The launcher must still show a usable entry, and
+    // minimal target systems should not depend on a particular desktop theme
+    // carrying every application-specific name.
+    return QIcon::fromTheme(QStringLiteral("application-x-executable"));
 }
 
 } // namespace bqs::shell

@@ -21,6 +21,7 @@ class WindowManager;
 
 namespace shell {
 
+class AudioManagerView;
 class Deskbar;
 class DBusMenuModel;
 struct MenuItem;
@@ -67,6 +68,8 @@ public:
     //! The output region the shell has dirtied, cleared as it is read.
     QRegion takeDamage();
 
+    AudioManagerView *audioManager() const { return m_audioManager; }
+
     bool handlePointerPress(const QPoint &position, Qt::MouseButton button);
     bool handlePointerMove(const QPoint &position);
     bool handlePointerRelease(const QPoint &position, Qt::MouseButton button);
@@ -101,6 +104,9 @@ private:
     void showStatusToolTip(StatusNotifierItemProxy *item, const QPoint &anchor);
     void hideStatusToolTip();
     void closeMenu();
+    void openAudioManager(const QPoint &anchor);
+    void closeAudioManager();
+    void toggleAudioManager(const QPoint &anchor);
     void activateMenuItem(int id);
     ShellWidget *layerAt(const QPoint &position, QPoint *layerLocal) const;
     void deliverMouse(QWidget *target, QEvent::Type type, const QPoint &local, const QPoint &global,
@@ -115,15 +121,18 @@ private:
     Deskbar *m_deskbar = nullptr;
     MenuView *m_menu = nullptr;
     ToolTipView *m_toolTip = nullptr;
+    AudioManagerView *m_audioManager = nullptr;
 
     QSize m_outputSize;
     QRect m_deskbarGeometry;
     QRect m_menuGeometry;
     QRect m_toolTipGeometry;
+    QRect m_audioManagerGeometry;
     QPoint m_menuAnchor;
     MenuCorner m_menuCorner = MenuCorner::TopLeft;
     bool m_menuVisible = false;
     bool m_toolTipVisible = false;
+    bool m_audioManagerVisible = false;
     bool m_desktopMenuPending = false;
     QPointer<DBusMenuModel> m_activeDBusMenu;
     std::function<void(int)> m_customMenuHandler;

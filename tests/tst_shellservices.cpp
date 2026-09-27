@@ -7,10 +7,17 @@
 #include "shell/applications/DesktopMenu.hpp"
 #include "shell/MenuView.hpp"
 #include "shell/deskbar/Deskbar.hpp"
+#include "shell/audio/AudioBackend.hpp"
+#include "shell/audio/AudioIcon.hpp"
+#include "shell/audio/AudioService.hpp"
+#include "shell/audio/AudioTypes.hpp"
+#include "shell/audio/MockAudioBackend.hpp"
+#include "shell/deskbar/AudioManagerView.hpp"
 #include "shell/deskbar/DeskbarButton.hpp"
 #include "shell/deskbar/RunningAppWidget.hpp"
 #include "shell/deskbar/TrayLayout.hpp"
 #include "shell/deskbar/TrayWidget.hpp"
+#include "shell/deskbar/applets/AudioApplet.hpp"
 #include "shell/deskbar/applets/ClockApplet.hpp"
 #include "shell/deskbar/applets/SystemMonitorApplet.hpp"
 #include "shell/deskbar/status/StatusNotifierWidget.hpp"
@@ -22,18 +29,24 @@
 #include "wm/Window.hpp"
 #include "wm/WindowManager.hpp"
 
+#include <QCheckBox>
 #include <QDBusConnection>
 #include <QDBusInterface>
 #include <QDBusReply>
 #include <QDBusVariant>
 #include <QDir>
 #include <QFile>
+#include <QLabel>
 #include <QPainter>
+#include <QPushButton>
+#include <QRadioButton>
 #include <QSettings>
 #include <QSignalSpy>
+#include <QSlider>
 #include <QTemporaryDir>
 #include <QTest>
 #include <QTextStream>
+#include <QToolButton>
 
 using namespace bqs::shell;
 
@@ -240,6 +253,11 @@ private Q_SLOTS:
     void systemMonitorOptionsMenuAndDetailedToolTip();
     void appletFullscreenPauseResume();
     void windowManagerFullscreenSignal();
+    void audioBackendAndService();
+    void audioIconRendering();
+    void audioAppletWheelMuteAndTray();
+    void audioManagerViewInteraction();
+    void audioAppletFullscreenPause();
 
 private:
     std::unique_ptr<QTemporaryDir> m_tempSettingsDir;
@@ -1663,6 +1681,421 @@ void ShellServicesTest::windowManagerFullscreenSignal()
     QCOMPARE(fullscreenSpy.size(), 1);
     QCOMPARE(fullscreenSpy.takeFirst().at(0).toBool(), false);
     QVERIFY(!manager.hasFullscreenWindow());
+}
+
+void ShellServicesTest::audioBackendAndService()
+{
+    using namespace bqs::audio;
+    auto *backend = new MockAudioBackend();
+    AudioService service(backend);
+    service.setOverdriveEnabled(false);
+
+    // Initial state: empty
+    QVERIFY(service.sinks().isEmpty());
+    QVERIFY(service.sources().isEmpty());
+    QVERIFY(service.streams().isEmpty());
+    QVERIFY(!service.defaultSink().isValid());
+    QVERIFY(!service.defaultSource().isValid());
+
+    // Add sinks matching user's hardware
+    AudioDevice sink1;
+    sink1.index = 64;
+    sink1.name = QStringLiteral("alsa_output.pci-0000_0d_00.6.analog-stereo");
+    sink1.description = QStringLiteral("Ryzen HD Audio Controller stereo analogic");
+    sink1.isSink = true;
+    sink1.volume = 1.0;
+    sink1.muted = false;
+    sink1.isDefault = true;
+
+    AudioDevice sink2;
+    sink2.index = 78;
+    sink2.name = QStringLiteral("alsa_output.pci-0000_01_00.1.hdmi-stereo-extra5");
+    sink2.description = QStringLiteral("Ellesmere HDMI Audio");
+    sink2.isSink = true;
+    sink2.volume = 0.45;
+    sink2.muted = false;
+    sink2.isDefault = false;
+
+    backend->addSink(sink1);
+    backend->addSink(sink2);
+
+    QCOMPARE(service.sinks().size(), 2);
+    QCOMPARE(service.defaultSink().name, sink1.name);
+    QCOMPARE(service.defaultSinkVolume(), 1.0);
+    QVERIFY(!service.isDefaultSinkMuted());
+
+    // Test volume stepping down
+    service.stepDefaultSinkVolume(-0.05);
+    QVERIFY(qAbs(service.defaultSinkVolume() - 0.95) < 0.001);
+
+    // Test volume stepping up
+    service.stepDefaultSinkVolume(0.05);
+    QVERIFY(qAbs(service.defaultSinkVolume() - 1.0) < 0.001);
+
+    // Without overdrive, stepping up above 1.0 remains clamped at 1.0
+    service.stepDefaultSinkVolume(0.05);
+    QVERIFY(qAbs(service.defaultSinkVolume() - 1.0) < 0.001);
+
+    // Enable overdrive
+    QSignalSpy overdriveSpy(&service, &AudioService::overdriveChanged);
+    service.setOverdriveEnabled(true);
+    QCOMPARE(overdriveSpy.size(), 1);
+    QVERIFY(service.overdriveEnabled());
+
+    // With overdrive, stepping up allows above 1.0 up to 1.5
+    service.stepDefaultSinkVolume(0.05);
+    QVERIFY(qAbs(service.defaultSinkVolume() - 1.05) < 0.001);
+
+    // Test mute toggle
+    service.toggleDefaultSinkMute();
+    QVERIFY(service.isDefaultSinkMuted());
+
+    // Stepping volume up while muted automatically unmutes
+    service.stepDefaultSinkVolume(0.05);
+    QVERIFY(!service.isDefaultSinkMuted());
+    QVERIFY(qAbs(service.defaultSinkVolume() - 1.10) < 0.001);
+
+    // Switch default sink
+    service.setDefaultSink(sink2.name);
+    QCOMPARE(service.defaultSink().name, sink2.name);
+    QVERIFY(qAbs(service.defaultSinkVolume() - 0.45) < 0.001);
+
+    // Add source
+    AudioDevice src;
+    src.index = 65;
+    src.name = QStringLiteral("alsa_input.pci-0000_0d_00.6.analog-stereo");
+    src.description = QStringLiteral("Ryzen HD Audio Controller stereo analogic");
+    src.isSink = false;
+    src.volume = 0.29;
+    src.muted = false;
+    src.isDefault = true;
+
+    backend->addSource(src);
+    QCOMPARE(service.sources().size(), 1);
+    QCOMPARE(service.defaultSource().name, src.name);
+    QCOMPARE(qRound(service.defaultSource().volume * 100), 29);
+
+    // Add stream
+    AudioStream stream;
+    stream.index = 100;
+    stream.name = QStringLiteral("playback");
+    stream.appName = QStringLiteral("Firefox");
+    stream.volume = 0.8;
+    stream.muted = false;
+
+    backend->addStream(stream);
+    QCOMPARE(service.streams().size(), 1);
+    QCOMPARE(service.streams().first().appName, QStringLiteral("Firefox"));
+
+    service.setOverdriveEnabled(false);
+}
+
+void ShellServicesTest::audioIconRendering()
+{
+    using namespace bqs::shell;
+
+    // Test speaker painting at various levels
+    QImage img(32, 32, QImage::Format_ARGB32_Premultiplied);
+    img.fill(Qt::transparent);
+    QPainter p(&img);
+
+    AudioIcon::paintSpeaker(&p, QRect(0, 0, 32, 32), 0.0, false, Qt::black);
+    AudioIcon::paintSpeaker(&p, QRect(0, 0, 32, 32), 0.25, false, Qt::black);
+    AudioIcon::paintSpeaker(&p, QRect(0, 0, 32, 32), 0.50, false, Qt::black);
+    AudioIcon::paintSpeaker(&p, QRect(0, 0, 32, 32), 1.0, false, Qt::black);
+    AudioIcon::paintSpeaker(&p, QRect(0, 0, 32, 32), 1.5, false, Qt::black);
+    AudioIcon::paintSpeaker(&p, QRect(0, 0, 32, 32), 0.5, true, Qt::black);
+    AudioIcon::paintMicrophone(&p, QRect(0, 0, 32, 32), false, Qt::black);
+    AudioIcon::paintMicrophone(&p, QRect(0, 0, 32, 32), true, Qt::black);
+    p.end();
+
+    QIcon speaker = AudioIcon::speakerIcon(0.5, false, 20);
+    QVERIFY(!speaker.isNull());
+    QCOMPARE(speaker.pixmap(20, 20).size(), QSize(20, 20));
+
+    QIcon speakerMuted = AudioIcon::speakerIcon(0.5, true, 20);
+    QVERIFY(!speakerMuted.isNull());
+
+    QIcon mic = AudioIcon::microphoneIcon(false, 20);
+    QVERIFY(!mic.isNull());
+
+    QIcon micMuted = AudioIcon::microphoneIcon(true, 20);
+    QVERIFY(!micMuted.isNull());
+}
+
+void ShellServicesTest::audioAppletWheelMuteAndTray()
+{
+    using namespace bqs::audio;
+    using namespace bqs::shell;
+
+    auto *mockBackend = new MockAudioBackend();
+    AudioDevice sink;
+    sink.name = QStringLiteral("test-sink");
+    sink.description = QStringLiteral("Test Speaker");
+    sink.volume = 0.50;
+    sink.muted = false;
+    sink.isDefault = true;
+    mockBackend->addSink(sink);
+
+    AudioService service(mockBackend);
+    AudioApplet applet(&service);
+    applet.resize(applet.sizeHint());
+    QCOMPARE(applet.sizeHint(), QSize(20, 20));
+
+    // Verify initial volume in tooltip
+    QVERIFY(applet.toolTipDetailedText().contains(QStringLiteral("50%")));
+    QVERIFY(applet.toolTipDetailedText().contains(QStringLiteral("Test Speaker")));
+
+    // Test mouse wheel event (roll up +120 -> +5%)
+    QWheelEvent wheelUp(QPointF(10, 10), QPointF(10, 10), QPoint(), QPoint(0, 120),
+                        Qt::NoButton, Qt::NoModifier, Qt::NoScrollPhase, false);
+    QCoreApplication::sendEvent(&applet, &wheelUp);
+    QVERIFY(qAbs(service.defaultSinkVolume() - 0.55) < 0.001);
+    QVERIFY(applet.toolTipDetailedText().contains(QStringLiteral("55%")));
+
+    // Test mouse wheel event (roll down -120 -> -5%)
+    QWheelEvent wheelDown(QPointF(10, 10), QPointF(10, 10), QPoint(), QPoint(0, -120),
+                          Qt::NoButton, Qt::NoModifier, Qt::NoScrollPhase, false);
+    QCoreApplication::sendEvent(&applet, &wheelDown);
+    QVERIFY(qAbs(service.defaultSinkVolume() - 0.50) < 0.001);
+
+    // Test middle click toggles mute
+    QMouseEvent midPress(QEvent::MouseButtonPress, QPointF(10, 10), QPointF(10, 10), QPointF(10, 10),
+                         Qt::MiddleButton, Qt::MiddleButton, Qt::NoModifier);
+    QCoreApplication::sendEvent(&applet, &midPress);
+    QMouseEvent midRelease(QEvent::MouseButtonRelease, QPointF(10, 10), QPointF(10, 10), QPointF(10, 10),
+                           Qt::MiddleButton, Qt::NoButton, Qt::NoModifier);
+    QCoreApplication::sendEvent(&applet, &midRelease);
+    QVERIFY(service.isDefaultSinkMuted());
+    QVERIFY(applet.toolTipDetailedText().contains(QStringLiteral("Muted")));
+
+    // Test left click emits audioManagerRequested
+    QSignalSpy managerSpy(&applet, &AudioApplet::audioManagerRequested);
+    QMouseEvent leftPress(QEvent::MouseButtonPress, QPointF(10, 10), QPointF(10, 10), QPointF(10, 10),
+                          Qt::LeftButton, Qt::LeftButton, Qt::NoModifier);
+    QCoreApplication::sendEvent(&applet, &leftPress);
+    QMouseEvent leftRelease(QEvent::MouseButtonRelease, QPointF(10, 10), QPointF(10, 10), QPointF(10, 10),
+                            Qt::LeftButton, Qt::NoButton, Qt::NoModifier);
+    QCoreApplication::sendEvent(&applet, &leftRelease);
+    QCOMPARE(managerSpy.size(), 1);
+
+    // Test hover / leave tooltips
+    QSignalSpy tipSpy(&applet, &AudioApplet::toolTipRequested);
+    QSignalSpy hideSpy(&applet, &AudioApplet::toolTipHidden);
+
+    QMouseEvent moveEv(QEvent::MouseMove, QPointF(5, 5), QPointF(5, 5), QPointF(100, 100),
+                       Qt::NoButton, Qt::NoButton, Qt::NoModifier);
+    QCoreApplication::sendEvent(&applet, &moveEv);
+    QCOMPARE(tipSpy.size(), 1);
+    QCOMPARE(tipSpy.takeFirst().at(3).toPoint(), QPoint(100, 100));
+
+    QEvent leaveEv(QEvent::Leave);
+    QCoreApplication::sendEvent(&applet, &leaveEv);
+    QCOMPARE(hideSpy.size(), 1);
+
+    // Test menu items and presets
+    const QList<MenuItem> items = applet.buildMenuItems();
+    bool foundMute = false;
+    bool found75 = false;
+    bool foundOverdrive = false;
+    for (const MenuItem &it : items) {
+        if (it.id == AudioApplet::ActionToggleMute)
+            foundMute = true;
+        if (it.id == AudioApplet::ActionVolume75)
+            found75 = true;
+        if (it.id == AudioApplet::ActionToggleOverdrive)
+            foundOverdrive = true;
+    }
+    QVERIFY(foundMute && found75 && foundOverdrive);
+
+    applet.handleMenuItemTriggered(AudioApplet::ActionVolume75);
+    QVERIFY(qAbs(service.defaultSinkVolume() - 0.75) < 0.001);
+    QVERIFY(!service.isDefaultSinkMuted()); // should be unmuted
+
+    // Test Deskbar integration
+    Deskbar deskbar(nullptr);
+    QVERIFY(deskbar.audioApplet() != nullptr);
+    QVERIFY(deskbar.trayWidget()->audioApplet() != nullptr);
+}
+
+void ShellServicesTest::audioManagerViewInteraction()
+{
+    using namespace bqs::audio;
+    using namespace bqs::shell;
+
+    auto *mockBackend = new MockAudioBackend();
+
+    // Sinks matching screenshot
+    AudioDevice sink1;
+    sink1.name = QStringLiteral("ellesmere-hdmi");
+    sink1.description = QStringLiteral("Ellesmere HDMI Audio");
+    sink1.volume = 0.45;
+    sink1.muted = false;
+    sink1.isDefault = false;
+
+    AudioDevice sink2;
+    sink2.name = QStringLiteral("ryzen-analog");
+    sink2.description = QStringLiteral("Ryzen HD Audio Controller");
+    sink2.volume = 1.0;
+    sink2.muted = false;
+    sink2.isDefault = true;
+
+    mockBackend->addSink(sink1);
+    mockBackend->addSink(sink2);
+
+    // Sources matching screenshot
+    AudioDevice src1;
+    src1.name = QStringLiteral("c270-webcam");
+    src1.description = QStringLiteral("Webcam C270 Pro");
+    src1.volume = 1.0;
+    src1.muted = false;
+    src1.isDefault = false;
+
+    AudioDevice src2;
+    src2.name = QStringLiteral("ryzen-mic");
+    src2.description = QStringLiteral("Ryzen HD Audio Controller stereo analogic");
+    src2.volume = 0.29;
+    src2.muted = false;
+    src2.isDefault = true;
+
+    mockBackend->addSource(src1);
+    mockBackend->addSource(src2);
+
+    // Stream
+    AudioStream st;
+    st.index = 42;
+    st.appName = QStringLiteral("Firefox");
+    st.volume = 0.8;
+    st.muted = false;
+    mockBackend->addStream(st);
+
+    AudioService service(mockBackend);
+    service.setOverdriveEnabled(false);
+    AudioManagerView view(&service);
+    view.resize(view.sizeHint());
+    QCOMPARE(view.sizeHint(), QSize(390, 490));
+
+    // Verify radio buttons
+    auto radios = view.findChildren<QRadioButton *>();
+    QVERIFY(radios.size() >= 4);
+
+    // Radio for default sink (ryzen-analog) should be checked
+    QRadioButton *sink2Radio = nullptr;
+    QRadioButton *sink1Radio = nullptr;
+    for (QRadioButton *rb : radios) {
+        if (rb->text().isEmpty() && rb->parentWidget()) {
+            auto *label = rb->parentWidget()->findChild<QLabel *>();
+            if (label && label->text() == sink2.description)
+                sink2Radio = rb;
+            else if (label && label->text() == sink1.description)
+                sink1Radio = rb;
+        }
+    }
+    QVERIFY(sink2Radio != nullptr);
+    QVERIFY(sink1Radio != nullptr);
+    QVERIFY(sink2Radio->isChecked());
+    QVERIFY(!sink1Radio->isChecked());
+
+    // Click sink1Radio to change default sink
+    sink1Radio->click();
+    QCOMPARE(service.defaultSink().name, sink1.name);
+
+    // Verify sliders
+    auto sliders = view.findChildren<QSlider *>();
+    QVERIFY(sliders.size() >= 5); // 2 sinks + 2 sources + 1 app
+
+    QSlider *sink1Slider = nullptr;
+    for (QSlider *s : sliders) {
+        if (s->parentWidget()) {
+            auto *label = s->parentWidget()->findChild<QLabel *>();
+            if (label && label->text() == sink1.description) {
+                sink1Slider = s;
+                break;
+            }
+        }
+    }
+    QVERIFY(sink1Slider != nullptr);
+
+    // Test slider change
+    sink1Slider->setValue(70);
+    qreal sink1Vol = 0.0;
+    for (const auto &s : service.sinks()) {
+        if (s.name == sink1.name)
+            sink1Vol = s.volume;
+    }
+    QVERIFY(qAbs(sink1Vol - 0.70) < 0.05);
+
+    // Test mute toggle button
+    QToolButton *sink1Mute = nullptr;
+    for (QToolButton *b : view.findChildren<QToolButton *>()) {
+        if (b->parentWidget()) {
+            auto *label = b->parentWidget()->findChild<QLabel *>();
+            if (label && label->text() == sink1.description) {
+                sink1Mute = b;
+                break;
+            }
+        }
+    }
+    QVERIFY(sink1Mute != nullptr);
+    sink1Mute->click();
+    bool sink1Muted = false;
+    for (const auto &s : service.sinks()) {
+        if (s.name == sink1.name)
+            sink1Muted = s.muted;
+    }
+    QVERIFY(sink1Muted);
+
+    // Test overdrive checkbox
+    auto *overdriveCheck = view.findChild<QCheckBox *>();
+    QVERIFY(overdriveCheck != nullptr);
+    QVERIFY(!overdriveCheck->isChecked());
+    QCOMPARE(sink1Slider->maximum(), 100);
+
+    overdriveCheck->setChecked(true);
+    QVERIFY(service.overdriveEnabled());
+    QCOMPARE(sink1Slider->maximum(), 150);
+
+    sink1Slider->setValue(135);
+    for (const auto &s : service.sinks()) {
+        if (s.name == sink1.name)
+            sink1Vol = s.volume;
+    }
+    QVERIFY(qAbs(sink1Vol - 1.35) < 0.05);
+
+    // Test Escape key closes view
+    QSignalSpy closeSpy(&view, &AudioManagerView::closeRequested);
+    QKeyEvent escEvent(QEvent::KeyPress, Qt::Key_Escape, Qt::NoModifier);
+    QCoreApplication::sendEvent(&view, &escEvent);
+    QCOMPARE(closeSpy.size(), 1);
+
+    // Test close button click
+    const auto buttons = view.findChildren<QPushButton *>();
+    QPushButton *backBtn = nullptr;
+    for (QPushButton *b : buttons) {
+        if (b->text() == QStringLiteral("<")) {
+            backBtn = b;
+            break;
+        }
+    }
+    QVERIFY(backBtn != nullptr);
+    backBtn->click();
+    QCOMPARE(closeSpy.size(), 2);
+}
+
+void ShellServicesTest::audioAppletFullscreenPause()
+{
+    using namespace bqs::shell;
+
+    Deskbar deskbar(nullptr);
+    AudioApplet *audio = deskbar.audioApplet();
+    QVERIFY(audio != nullptr);
+    QVERIFY(!audio->isPaused());
+
+    deskbar.setPaused(true);
+    QVERIFY(audio->isPaused());
+
+    deskbar.setPaused(false);
+    QVERIFY(!audio->isPaused());
 }
 
 QTEST_MAIN(ShellServicesTest)

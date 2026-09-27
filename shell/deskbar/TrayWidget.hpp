@@ -1,6 +1,7 @@
 #pragma once
 
 #include "shell/deskbar/TrayLayout.hpp"
+#include "shell/deskbar/applets/AudioApplet.hpp"
 #include "shell/deskbar/applets/ClockApplet.hpp"
 #include "shell/deskbar/applets/SystemMonitorApplet.hpp"
 #include "shell/statusnotifier/StatusNotifierItemProxy.hpp"
@@ -31,6 +32,7 @@ public:
     void setPaused(bool paused);
 
     SystemMonitorApplet *systemMonitor() const { return m_systemMonitor; }
+    AudioApplet *audioApplet() const { return m_audioApplet; }
     ClockApplet *clock() const { return m_clock; }
 
     bool isResizing() const { return m_resizing; }
@@ -39,6 +41,7 @@ public:
 
 Q_SIGNALS:
     void widthChangeRequested(int width);
+    void audioManagerRequested(const QPoint &anchor);
     void statusItemActivated(bqs::shell::StatusNotifierItemProxy *item);
     void statusMenuRequested(bqs::shell::StatusNotifierItemProxy *item, const QPoint &globalPosition);
     void statusToolTipRequested(bqs::shell::StatusNotifierItemProxy *item, const QPoint &globalPosition);
@@ -62,6 +65,7 @@ private:
     TrayLayout *m_layout = nullptr;
     QHash<StatusNotifierItemProxy *, StatusNotifierWidget *> m_statusWidgets;
     SystemMonitorApplet *m_systemMonitor = nullptr;
+    AudioApplet *m_audioApplet = nullptr;
     ClockApplet *m_clock = nullptr;
     Qt::Orientation m_orientation = Qt::Horizontal;
     bool m_resizing = false;

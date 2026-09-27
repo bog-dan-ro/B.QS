@@ -8,6 +8,8 @@
 #include "shell/applications/ApplicationIcon.hpp"
 #include "shell/applications/ApplicationRegistry.hpp"
 #include "shell/applications/DesktopMenu.hpp"
+#include "shell/audio/AudioService.hpp"
+#include "shell/deskbar/AudioManagerView.hpp"
 #include "shell/deskbar/Deskbar.hpp"
 #include "shell/statusnotifier/DBusMenuModel.hpp"
 #include "shell/statusnotifier/StatusNotifierItemProxy.hpp"
@@ -38,6 +40,8 @@ Shell::Shell(wm::WindowManager *windowManager, const QString &waylandSocket, QOb
     m_menu->hide();
     m_toolTip = new ToolTipView;
     m_toolTip->hide();
+    m_audioManager = new AudioManagerView(audio::AudioService::instance());
+    m_audioManager->hide();
 
     connect(m_deskbar, &ShellWidget::damaged, this, [this] { addDamage(QRegion(m_deskbarGeometry)); });
     connect(m_menu, &ShellWidget::damaged, this, [this] {
@@ -47,6 +51,10 @@ Shell::Shell(wm::WindowManager *windowManager, const QString &waylandSocket, QOb
     connect(m_toolTip, &ShellWidget::damaged, this, [this] {
         if (m_toolTipVisible)
             addDamage(QRegion(m_toolTipGeometry));
+    });
+    connect(m_audioManager, &ShellWidget::damaged, this, [this] {
+        if (m_audioManagerVisible)
+            addDamage(QRegion(m_audioManagerGeometry));
     });
     connect(m_deskbar, &Deskbar::logoClicked, this, [this] {
         if (m_menuVisible) {
@@ -89,6 +97,8 @@ Shell::Shell(wm::WindowManager *windowManager, const QString &waylandSocket, QOb
     connect(m_deskbar, &Deskbar::customMenuRequested, this, &Shell::openCustomMenu);
     connect(m_deskbar, &Deskbar::toolTipRequested, this, &Shell::showToolTip);
     connect(m_deskbar, &Deskbar::toolTipHidden, this, &Shell::hideToolTip);
+    connect(m_deskbar, &Deskbar::audioManagerRequested, this, &Shell::toggleAudioManager);
+    connect(m_audioManager, &AudioManagerView::closeRequested, this, &Shell::closeAudioManager);
     connect(m_menu, &MenuView::triggered, this, &Shell::activateMenuItem);
     connect(m_menu, &MenuView::dismissed, this, &Shell::closeMenu);
     connect(m_windowManager, &wm::WindowManager::windowListChanged, this, &Shell::syncWindowList);
@@ -132,6 +142,8 @@ QList<Shell::Layer> Shell::layers() const
         result.append({ m_deskbar, m_deskbarGeometry });
     if (m_menuVisible)
         result.append({ m_menu, m_menuGeometry });
+    if (m_audioManagerVisible)
+        result.append({ m_audioManager, m_audioManagerGeometry });
     if (m_toolTipVisible)
         result.append({ m_toolTip, m_toolTipGeometry, true, false });
     return result;
@@ -148,6 +160,10 @@ bool Shell::handlePointerPress(const QPoint &position, Qt::MouseButton button)
         // A click that dismisses a menu is swallowed, so it cannot also land in
         // whatever the menu was covering.
         closeMenu();
+        return true;
+    }
+    if (m_audioManagerVisible && layer != m_audioManager) {
+        closeAudioManager();
         return true;
     }
 
@@ -178,7 +194,10 @@ bool Shell::handlePointerMove(const QPoint &position)
     // If a widget has grabbed the pointer (e.g. scrollbar, button, view),
     // it MUST receive the drag move events.
     if (m_pointerTarget && m_pointerLayer) {
-        QPoint layerLocal = position - (m_pointerLayer == m_menu ? m_menuGeometry : m_deskbarGeometry).topLeft();
+        const QRect layerGeom = (m_pointerLayer == m_menu) ? m_menuGeometry
+                              : (m_pointerLayer == m_audioManager) ? m_audioManagerGeometry
+                              : m_deskbarGeometry;
+        QPoint layerLocal = position - layerGeom.topLeft();
         deliverMouse(m_pointerTarget, QEvent::MouseMove, m_pointerTarget->mapFrom(m_pointerLayer, layerLocal), position,
                      Qt::NoButton, Qt::LeftButton);
         return true;
@@ -222,7 +241,9 @@ bool Shell::handlePointerRelease(const QPoint &position, Qt::MouseButton button)
         m_pointerTarget = nullptr;
         m_pointerLayer = nullptr;
 
-        const QRect layerGeometry = pointerLayer == m_menu ? m_menuGeometry : m_deskbarGeometry;
+        const QRect layerGeometry = (pointerLayer == m_menu) ? m_menuGeometry
+                                  : (pointerLayer == m_audioManager) ? m_audioManagerGeometry
+                                  : m_deskbarGeometry;
         deliverMouse(target, QEvent::MouseButtonRelease, target->mapFrom(pointerLayer, position - layerGeometry.topLeft()),
                      position, button, Qt::NoButton);
         return true;
@@ -240,8 +261,26 @@ bool Shell::handlePointerRelease(const QPoint &position, Qt::MouseButton button)
 
 bool Shell::handleMouseWheel(const QPoint &angleDelta)
 {
-    return m_menuVisible && m_hoverLayer == m_menu
-            && m_menu->scroll(angleDelta.y(), m_pointerPosition - m_menuGeometry.topLeft());
+    if (m_menuVisible && m_hoverLayer == m_menu
+            && m_menu->scroll(angleDelta.y(), m_pointerPosition - m_menuGeometry.topLeft()))
+        return true;
+
+    QPoint local;
+    ShellWidget *layer = layerAt(m_pointerPosition, &local);
+    if (layer) {
+        QWidget *child = layer->childAt(local);
+        QWidget *target = child ? child : static_cast<QWidget *>(layer);
+        if (target) {
+            const QPoint targetLocal = target->mapFrom(layer, local);
+            QWheelEvent wheelEvent(targetLocal, m_pointerPosition, QPoint(), angleDelta,
+                                   Qt::NoButton, Qt::NoModifier, Qt::NoScrollPhase, false);
+            QCoreApplication::sendEvent(target, &wheelEvent);
+            if (wheelEvent.isAccepted())
+                return true;
+        }
+    }
+
+    return false;
 }
 
 bool Shell::handleDesktopPress(const QPoint &position, Qt::MouseButton button)
@@ -250,6 +289,10 @@ bool Shell::handleDesktopPress(const QPoint &position, Qt::MouseButton button)
 
     if (m_menuVisible) {
         closeMenu();
+        return true;
+    }
+    if (m_audioManagerVisible) {
+        closeAudioManager();
         return true;
     }
 
@@ -262,10 +305,16 @@ bool Shell::handleDesktopPress(const QPoint &position, Qt::MouseButton button)
 
 bool Shell::handleKeyPress(QKeyEvent *event)
 {
-    if (!m_menuVisible)
-        return false;
+    if (m_menuVisible)
+        return m_menu->handleKey(event);
+    if (m_audioManagerVisible) {
+        if (event->key() == Qt::Key_Escape) {
+            closeAudioManager();
+            return true;
+        }
+    }
 
-    return m_menu->handleKey(event);
+    return false;
 }
 
 bool Shell::isPointerGrabbed() const
@@ -523,6 +572,54 @@ void Shell::closeMenu()
     if (m_hoverLayer == m_menu)
         m_hoverLayer = nullptr;
     emit damaged();
+}
+
+void Shell::openAudioManager(const QPoint &anchor)
+{
+    if (m_menuVisible)
+        closeMenu();
+    hideToolTip();
+
+    const QSize size = m_audioManager->sizeHint();
+    m_audioManager->resize(size);
+
+    int x = m_deskbarGeometry.left() - size.width() - 2;
+    int y = anchor.y();
+    if (x < 0)
+        x = 0;
+    if (y + size.height() > m_outputSize.height())
+        y = qMax(0, m_outputSize.height() - size.height());
+
+    m_damage |= QRegion(m_audioManagerGeometry);
+    m_audioManagerGeometry = QRect(QPoint(x, y), size);
+    m_audioManagerVisible = true;
+    m_audioManager->refresh();
+    m_damage |= QRegion(m_audioManagerGeometry);
+    emit damaged();
+}
+
+void Shell::closeAudioManager()
+{
+    if (!m_audioManagerVisible)
+        return;
+
+    m_audioManagerVisible = false;
+    m_damage |= QRegion(m_audioManagerGeometry);
+    if (m_pointerLayer == m_audioManager) {
+        m_pointerLayer = nullptr;
+        m_pointerTarget = nullptr;
+    }
+    if (m_hoverLayer == m_audioManager)
+        m_hoverLayer = nullptr;
+    emit damaged();
+}
+
+void Shell::toggleAudioManager(const QPoint &anchor)
+{
+    if (m_audioManagerVisible)
+        closeAudioManager();
+    else
+        openAudioManager(anchor);
 }
 
 void Shell::activateMenuItem(int id)

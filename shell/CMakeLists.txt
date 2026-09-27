@@ -20,8 +20,20 @@ qt_add_library(bqs_shell STATIC
     applications/DesktopEntry.hpp
     applications/DesktopMenu.cpp
     applications/DesktopMenu.hpp
+    audio/AudioBackend.hpp
+    audio/AudioIcon.cpp
+    audio/AudioIcon.hpp
+    audio/AudioService.cpp
+    audio/AudioService.hpp
+    audio/AudioTypes.hpp
+    audio/MockAudioBackend.cpp
+    audio/MockAudioBackend.hpp
+    deskbar/AudioManagerView.cpp
+    deskbar/AudioManagerView.hpp
     deskbar/Deskbar.cpp
     deskbar/Deskbar.hpp
+    deskbar/applets/AudioApplet.cpp
+    deskbar/applets/AudioApplet.hpp
     deskbar/applets/ClockApplet.cpp
     deskbar/applets/ClockApplet.hpp
     deskbar/applets/DeskbarApplet.cpp
@@ -89,3 +101,12 @@ target_link_libraries(bqs_shell
         Qt6::DBus
         Qt6::Concurrent
 )
+
+if(TARGET PkgConfig::PulseAudio)
+    target_sources(bqs_shell PRIVATE
+        audio/PulseAudioBackend.cpp
+        audio/PulseAudioBackend.hpp
+    )
+    target_link_libraries(bqs_shell PUBLIC PkgConfig::PulseAudio)
+    target_compile_definitions(bqs_shell PUBLIC BQS_HAVE_PULSEAUDIO)
+endif()

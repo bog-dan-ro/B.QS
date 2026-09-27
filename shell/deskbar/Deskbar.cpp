@@ -4,6 +4,7 @@
 #include "shell/MenuView.hpp"
 #include "shell/deskbar/DeskbarButton.hpp"
 #include "shell/deskbar/TrayWidget.hpp"
+#include "shell/deskbar/applets/AudioApplet.hpp"
 #include "shell/deskbar/applets/ClockApplet.hpp"
 #include "shell/deskbar/applets/SystemMonitorApplet.hpp"
 
@@ -53,6 +54,7 @@ Deskbar::Deskbar(StatusNotifierManager *statusNotifierManager, QWidget *parent) 
     connect(m_tray, &TrayWidget::customMenuRequested, this, &Deskbar::customMenuRequested);
     connect(m_tray, &TrayWidget::toolTipRequested, this, &Deskbar::toolTipRequested);
     connect(m_tray, &TrayWidget::toolTipHidden, this, &Deskbar::toolTipHidden);
+    connect(m_tray, &TrayWidget::audioManagerRequested, this, &Deskbar::audioManagerRequested);
     connect(m_tray, &TrayWidget::widthChangeRequested, this, &Deskbar::setPreferredWidth);
 }
 
@@ -133,6 +135,11 @@ void Deskbar::setPaused(bool paused)
 SystemMonitorApplet *Deskbar::systemMonitor() const
 {
     return m_tray ? m_tray->systemMonitor() : nullptr;
+}
+
+AudioApplet *Deskbar::audioApplet() const
+{
+    return m_tray ? m_tray->audioApplet() : nullptr;
 }
 
 ClockApplet *Deskbar::clock() const

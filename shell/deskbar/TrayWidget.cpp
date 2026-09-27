@@ -45,6 +45,14 @@ TrayWidget::TrayWidget(StatusNotifierManager *manager, QWidget *parent) : QWidge
     });
     connect(m_systemMonitor, &SystemMonitorApplet::toolTipHidden, this, &TrayWidget::toolTipHidden);
 
+    m_audioApplet = new AudioApplet(nullptr, this);
+    m_layout->addWidget(m_audioApplet, TrayLayout::Anchor::TopLeft, 1);
+
+    connect(m_audioApplet, &AudioApplet::audioManagerRequested, this, &TrayWidget::audioManagerRequested);
+    connect(m_audioApplet, &AudioApplet::toolTipRequested, this, &TrayWidget::toolTipRequested);
+    connect(m_audioApplet, &AudioApplet::toolTipHidden, this, &TrayWidget::toolTipHidden);
+    connect(m_audioApplet, &AudioApplet::customMenuRequested, this, &TrayWidget::customMenuRequested);
+
     m_clock = new ClockApplet(this);
     m_layout->addWidget(m_clock, TrayLayout::Anchor::TopRight, 0);
 

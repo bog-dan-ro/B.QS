@@ -46,6 +46,7 @@ pkg_check_modules(Libseat REQUIRED IMPORTED_TARGET libseat)
 # XWayland support: B.QS is the X window manager inside it.
 pkg_check_modules(Xcb REQUIRED IMPORTED_TARGET xcb xcb-composite xcb-icccm)
 pkg_get_variable(WAYLAND_PROTOCOLS_DIR wayland-protocols pkgdatadir)
+pkg_check_modules(PulseAudio QUIET IMPORTED_TARGET libpulse libpulse-mainloop-glib)
 
 qt_standard_project_setup(REQUIRES 6.10)
 

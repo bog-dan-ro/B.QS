@@ -12,24 +12,19 @@
 #include <QStandardItemModel>
 
 namespace bqs::shell {
-namespace {
-
-constexpr int kFrameWidth = 2;
-constexpr int kTextMargin = 14;
-constexpr int kRightMargin = 20;
-constexpr int kSeparatorHeight = 7;
-constexpr int kLeadingSlotWidth = 22;
-
-} // namespace
 
 PopupMenuView::PopupMenuView(QWidget *parent) : QFrame(parent)
 {
     setObjectName(QStringLiteral("popupFrame"));
     setMouseTracking(true);
-    m_itemHeight = qMax(20, QFontMetrics(font()).height() + 6);
+
+    QFont popupFont = font();
+    if (popupFont.pointSize() < 11)
+        popupFont.setPointSize(11);
+    setFont(popupFont);
 
     auto *layout = new QVBoxLayout(this);
-    layout->setContentsMargins(kFrameWidth, kFrameWidth, kFrameWidth, kFrameWidth);
+    layout->setContentsMargins(kPopupFrameWidth, kPopupFrameWidth, kPopupFrameWidth, kPopupFrameWidth);
     layout->setSpacing(0);
 
     m_listView = new QListView(this);
@@ -40,7 +35,12 @@ PopupMenuView::PopupMenuView(QWidget *parent) : QFrame(parent)
     m_listView->setSelectionMode(QAbstractItemView::SingleSelection);
     m_listView->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
     m_listView->setVerticalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
-    m_listView->setStyleSheet(QStringLiteral("background-color: transparent; border: 0px;"));
+    m_listView->setSpacing(0);
+    m_listView->setContentsMargins(0, 0, 0, 0);
+    if (m_listView->viewport())
+        m_listView->viewport()->setContentsMargins(0, 0, 0, 0);
+    m_listView->setStyleSheet(
+        QStringLiteral("QListView { background-color: transparent; border: 0px; padding: 0px; margin: 0px; }"));
 
     m_model = new QStandardItemModel(this);
     m_listView->setModel(m_model);
@@ -62,6 +62,14 @@ void PopupMenuView::setItems(const QList<MenuItem> &items)
 {
     m_items = items;
     m_model->clear();
+    bool hasLeading = false;
+    for (const MenuItem &item : m_items) {
+        if (!item.separator && (item.checked || item.checkable || !item.icon.isNull())) {
+            hasLeading = true;
+            break;
+        }
+    }
+
     for (int index = 0; index < m_items.size(); ++index) {
         const MenuItem &item = m_items.at(index);
         auto *modelItem = new QStandardItem(item.label);
@@ -70,11 +78,14 @@ void PopupMenuView::setItems(const QList<MenuItem> &items)
         modelItem->setData(item.checked, Qt::UserRole + 1);
         modelItem->setData(item.separator, Qt::UserRole + 2);
         modelItem->setData(item.depth, Qt::UserRole + 3);
+        modelItem->setData(hasLeading, Qt::UserRole + 4);
+        modelItem->setData(item.checkable, Qt::UserRole + 5);
         modelItem->setEnabled(item.enabled && !item.separator);
         if (item.separator)
             modelItem->setSelectable(false);
         m_model->appendRow(modelItem);
     }
+    m_listView->setFont(font());
     m_listView->clearSelection();
     m_listView->setCurrentIndex(QModelIndex());
     update();
@@ -84,20 +95,22 @@ void PopupMenuView::setItems(const QList<MenuItem> &items)
 QSize PopupMenuView::preferredSize() const
 {
     const QFontMetrics metrics(font());
+    const int itemH = popupItemHeight(metrics);
     int width = 0;
-    int height = 2 * kFrameWidth;
-    bool hasLeadingItems = false;
+    int height = 2 * kPopupFrameWidth;
+    bool hasLeading = false;
     for (const MenuItem &item : m_items) {
         if (item.separator) {
-            height += kSeparatorHeight;
+            height += kPopupSeparatorHeight;
             continue;
         }
-        width = qMax(width, metrics.horizontalAdvance(item.label));
-        hasLeadingItems |= item.checked || !item.icon.isNull();
-        height += m_itemHeight;
+        const int indent = item.depth * 12;
+        width = qMax(width, metrics.horizontalAdvance(item.label) + indent);
+        hasLeading |= item.checked || item.checkable || !item.icon.isNull();
+        height += itemH;
     }
-    return QSize(width + kTextMargin + (hasLeadingItems ? kLeadingSlotWidth : 0) + kRightMargin + 2 * kFrameWidth,
-                 height);
+    const int leadingWidth = hasLeading ? (4 + kPopupLeadingSlotWidth + 4) : kPopupLeftMargin;
+    return QSize(leadingWidth + width + kPopupRightMargin + 2 * kPopupFrameWidth, height);
 }
 
 void PopupMenuView::clearHighlight()

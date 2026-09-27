@@ -2,7 +2,6 @@
 
 #include "shell/ShellWidget.hpp"
 #include "shell/audio/AudioService.hpp"
-#include "shell/audio/AudioTypes.hpp"
 
 #include <QButtonGroup>
 #include <QList>

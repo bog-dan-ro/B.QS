@@ -6,6 +6,7 @@
 #include "shell/applications/DesktopEntry.hpp"
 #include "shell/applications/DesktopMenu.hpp"
 #include "shell/MenuView.hpp"
+#include "shell/menu/LauncherDelegates.hpp"
 #include "shell/deskbar/Deskbar.hpp"
 #include "shell/audio/AudioBackend.hpp"
 #include "shell/audio/AudioIcon.hpp"
@@ -258,6 +259,7 @@ private Q_SLOTS:
     void audioAppletWheelMuteAndTray();
     void audioManagerViewInteraction();
     void audioAppletFullscreenPause();
+    void popupMenuAlignmentAndSizing();
 
 private:
     std::unique_ptr<QTemporaryDir> m_tempSettingsDir;
@@ -2096,6 +2098,81 @@ void ShellServicesTest::audioAppletFullscreenPause()
 
     deskbar.setPaused(false);
     QVERIFY(!audio->isPaused());
+}
+
+void ShellServicesTest::popupMenuAlignmentAndSizing()
+{
+    using namespace bqs::shell;
+
+    MenuView menu;
+    const QFontMetrics metrics(menu.font());
+    const int itemH = popupItemHeight(metrics);
+
+    // 1. Plain menu without checkable items or icons
+    menu.setItems({
+        MenuItem::action(QStringLiteral("Item One"), 1),
+        MenuItem::divider(),
+        MenuItem::action(QStringLiteral("Item Two"), 2),
+    });
+    const QSize plainSize = menu.preferredSize();
+    const int expectedPlainHeight = 2 * kPopupFrameWidth + 2 * itemH + kPopupSeparatorHeight;
+    QCOMPARE(plainSize.height(), expectedPlainHeight);
+
+    // 2. Menu with checkable items (SystemMonitorApplet)
+    SystemMonitorApplet monitor;
+    const QList<MenuItem> monitorItems = monitor.buildMenuItems();
+    bool hasCheckable = false;
+    for (const MenuItem &it : monitorItems) {
+        if (it.checkable)
+            hasCheckable = true;
+    }
+    QVERIFY(hasCheckable);
+
+    menu.setItems(monitorItems);
+    const QSize monitorMenuSize = menu.preferredSize();
+    int separatorCount = 0;
+    int actionCount = 0;
+    for (const MenuItem &it : monitorItems) {
+        if (it.separator)
+            ++separatorCount;
+        else
+            ++actionCount;
+    }
+    const int expectedMonitorHeight = 2 * kPopupFrameWidth + actionCount * itemH + separatorCount * kPopupSeparatorHeight;
+    QCOMPARE(monitorMenuSize.height(), expectedMonitorHeight);
+
+    menu.resize(monitorMenuSize);
+    const QImage &img = menu.backingImage(1.0);
+    QCOMPARE(img.size(), monitorMenuSize);
+    QVERIFY(!img.isNull());
+
+    auto *mockBackend = new bqs::audio::MockAudioBackend;
+    bqs::audio::AudioService service(mockBackend);
+    AudioApplet audioApplet(&service);
+    const QList<MenuItem> audioItems = audioApplet.buildMenuItems();
+    bool hasAudioCheckable = false;
+    for (const MenuItem &it : audioItems) {
+        if (it.checkable)
+            hasAudioCheckable = true;
+    }
+    QVERIFY(hasAudioCheckable);
+
+    menu.setItems(audioItems);
+    const QSize audioMenuSize = menu.preferredSize();
+    int audioSeparators = 0;
+    int audioActions = 0;
+    for (const MenuItem &it : audioItems) {
+        if (it.separator)
+            ++audioSeparators;
+        else
+            ++audioActions;
+    }
+    const int expectedAudioHeight = 2 * kPopupFrameWidth + audioActions * itemH + audioSeparators * kPopupSeparatorHeight;
+    QCOMPARE(audioMenuSize.height(), expectedAudioHeight);
+    menu.resize(audioMenuSize);
+    const QImage &audioImg = menu.backingImage(1.0);
+    QCOMPARE(audioImg.size(), audioMenuSize);
+    QVERIFY(!audioImg.isNull());
 }
 
 QTEST_MAIN(ShellServicesTest)

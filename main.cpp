@@ -76,6 +76,9 @@ int main(int argc, char *argv[])
     app.setStyle(new bqs::style::BQSStyle);
     app.setPalette(app.style()->standardPalette());
 #endif
+    QFont defaultFont(QStringLiteral("Noto Sans"), 11);
+    defaultFont.setStyleHint(QFont::SansSerif);
+    app.setFont(defaultFont);
     QCoreApplication::setOrganizationName(QStringLiteral("BQS"));
     QCoreApplication::setApplicationName(QStringLiteral("B.QS"));
     QCoreApplication::setApplicationVersion(QStringLiteral("0.1.0"));

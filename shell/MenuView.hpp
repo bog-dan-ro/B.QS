@@ -30,17 +30,18 @@ struct MenuItem
     QStringList categories;
     QStringList keywords;
     QString desktopId;
+    bool checkable = false;
 
     static MenuItem action(const QString &label, int id, bool enabled = true, bool checked = false, int depth = 0,
-                           const QIcon &icon = {})
+                           const QIcon &icon = {}, bool checkable = false)
     {
-        return { label, id, false, enabled, checked, depth, icon, {}, {}, {}, {} };
+        return { label, id, false, enabled, checked, depth, icon, {}, {}, {}, {}, checkable || checked };
     }
-    static MenuItem divider() { return { QString(), -1, true, false, false, 0, {}, {}, {}, {}, {} }; }
+    static MenuItem divider() { return { QString(), -1, true, false, false, 0, {}, {}, {}, {}, {}, false }; }
     static MenuItem launcher(const QString &label, const QString &description, int id, const QStringList &categories,
                              const QStringList &keywords, const QIcon &icon = {}, const QString &desktopId = {})
     {
-        return { label, id, false, true, false, 0, icon, description, categories, keywords, desktopId };
+        return { label, id, false, true, false, 0, icon, description, categories, keywords, desktopId, false };
     }
 };
 
@@ -61,6 +62,8 @@ public:
     void setLauncherItems(const QList<MenuItem> &items);
     void setMenuCategories(const QList<DesktopMenuCategory> &categories);
     QSize preferredSize() const;
+    QSize sizeHint() const override { return preferredSize(); }
+    QSize minimumSizeHint() const override { return QSize(0, 0); }
 
     enum class Mode
     {

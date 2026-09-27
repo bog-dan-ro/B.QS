@@ -409,11 +409,11 @@ QList<MenuItem> SystemMonitorApplet::buildMenuItems() const
     items.append(MenuItem::action(tr("Refresh Now"), ActionRefreshNow));
     items.append(MenuItem::divider());
     items.append(MenuItem::action(tr("Update Interval:"), -1, false));
-    items.append(MenuItem::action(tr("250 ms"), Interval250ms, true, m_updateIntervalMs == Interval250ms));
-    items.append(MenuItem::action(tr("500 ms"), Interval500ms, true, m_updateIntervalMs == Interval500ms));
-    items.append(MenuItem::action(tr("1 second"), Interval1000ms, true, m_updateIntervalMs == Interval1000ms));
-    items.append(MenuItem::action(tr("2 seconds"), Interval2000ms, true, m_updateIntervalMs == Interval2000ms));
-    items.append(MenuItem::action(tr("5 seconds"), Interval5000ms, true, m_updateIntervalMs == Interval5000ms));
+    items.append(MenuItem::action(tr("250 ms"), Interval250ms, true, m_updateIntervalMs == Interval250ms, 0, {}, true));
+    items.append(MenuItem::action(tr("500 ms"), Interval500ms, true, m_updateIntervalMs == Interval500ms, 0, {}, true));
+    items.append(MenuItem::action(tr("1 second"), Interval1000ms, true, m_updateIntervalMs == Interval1000ms, 0, {}, true));
+    items.append(MenuItem::action(tr("2 seconds"), Interval2000ms, true, m_updateIntervalMs == Interval2000ms, 0, {}, true));
+    items.append(MenuItem::action(tr("5 seconds"), Interval5000ms, true, m_updateIntervalMs == Interval5000ms, 0, {}, true));
     return items;
 }
 

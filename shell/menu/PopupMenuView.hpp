@@ -41,7 +41,6 @@ private:
     QListView *m_listView = nullptr;
     QStandardItemModel *m_model = nullptr;
     QList<MenuItem> m_items;
-    int m_itemHeight = 20;
 };
 
 } // namespace bqs::shell

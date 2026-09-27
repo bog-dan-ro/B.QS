@@ -1,8 +1,21 @@
 #pragma once
 
+#include <QFontMetrics>
 #include <QStyledItemDelegate>
 
 namespace bqs::shell {
+
+constexpr int kPopupFrameWidth = 2;
+constexpr int kPopupLeftMargin = 10;
+constexpr int kPopupLeadingSlotWidth = 20;
+constexpr int kPopupRightMargin = 16;
+constexpr int kPopupSeparatorHeight = 7;
+constexpr int kPopupIconSize = 16;
+
+inline int popupItemHeight(const QFontMetrics &fm)
+{
+    return qMax(22, fm.height() + 6);
+}
 
 class PopupItemDelegate final : public QStyledItemDelegate
 {

@@ -15,7 +15,13 @@ MenuView::MenuView(QWidget *parent) : ShellWidget(parent)
     setObjectName(QStringLiteral("menuView"));
     setMouseTracking(true);
 
+    QFont menuFont = font();
+    if (menuFont.pointSize() < 11)
+        menuFont.setPointSize(11);
+    setFont(menuFont);
+
     m_stackLayout = new QStackedLayout(this);
+    m_stackLayout->setSizeConstraint(QLayout::SetNoConstraint);
     m_stackLayout->setContentsMargins(0, 0, 0, 0);
     m_stackLayout->setSpacing(0);
 

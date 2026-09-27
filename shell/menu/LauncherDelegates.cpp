@@ -9,12 +9,6 @@
 namespace bqs::shell {
 namespace {
 
-constexpr int kTextMargin = 14;
-constexpr int kRightMargin = 20;
-constexpr int kSeparatorHeight = 7;
-constexpr int kPopupIconSize = 16;
-constexpr int kLeadingSlotWidth = 22;
-
 constexpr int kSidebarWidth = 190;
 constexpr int kCategoryHeight = 30;
 constexpr int kLauncherItemHeight = 52;
@@ -33,11 +27,15 @@ PopupItemDelegate::PopupItemDelegate(QObject *parent) : QStyledItemDelegate(pare
 
 void PopupItemDelegate::paint(QPainter *painter, const QStyleOptionViewItem &option, const QModelIndex &index) const
 {
+    painter->save();
+    painter->setFont(option.font);
+
     const bool isSeparator = index.data(Qt::UserRole + 2).toBool();
     if (isSeparator) {
         const int y = option.rect.center().y();
         painter->fillRect(QRect(option.rect.left() + 4, y, option.rect.width() - 8, 1), look::menuInnerShadow());
         painter->fillRect(QRect(option.rect.left() + 4, y + 1, option.rect.width() - 8, 1), look::menuInnerLight());
+        painter->restore();
         return;
     }
 
@@ -48,32 +46,47 @@ void PopupItemDelegate::paint(QPainter *painter, const QStyleOptionViewItem &opt
     }
 
     const bool enabled = (index.flags() & Qt::ItemIsEnabled) != 0;
-    painter->setPen(enabled ? look::text() : option.palette.color(QPalette::Disabled, QPalette::Text));
+    painter->setPen(enabled ? look::text() : look::dimmedText());
 
     const int depth = index.data(Qt::UserRole + 3).toInt();
     const int indent = depth * 12;
     const bool checked = index.data(Qt::UserRole + 1).toBool();
+    const bool hasLeadingSlot = index.data(Qt::UserRole + 4).toBool();
     const QIcon icon = qvariant_cast<QIcon>(index.data(Qt::DecorationRole));
 
-    if (checked) {
-        painter->drawText(option.rect.adjusted(4 + indent, 0, 0, 0), Qt::AlignVCenter | Qt::AlignLeft, QStringLiteral("✓"));
-    } else if (!icon.isNull()) {
-        const QRect iconArea(option.rect.left() + 4 + indent, option.rect.center().y() - kPopupIconSize / 2,
-                             kPopupIconSize, kPopupIconSize);
-        icon.paint(painter, iconArea, Qt::AlignCenter, enabled ? QIcon::Normal : QIcon::Disabled);
+    if (hasLeadingSlot) {
+        const QRect leadingRect(option.rect.left() + 4 + indent, option.rect.top(), kPopupLeadingSlotWidth, option.rect.height());
+        if (checked) {
+            painter->save();
+            painter->setRenderHint(QPainter::Antialiasing, true);
+            QPen pen(enabled ? look::text() : option.palette.color(QPalette::Disabled, QPalette::Text), 2.0,
+                     Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin);
+            painter->setPen(pen);
+            const QPoint c = leadingRect.center();
+            painter->drawPolyline(QPolygon() << QPoint(c.x() - 4, c.y())
+                                             << QPoint(c.x() - 1, c.y() + 3)
+                                             << QPoint(c.x() + 5, c.y() - 4));
+            painter->restore();
+        } else if (!icon.isNull()) {
+            const QRect iconArea(leadingRect.center().x() - kPopupIconSize / 2,
+                                 leadingRect.center().y() - kPopupIconSize / 2,
+                                 kPopupIconSize, kPopupIconSize);
+            icon.paint(painter, iconArea, Qt::AlignCenter, enabled ? QIcon::Normal : QIcon::Disabled);
+        }
     }
 
-    const bool hasLeading = checked || !icon.isNull();
-    const int leadingWidth = hasLeading ? kLeadingSlotWidth : 0;
-    painter->drawText(option.rect.adjusted(kTextMargin + leadingWidth + indent, 0, -kRightMargin, 0),
-                      Qt::AlignVCenter | Qt::AlignLeft, index.data(Qt::DisplayRole).toString());
+    const int textLeft = option.rect.left() + (hasLeadingSlot ? (4 + kPopupLeadingSlotWidth + 4) : kPopupLeftMargin) + indent;
+    const QRect textRect(textLeft, option.rect.top(), option.rect.right() - textLeft - kPopupRightMargin + 1, option.rect.height());
+    painter->drawText(textRect, Qt::AlignVCenter | Qt::AlignLeft, index.data(Qt::DisplayRole).toString());
+
+    painter->restore();
 }
 
 QSize PopupItemDelegate::sizeHint(const QStyleOptionViewItem &option, const QModelIndex &index) const
 {
     if (index.data(Qt::UserRole + 2).toBool())
-        return QSize(option.rect.width(), kSeparatorHeight);
-    return QSize(option.rect.width(), qMax(20, option.fontMetrics.height() + 6));
+        return QSize(option.rect.width(), kPopupSeparatorHeight);
+    return QSize(option.rect.width(), popupItemHeight(option.fontMetrics));
 }
 
 CategoryItemDelegate::CategoryItemDelegate(QObject *parent) : QStyledItemDelegate(parent)
@@ -82,6 +95,8 @@ CategoryItemDelegate::CategoryItemDelegate(QObject *parent) : QStyledItemDelegat
 
 void CategoryItemDelegate::paint(QPainter *painter, const QStyleOptionViewItem &option, const QModelIndex &index) const
 {
+    painter->save();
+
     const bool isSelected = (option.state & QStyle::State_Selected) != 0;
     const bool isHovered = (option.state & QStyle::State_MouseOver) != 0;
 
@@ -119,6 +134,8 @@ void CategoryItemDelegate::paint(QPainter *painter, const QStyleOptionViewItem &
     painter->setPen(kLauncherText);
     painter->drawText(option.rect.adjusted(48, 0, -8, 0), Qt::AlignLeft | Qt::AlignVCenter,
                       index.data(Qt::DisplayRole).toString());
+
+    painter->restore();
 }
 
 QSize CategoryItemDelegate::sizeHint(const QStyleOptionViewItem &option, const QModelIndex &index) const
@@ -134,12 +151,15 @@ AppItemDelegate::AppItemDelegate(QObject *parent) : QStyledItemDelegate(parent)
 
 void AppItemDelegate::paint(QPainter *painter, const QStyleOptionViewItem &option, const QModelIndex &index) const
 {
+    painter->save();
+
     const int id = index.data(Qt::UserRole).toInt();
     if (id == -1) {
         painter->setFont(option.font);
         painter->setPen(kLauncherSecondaryText);
         painter->drawText(option.rect.adjusted(20, 15, -20, 0), Qt::AlignLeft | Qt::AlignTop,
                           index.data(Qt::DisplayRole).toString());
+        painter->restore();
         return;
     }
 
@@ -178,6 +198,8 @@ void AppItemDelegate::paint(QPainter *painter, const QStyleOptionViewItem &optio
         painter->drawText(detailArea, Qt::AlignLeft | Qt::AlignVCenter,
                           QFontMetrics(detailFont).elidedText(description, Qt::ElideRight, detailArea.width()));
     }
+
+    painter->restore();
 }
 
 QSize AppItemDelegate::sizeHint(const QStyleOptionViewItem &option, const QModelIndex &index) const

@@ -209,7 +209,7 @@ QList<MenuItem> AudioApplet::buildMenuItems() const
     const bool isMuted = sink.isValid() && sink.muted;
     const int currentPercent = sink.isValid() ? qRound(sink.volume * 100.0) : 0;
 
-    items.append(MenuItem::action(tr("Mute"), ActionToggleMute, sink.isValid(), isMuted));
+    items.append(MenuItem::action(tr("Mute"), ActionToggleMute, sink.isValid(), isMuted, 0, {}, true));
     items.append(MenuItem::divider());
 
     const QList<int> presetLevels = m_audioService->overdriveEnabled()
@@ -217,11 +217,11 @@ QList<MenuItem> AudioApplet::buildMenuItems() const
         : QList<int>{ 25, 50, 75, 100 };
 
     for (int lvl : presetLevels) {
-        items.append(MenuItem::action(QStringLiteral("%1%").arg(lvl), lvl, sink.isValid(), !isMuted && currentPercent == lvl));
+        items.append(MenuItem::action(QStringLiteral("%1%").arg(lvl), lvl, sink.isValid(), !isMuted && currentPercent == lvl, 0, {}, true));
     }
 
     items.append(MenuItem::divider());
-    items.append(MenuItem::action(tr("Raise maximum volume"), ActionToggleOverdrive, true, m_audioService->overdriveEnabled()));
+    items.append(MenuItem::action(tr("Raise maximum volume"), ActionToggleOverdrive, true, m_audioService->overdriveEnabled(), 0, {}, true));
     items.append(MenuItem::divider());
     items.append(MenuItem::action(tr("Audio Volume..."), ActionOpenManager, true));
 

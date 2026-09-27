@@ -163,6 +163,8 @@ private:
     QList<Window *> m_windows;
     QList<Window *> m_creationOrder;
     QSet<Window *> m_knownWindows;
+    //! Last frame geometry that reached the compositor, retained across role teardown.
+    QHash<Window *, QRect> m_paintedFrames;
     QHash<SurfaceView *, QWaylandXdgPopup *> m_popupShells;
     QSet<SurfaceView *> m_popupGrabs;
     QList<SurfaceView *> m_popups;

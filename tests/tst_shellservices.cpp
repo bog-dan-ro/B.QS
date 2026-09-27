@@ -208,6 +208,8 @@ public:
         emit decorationChanged();
     }
 
+    void setDecoratedSilently(bool decorated) { m_decorated = decorated; }
+
     void requestMinimize() { emit minimizeRequested(); }
     void requestFullscreen(bool fullscreen) { emit fullscreenRequested(fullscreen); }
     void closeRole() { emit closed(); }
@@ -238,6 +240,7 @@ private Q_SLOTS:
     void applicationIcons();
     void trayKnobbles();
     void windowMappingLifecycle();
+    void windowUnmapDamagesPaintedDecoration();
     void minimizedWindowLifecycle();
     void modalDialogStacking();
     void undecoratedWindowLifecycle();
@@ -499,6 +502,9 @@ void ShellServicesTest::deskbarHierarchy()
     DeskbarButton *startButton = deskbar.findChild<DeskbarButton *>(QStringLiteral("deskbarStartButton"));
     QVERIFY(startButton);
     QCOMPARE(startButton->role(), DeskbarButton::Role::Header);
+    // Deskbar now stays shown offscreen; newly added rows receive their
+    // show/layout events on the event loop before the compositor paints.
+    QCoreApplication::processEvents();
     const QImage image = deskbar.backingImage(1.0);
     QVERIFY(!image.isNull());
     QCOMPARE(image.size(), deskbar.size());
@@ -629,6 +635,27 @@ void ShellServicesTest::windowMappingLifecycle()
     QVERIFY(manager.windowsInCreationOrder().isEmpty());
     QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
     QVERIFY(window.isNull());
+}
+
+void ShellServicesTest::windowUnmapDamagesPaintedDecoration()
+{
+    bqs::deco::Decoration decoration(QApplication::font());
+    bqs::wm::WindowManager manager(&decoration);
+    auto *surface = new FakeShellSurface;
+    bqs::wm::Window *window = manager.addWindow(surface);
+    window->setPosition(QPoint(80, 70));
+
+    const QRect paintedFrame = window->frameRect();
+    QVERIFY(paintedFrame != window->clientRect());
+    (void)manager.takeDamage(); // records the geometry that a frame painted
+
+    // Real SDL teardown drops xdg-decoration before the unmap notification.
+    // No decorationChanged signal is guaranteed at that point.
+    surface->setDecoratedSilently(false);
+    surface->setMapped(false);
+
+    const QRegion removalDamage = manager.takeDamage();
+    QVERIFY(removalDamage.contains(paintedFrame));
 }
 
 void ShellServicesTest::minimizedWindowLifecycle()

@@ -271,6 +271,7 @@ void WindowManager::unmapWindow(Window *window)
     if (!window)
         return;
 
+    const QRect paintedFrame = m_paintedFrames.take(window);
     const bool wasVisible = m_windows.removeOne(window);
     const bool wasListed = m_creationOrder.removeOne(window);
     if (!wasVisible && !wasListed)
@@ -280,7 +281,14 @@ void WindowManager::unmapWindow(Window *window)
         cancelInteraction();
 
     if (wasVisible) {
-        m_damage |= QRegion(window->frameRect());
+        /*
+         * Damage what was PAINTED, not only what the role describes now.
+         * SDL destroys its decoration role before the surface unmaps, at
+         * which point Window::frameRect() has already collapsed to the client
+         * rectangle.  Using only that rectangle clears the client but leaves
+         * the old tab and border burned into the scanout buffer.
+         */
+        m_damage |= QRegion(paintedFrame) | QRegion(window->frameRect());
         updateFullscreenState();
     }
 
@@ -831,8 +839,10 @@ QRegion WindowManager::takeDamage()
 {
     QRegion result = m_damage;
     m_damage = QRegion();
-    for (Window *window : std::as_const(m_windows))
+    for (Window *window : std::as_const(m_windows)) {
         result |= window->takeDamage();
+        m_paintedFrames.insert(window, window->frameRect());
+    }
     return result;
 }
 

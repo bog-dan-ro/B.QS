@@ -201,18 +201,23 @@ void AudioManagerView::setupUi()
     m_sinkGroup = new QButtonGroup(this);
     m_sourceGroup = new QButtonGroup(this);
 
+    m_devicesTabButton->setAutoExclusive(true);
+    m_appsTabButton->setAutoExclusive(true);
+
     // Connect tabs
     connect(m_devicesTabButton, &QPushButton::clicked, this, [this] {
         m_devicesTabButton->setChecked(true);
         m_appsTabButton->setChecked(false);
         m_stack->setCurrentIndex(0);
         updateTabStyle();
+        invalidate();
     });
     connect(m_appsTabButton, &QPushButton::clicked, this, [this] {
         m_appsTabButton->setChecked(true);
         m_devicesTabButton->setChecked(false);
         m_stack->setCurrentIndex(1);
         updateTabStyle();
+        invalidate();
     });
 
     connect(m_overdriveCheck, &QCheckBox::toggled, this, [this](bool checked) {
@@ -577,9 +582,13 @@ void AudioManagerView::rebuildDevices()
 
         row.testButton = new QPushButton(tr("Test..."), row.widget);
         row.testButton->setFixedHeight(22);
-        connect(row.testButton, &QPushButton::clicked, this, [btn = row.testButton] {
+        connect(row.testButton, &QPushButton::clicked, this, [this, btn = row.testButton] {
             btn->setText(tr("Test OK"));
-            QTimer::singleShot(1500, btn, [btn] { btn->setText(tr("Test...")); });
+            invalidate();
+            QTimer::singleShot(1500, btn, [this, btn] {
+                btn->setText(tr("Test..."));
+                invalidate();
+            });
         });
         ctrlLine->addWidget(row.testButton);
 

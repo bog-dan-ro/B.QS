@@ -55,11 +55,8 @@ void ShellWidget::invalidate()
 
 bool ShellWidget::event(QEvent *event)
 {
-    // Qt asking for a repaint is our damage signal; the pixels are produced by
-    // render() instead of by syncing a backing store that is never flushed.
-    if (event->type() == QEvent::UpdateRequest) {
+    if (event->type() == QEvent::UpdateRequest || event->type() == QEvent::LayoutRequest) {
         invalidate();
-        return true;
     }
     return QWidget::event(event);
 }

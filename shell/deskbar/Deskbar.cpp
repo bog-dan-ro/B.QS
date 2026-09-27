@@ -56,6 +56,7 @@ Deskbar::Deskbar(StatusNotifierManager *statusNotifierManager, QWidget *parent) 
     connect(m_tray, &TrayWidget::toolTipHidden, this, &Deskbar::toolTipHidden);
     connect(m_tray, &TrayWidget::audioManagerRequested, this, &Deskbar::audioManagerRequested);
     connect(m_tray, &TrayWidget::widthChangeRequested, this, &Deskbar::setPreferredWidth);
+    show();
 }
 
 void Deskbar::setApplications(const QList<RunningAppsArea::Application> &applications)

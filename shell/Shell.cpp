@@ -36,6 +36,7 @@ Shell::Shell(wm::WindowManager *windowManager, const QString &waylandSocket, QOb
     m_statusNotifierManager = new StatusNotifierManager(this);
 
     m_deskbar = new Deskbar(m_statusNotifierManager);
+    m_deskbar->show();
     m_menu = new MenuView;
     m_menu->hide();
     m_toolTip = new ToolTipView;
@@ -498,6 +499,7 @@ void Shell::showMenuItems(const QList<MenuItem> &items, const QPoint &anchor, Me
     m_menuGeometry = QRect(topLeft, size);
     m_damage |= QRegion(m_menuGeometry);
     m_menuVisible = true;
+    m_menu->show();
     m_menu->clearHighlight();
     m_deskbar->setMenuOpen(applicationMenu);
     emit damaged();
@@ -528,6 +530,7 @@ void Shell::showToolTip(const QIcon &icon, const QString &title, const QString &
     m_toolTipGeometry = geometry;
     m_toolTip->resize(size);
     m_toolTipVisible = true;
+    m_toolTip->show();
     m_damage |= QRegion(m_toolTipGeometry);
     emit damaged();
 }
@@ -537,6 +540,7 @@ void Shell::hideToolTip()
     if (!m_toolTipVisible)
         return;
     m_toolTipVisible = false;
+    m_toolTip->hide();
     m_damage |= QRegion(m_toolTipGeometry);
     emit damaged();
 }
@@ -559,6 +563,7 @@ void Shell::closeMenu()
         return;
 
     m_menuVisible = false;
+    m_menu->hide();
     m_desktopMenuPending = false;
     m_customMenuHandler = nullptr;
     m_damage |= QRegion(m_menuGeometry);
@@ -593,6 +598,7 @@ void Shell::openAudioManager(const QPoint &anchor)
     m_damage |= QRegion(m_audioManagerGeometry);
     m_audioManagerGeometry = QRect(QPoint(x, y), size);
     m_audioManagerVisible = true;
+    m_audioManager->show();
     m_audioManager->refresh();
     m_damage |= QRegion(m_audioManagerGeometry);
     emit damaged();
@@ -604,6 +610,7 @@ void Shell::closeAudioManager()
         return;
 
     m_audioManagerVisible = false;
+    m_audioManager->hide();
     m_damage |= QRegion(m_audioManagerGeometry);
     if (m_pointerLayer == m_audioManager) {
         m_pointerLayer = nullptr;

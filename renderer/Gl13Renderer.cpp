@@ -387,7 +387,15 @@ void Gl13Renderer::drawSurface(SurfaceView *view, const QRect &rect, const QRect
         return;
 
     it->lastUsedFrame = m_frameIndex;
+    // A surface the client declared opaque has no meaningful alpha; blending
+    // with it would show whatever lies behind wherever the client left alpha
+    // below one.  See SurfaceView::declaredOpaque().
+    const bool opaque = view->declaredOpaque();
+    if (opaque)
+        glDisable(GL_BLEND);
     drawTexturedQuad(*it, rect, source);
+    if (opaque)
+        glEnable(GL_BLEND);
 }
 
 Gl13Renderer::Texture &Gl13Renderer::textureFor(const void *key)

@@ -81,6 +81,9 @@ bool viewIsOpaque(SurfaceView *view)
 {
     if (!view || !view->hasContent())
         return false;
+    // The client's own declaration covers every buffer type.
+    if (view->declaredOpaque())
+        return true;
 
     const QWaylandBufferRef buffer = view->currentBuffer();
     if (buffer.hasContent() && !buffer.isSharedMemory()) {

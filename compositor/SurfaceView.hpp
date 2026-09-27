@@ -2,6 +2,7 @@
 
 #include <QPoint>
 #include <QRect>
+#include <QRegion>
 #include <QWaylandView>
 
 namespace bqs {
@@ -39,18 +40,48 @@ public:
     QPoint mapToSurface(const QPoint &outputPosition) const;
     bool hasContent() const;
     /*!
-     * True only when the client's current buffer provably has no alpha.
+     * True when the client declared the whole surface opaque with
+     * wl_surface.set_opaque_region (QWaylandSurface::isOpaque, Qt 6.4).
      *
-     * Wayland's opaque region is not exposed by the Qt compositor API, so B.QS
-     * infers opacity from the buffer format instead. It is used for occlusion,
-     * where claiming too little only costs a little fill.
+     * That declaration is what makes a buffer's alpha channel meaningless: SDL
+     * sets it for every non-transparent window, and games then leave junk in
+     * alpha -- Quake II writes it wherever it blends a translucent texture, so
+     * the windows behind showed through the game.  An opaque surface is drawn
+     * without blending.
+     */
+    bool declaredOpaque() const;
+    /*!
+     * True only when the surface is provably opaque: declared so by the client
+     * (declaredOpaque()), or its current buffer has no alpha. It is used for
+     * occlusion, where claiming too little only costs a little fill.
      */
     bool isOpaque();
     bool acceptsInputAt(const QPoint &outputPosition) const;
 
+    /*!
+     * Damage is accumulated across every commit that advance() has not latched
+     * yet, and currentDamage() returns that union.
+     *
+     * QWaylandView keeps only the damage of the LAST commit: bufferCommitted()
+     * assigns it (QRegion::operator=, verified in the Qt 6.10.2 library), and
+     * advance() copies that one region. A client that commits twice between
+     * two compositor frames - a menu hover, a list filling in, a terminal
+     * redrawing in bursts - then has its first commit's changes never uploaded,
+     * because the renderer updates its texture from the latched buffer only
+     * inside the damage. They stayed on screen stale until something else
+     * happened to damage them.
+     */
+    void bufferCommitted(const QWaylandBufferRef &buffer, const QRegion &damage) override;
+    bool advance() override;
+    QRegion currentDamage() override;
+
 private:
     QRect m_windowGeometry;
     QPoint m_windowPosition;
+    //! Every commit's damage since the last buffer advance() latched.
+    QRegion m_pendingDamage;
+    //! What the latched buffer changed relative to the one latched before it.
+    QRegion m_latchedDamage;
 };
 
 } // namespace bqs

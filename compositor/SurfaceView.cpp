@@ -62,11 +62,18 @@ bool SurfaceView::hasContent() const
     return surface() && surface()->hasContent() && !surface()->destinationSize().isEmpty();
 }
 
+bool SurfaceView::declaredOpaque() const
+{
+    return surface() && surface()->isOpaque();
+}
+
 bool SurfaceView::isOpaque()
 {
     const QWaylandBufferRef buffer = currentBuffer();
     if (!buffer.hasContent())
         return false;
+    if (declaredOpaque())
+        return true;
     if (!buffer.isSharedMemory()) {
         /*
          * QWaylandBufferRef does not expose an imported buffer's format, and
@@ -82,6 +89,28 @@ bool SurfaceView::isOpaque()
 
     const QImage image = buffer.image();
     return !image.isNull() && !image.hasAlphaChannel();
+}
+
+void SurfaceView::bufferCommitted(const QWaylandBufferRef &buffer, const QRegion &damage)
+{
+    m_pendingDamage |= damage;
+    QWaylandView::bufferCommitted(buffer, damage);
+}
+
+bool SurfaceView::advance()
+{
+    // A refused advance (nothing new, or the buffer is locked) keeps the
+    // pending damage for the buffer that will eventually be latched.
+    if (!QWaylandView::advance())
+        return false;
+    m_latchedDamage = m_pendingDamage;
+    m_pendingDamage = QRegion();
+    return true;
+}
+
+QRegion SurfaceView::currentDamage()
+{
+    return m_latchedDamage;
 }
 
 bool SurfaceView::acceptsInputAt(const QPoint &outputPosition) const

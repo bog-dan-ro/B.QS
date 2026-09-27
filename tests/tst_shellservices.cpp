@@ -26,6 +26,7 @@
 #include "shell/statusnotifier/StatusNotifierTypes.hpp"
 #include "shell/statusnotifier/StatusNotifierItemProxy.hpp"
 #include "shell/statusnotifier/StatusNotifierWatcher.hpp"
+#include "compositor/SurfaceView.hpp"
 #include "wm/ShellSurface.hpp"
 #include "wm/Window.hpp"
 #include "wm/WindowManager.hpp"
@@ -47,6 +48,7 @@
 #include <QTemporaryDir>
 #include <QTest>
 #include <QTextStream>
+#include <QWaylandBufferRef>
 #include <QToolButton>
 
 using namespace bqs::shell;
@@ -241,6 +243,7 @@ private Q_SLOTS:
     void trayKnobbles();
     void windowMappingLifecycle();
     void windowUnmapDamagesPaintedDecoration();
+    void surfaceViewAccumulatesCommitDamage();
     void minimizedWindowLifecycle();
     void modalDialogStacking();
     void undecoratedWindowLifecycle();
@@ -656,6 +659,31 @@ void ShellServicesTest::windowUnmapDamagesPaintedDecoration()
 
     const QRegion removalDamage = manager.takeDamage();
     QVERIFY(removalDamage.contains(paintedFrame));
+}
+
+void ShellServicesTest::surfaceViewAccumulatesCommitDamage()
+{
+    // Two commits before one compositor frame: a menu moving its hover from
+    // one item to the next. The renderer updates its texture from the latched
+    // buffer only inside currentDamage(), so both commits' damage must be in it.
+    bqs::SurfaceView view(nullptr);
+    const QRect firstItem(0, 0, 100, 20);
+    const QRect secondItem(0, 20, 100, 20);
+    view.bufferCommitted(QWaylandBufferRef(), QRegion(firstItem));
+    view.bufferCommitted(QWaylandBufferRef(), QRegion(secondItem));
+    QVERIFY(view.advance());
+    QVERIFY(view.currentDamage().contains(firstItem));
+    QVERIFY(view.currentDamage().contains(secondItem));
+
+    // Nothing new to latch: the latched buffer keeps its damage.
+    QVERIFY(!view.advance());
+    QVERIFY(view.currentDamage().contains(firstItem));
+
+    // The next latch carries only what was committed after the previous one.
+    const QRect later(40, 60, 10, 10);
+    view.bufferCommitted(QWaylandBufferRef(), QRegion(later));
+    QVERIFY(view.advance());
+    QCOMPARE(view.currentDamage(), QRegion(later));
 }
 
 void ShellServicesTest::minimizedWindowLifecycle()

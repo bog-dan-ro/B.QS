@@ -1,3 +1,14 @@
+bqs (0.2.2-1) unstable; urgency=medium
+
+  * Add AudioApplet and SystemMonitorApplet with persistent settings.
+  * Add relative pointer locking and defer incomplete frames.
+  * Keep every commit's damage and honour the opaque region.
+  * Damage the painted frame when a window unmaps.
+  * Rework the tray layout and context menus.
+  * Fix shell updates and menu entries.
+
+ -- BogDan Vatra <bogdan@kde.org>  Sun, 27 Sep 2026 17:20:00 +0300
+
 bqs (0.2.1-1) unstable; urgency=medium
 
   * Use Wildcat exclusive scanout presentation (ABI 1.62 scanout lease).

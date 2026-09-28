@@ -1,5 +1,6 @@
 qt_add_library(bqs_renderer STATIC
     DrawPrimitives.hpp
+    PixelConversion.hpp
     Gl13Renderer.cpp
     Gl13Renderer.hpp
     RendererCaps.hpp

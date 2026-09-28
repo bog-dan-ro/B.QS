@@ -27,10 +27,12 @@
 #include "shell/statusnotifier/StatusNotifierItemProxy.hpp"
 #include "shell/statusnotifier/StatusNotifierWatcher.hpp"
 #include "compositor/SurfaceView.hpp"
+#include "renderer/PixelConversion.hpp"
 #include "wm/ShellSurface.hpp"
 #include "wm/Window.hpp"
 #include "wm/WindowManager.hpp"
 
+#include <vector>
 #include <QCheckBox>
 #include <QDBusConnection>
 #include <QDBusInterface>
@@ -244,6 +246,7 @@ private Q_SLOTS:
     void windowMappingLifecycle();
     void windowUnmapDamagesPaintedDecoration();
     void surfaceViewAccumulatesCommitDamage();
+    void rgba8888ConversionMatchesQt();
     void minimizedWindowLifecycle();
     void modalDialogStacking();
     void undecoratedWindowLifecycle();
@@ -659,6 +662,45 @@ void ShellServicesTest::windowUnmapDamagesPaintedDecoration()
 
     const QRegion removalDamage = manager.takeDamage();
     QVERIFY(removalDamage.contains(paintedFrame));
+}
+
+void ShellServicesTest::rgba8888ConversionMatchesQt()
+{
+    // The one-pass upload conversion must produce exactly the texels of Qt's
+    // copy().convertToFormat() it replaced, for an offset sub-rectangle.
+    QImage premultiplied(7, 5, QImage::Format_ARGB32_Premultiplied);
+    QImage rgb32(7, 5, QImage::Format_RGB32);
+    for (int y = 0; y < 5; ++y) {
+        for (int x = 0; x < 7; ++x) {
+            const quint32 a = quint32(0x20 + 29 * (x + 7 * y)) & 0xff;
+            const quint32 r = (a * quint32(x + 1)) / 8, g = (a * quint32(y + 1)) / 6, b = a / 2;
+            reinterpret_cast<quint32 *>(premultiplied.scanLine(y))[x] = (a << 24) | (r << 16) | (g << 8) | b;
+            reinterpret_cast<quint32 *>(rgb32.scanLine(y))[x] = 0xff000000u | (r << 16) | (g << 8) | b;
+        }
+    }
+    const QRect rect(2, 1, 4, 3);
+    for (const QImage &source : { premultiplied, rgb32 }) {
+        QVERIFY(bqs::canConvertToRgba8888(source.format()));
+        const QImage expected = source.copy(rect).convertToFormat(QImage::Format_RGBA8888_Premultiplied);
+        std::vector<quint32> texels(size_t(rect.width()) * rect.height());
+        bqs::convertToRgba8888(source, rect, texels.data());
+        for (int y = 0; y < rect.height(); ++y)
+            QCOMPARE(QByteArray(reinterpret_cast<const char *>(texels.data() + y * rect.width()), rect.width() * 4),
+                     QByteArray(reinterpret_cast<const char *>(expected.constScanLine(y)), rect.width() * 4));
+    }
+
+    // XRGB's top byte is undefined; the conversion makes the texel opaque.
+    QImage xrgb(1, 1, QImage::Format_RGB32);
+    reinterpret_cast<quint32 *>(xrgb.scanLine(0))[0] = 0x00123456u;
+    quint32 texel = 0;
+    bqs::convertToRgba8888(xrgb, QRect(0, 0, 1, 1), &texel);
+    const uchar *bytes = reinterpret_cast<const uchar *>(&texel);
+    QCOMPARE(int(bytes[0]), 0x12);
+    QCOMPARE(int(bytes[1]), 0x34);
+    QCOMPARE(int(bytes[2]), 0x56);
+    QCOMPARE(int(bytes[3]), 0xff);
+
+    QVERIFY(!bqs::canConvertToRgba8888(QImage::Format_ARGB32));
 }
 
 void ShellServicesTest::surfaceViewAccumulatesCommitDamage()

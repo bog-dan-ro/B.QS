@@ -1,4 +1,5 @@
 #include "renderer/Gl13Renderer.hpp"
+#include "renderer/PixelConversion.hpp"
 
 #include "compositor/LinuxDmabuf.hpp"
 #include "compositor/SurfaceView.hpp"
@@ -481,8 +482,12 @@ void Gl13Renderer::uploadImage(Texture &texture, const QImage &source, bool smoo
      * not that layout either and Mesa then unpacks it per pixel
      * (util_format_a8r8g8b8_unorm_unpack_rgba_8unorm). Qt's loop is the better
      * of the two conversions, so the conversion stays here.
+     *
+     * But it is done in one pass, not as copy() then convertToFormat(): those
+     * read and write every texel twice, and allocate an image per rectangle.
      */
     const bool direct = source.format() == QImage::Format_RGBA8888_Premultiplied;
+    const bool swizzle = canConvertToRgba8888(source.format());
     glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
     for (const QRect &rect : region) {
         if (direct) {
@@ -491,6 +496,16 @@ void Gl13Renderer::uploadImage(Texture &texture, const QImage &source, bool smoo
             glPixelStorei(GL_UNPACK_SKIP_ROWS, rect.y());
             glTexSubImage2D(GL_TEXTURE_2D, 0, rect.x(), rect.y(), rect.width(), rect.height(), GL_RGBA,
                                   GL_UNSIGNED_BYTE, source.constBits());
+        } else if (swizzle) {
+            const size_t texels = size_t(rect.width()) * size_t(rect.height());
+            if (m_uploadScratch.size() < texels)
+                m_uploadScratch.resize(texels);
+            convertToRgba8888(source, rect, m_uploadScratch.data());
+            glPixelStorei(GL_UNPACK_ROW_LENGTH, rect.width());
+            glPixelStorei(GL_UNPACK_SKIP_PIXELS, 0);
+            glPixelStorei(GL_UNPACK_SKIP_ROWS, 0);
+            glTexSubImage2D(GL_TEXTURE_2D, 0, rect.x(), rect.y(), rect.width(), rect.height(), GL_RGBA,
+                                  GL_UNSIGNED_BYTE, m_uploadScratch.data());
         } else {
             const QImage tile = source.copy(rect).convertToFormat(QImage::Format_RGBA8888_Premultiplied);
             glPixelStorei(GL_UNPACK_ROW_LENGTH, static_cast<GLint>(tile.bytesPerLine() / 4));

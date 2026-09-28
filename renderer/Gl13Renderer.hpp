@@ -12,6 +12,8 @@
 #include <QVarLengthArray>
 #include <QtGui/qopengl.h>
 
+#include <vector>
+
 class QImage;
 class QWaylandBufferRef;
 
@@ -157,6 +159,8 @@ private:
     GLenum m_texturingTarget = GL_TEXTURE_2D;
     bool m_scissorEnabled = false;
     bool m_bufferAgeNoted = false;
+    //! Converted texels of the rectangle being uploaded; kept between uploads.
+    std::vector<quint32> m_uploadScratch;
 };
 
 } // namespace bqs

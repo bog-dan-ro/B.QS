@@ -115,4 +115,24 @@ if [ "$(id -u)" != 0 ]; then
 	fi
 fi
 
-exec bqs --kms "$@"
+# Keep a crash's core.  The soft limit is 0 in a console login and over ssh;
+# raise it to the hard limit, and systemd-coredump, where installed, stores the
+# dump (coredumpctl list bqs).
+ulimit -c "$(ulimit -H -c)" 2>/dev/null || true
+
+# Not exec: a compositor that dies takes the session with it, and for a signal
+# that leaves no core -- SIGKILL, SIGTERM -- the exit status is the only record
+# of how it ended.  Say so, then pass the status on.  `|| status=$?` because
+# this script runs under set -e, which would otherwise exit here silently.
+status=0
+bqs --kms "$@" || status=$?
+if [ "$status" -gt 128 ]; then
+	signal=$((status - 128))
+	echo "startbqs: bqs was killed by signal $signal ($(kill -l "$signal" 2>/dev/null || echo ?))" >&2
+elif [ "$status" -ne 0 ]; then
+	echo "startbqs: bqs exited with status $status" >&2
+fi
+if command -v logger >/dev/null 2>&1; then
+	logger -t startbqs "bqs ended with status $status" || true
+fi
+exit "$status"

@@ -87,8 +87,25 @@ doing 5 popup show/dismiss cycles over a 200x200 window, then idle:
 | 16 ms | 7 | 18, 24, 27, 28, 28, 29, 32 ms |
 
 So the stalls are there before any menu is involved: compositing one small client and its popup
-already holds input for up to 32 ms.  Next: the same run under `perf record -g`, to name the work
-behind those 7, and then Bogdan's menu with `BQS_STALL_MS=16`.
+already holds input for up to 32 ms.
+
+**What the stalls are made of** (the same run, 10 cycles, `perf record -F 499 -g` on the test
+instance: 12 stalls over 16 ms, 17-33 ms).  All of it is in the render path, and all of it is in
+our own stack:
+
+| share | where |
+|---:|---|
+| ~10% | Mesa's texture sync at draw time: `drawImage → drawTexturedQuad → wildcat_hwtl_draw → wildcat_vbuf_sync_texture_unit → __memcpy_large`, a changed image copied again inside the frame |
+| ~5% | the kernel's SWAP ioctl busy-waiting: `udelay` under `wc_3d_swap`.  The main thread, and libinput with it, waits in the kernel |
+| 6.9% | B.QS's own `Gl13Renderer::uploadImage` |
+| ~5% | softpipe's `softpipe_is_resource_referenced` / `softpipe_flush_resource` under the texture map in the same sync |
+
+`__memcpy_large` is 22.6% of the samples in all, the rest of it under `drawImage`'s upload.
+
+**Next:**
+- make the SWAP wait sleep instead of spin (K6 did the same for the ring drain);
+- keep the texture sync's copy out of the draw, or at least to the rows that changed;
+- then Bogdan's menu with `BQS_STALL_MS=16`.
 
 ## Acceptance
 

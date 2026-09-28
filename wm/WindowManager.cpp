@@ -318,14 +318,20 @@ SurfaceView *WindowManager::addPopup(QWaylandXdgPopup *popup)
     m_popups.append(view);
     m_popupShells.insert(view, popup);
     connect(view, &QWaylandView::surfaceDestroyed, this, [this, view] { removePopup(view); });
-    connect(popup->xdgSurface(), &QWaylandXdgSurface::windowGeometryChanged, this, [this, view, popup] {
+    // Destroying the xdg_popup dismisses and unmaps the popup, whether or not
+    // the client keeps its wl_surface; the role object is gone either way.
+    connect(popup, &QObject::destroyed, this, [this, view] { removePopup(view); });
+    // The view is the context of both, so they cannot outlive it: the
+    // xdg_surface and the wl_surface can each outlast the popup.
+    QWaylandXdgSurface *xdgSurface = popup->xdgSurface();
+    connect(xdgSurface, &QWaylandXdgSurface::windowGeometryChanged, view, [this, view, xdgSurface] {
         m_damage |= QRegion(view->surfaceRect());
-        view->setWindowGeometry(popup->xdgSurface()->windowGeometry());
+        view->setWindowGeometry(xdgSurface->windowGeometry());
         m_damage |= QRegion(view->surfaceRect());
         emit damaged();
     });
     if (QWaylandSurface *surface = view->surface()) {
-        connect(surface, &QWaylandSurface::redraw, this, [this, view] {
+        connect(surface, &QWaylandSurface::redraw, view, [this, view] {
             m_damage |= QRegion(view->surfaceRect());
             emit damaged();
         });
@@ -1042,7 +1048,7 @@ SurfaceView *WindowManager::viewForXdgSurface(QWaylandXdgSurface *xdgSurface) co
             return window->view();
     }
     for (auto it = m_popupShells.cbegin(); it != m_popupShells.cend(); ++it) {
-        if (it.value()->xdgSurface() == xdgSurface)
+        if (it.value() && it.value()->xdgSurface() == xdgSurface)
             return it.key();
     }
     return nullptr;

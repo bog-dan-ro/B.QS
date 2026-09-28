@@ -165,7 +165,13 @@ private:
     QSet<Window *> m_knownWindows;
     //! Last frame geometry that reached the compositor, retained across role teardown.
     QHash<Window *, QRect> m_paintedFrames;
-    QHash<SurfaceView *, QWaylandXdgPopup *> m_popupShells;
+    /*
+     * QPointer, not a raw pointer: QtWaylandCompositor deletes the
+     * QWaylandXdgPopup as soon as the client destroys the xdg_popup role
+     * (QWaylandXdgPopupPrivate::xdg_popup_destroy_resource), and the client
+     * may keep the wl_surface alive afterwards -- Qt clients do, to reuse it.
+     */
+    QHash<SurfaceView *, QPointer<QWaylandXdgPopup>> m_popupShells;
     QSet<SurfaceView *> m_popupGrabs;
     QList<SurfaceView *> m_popups;
     QPointer<Window> m_activeWindow;

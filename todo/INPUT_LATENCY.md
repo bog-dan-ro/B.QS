@@ -1,0 +1,78 @@
+# Input latency: the main thread holds libinput up
+
+Reported 2026-09-28 by Bogdan against `bqs 0.2.3-1` on the Blade.  He opened the
+B.QS menu and nothing else, and the log said:
+
+```
+libinput error: event1  -  USB OPTICAL MOUSE: client bug: event processing lagging behind by 29ms, your system is too slow
+libinput error: event1  -  USB OPTICAL MOUSE: client bug: event processing lagging behind by 22ms, your system is too slow
+libinput error: event1  -  USB OPTICAL MOUSE: client bug: event processing lagging behind by 49ms, your system is too slow
+libinput error: event1  -  USB OPTICAL MOUSE: client bug: event processing lagging behind by 40ms, your system is too slow
+libinput error: event1  -  USB OPTICAL MOUSE: client bug: event processing lagging behind by 48ms, your system is too slow
+libinput error: event1  -  USB OPTICAL MOUSE: WARNING: log rate limit exceeded (5 msgs per 60min). Discarding future messages.
+libinput error: client bug: timer button-debounce-debounce-event1: scheduled expiry is in the past (-47ms), your system is too slow
+libinput error: client bug: timer button-debounce-debounce-short-event1: scheduled expiry is in the past (-60ms), your system is too slow
+```
+
+Not acceptable for a desktop: 50 ms is three frames of a pointer that does not
+move.
+
+## What it is not
+
+The sparc64 vDSO's `CLOCK_MONOTONIC` ran backwards across CPUs (by 10-30 ms,
+`findings/phase6_kernel/vdso_monotonic_backwards_2026-09-28.md` in the parent
+repository), which could have faked exactly these numbers.  The Blade now boots
+with `vdso=0`, the clock was measured monotonic under it, and the warnings are
+still there.  So they are real.
+
+## What the two messages measure
+
+- **"lagging behind by N ms"**: libinput compares the kernel's timestamp on an
+  evdev event with the time it gets to process it.  N ms is how long the event
+  sat in the kernel before B.QS read it.
+- **"scheduled expiry is in the past (-N ms)"**: a libinput timer (the button
+  debounce) fired N ms late.  libinput's timers are a timerfd that the
+  compositor has to dispatch, so the fd went unserviced for that long.
+
+Both say the same thing: for 20-60 ms at a time, the thread that owns the
+libinput fd did not return to its event loop.
+
+## Why the menu does it
+
+`LibinputSeat` (`platform/input/LibinputSeat.*`) is a `QObject` on the main
+thread, woken by the Qt event loop.  The main thread also:
+- builds and lays out the shell's Qt Widgets (menus, deskbar), and renders
+  them off-screen (`ShellWidget`);
+- uploads the result as a texture;
+- composites every output.
+
+So opening a menu, which builds widgets and renders them the first time,
+stalls input for exactly as long as that takes.  This is inferred from the
+architecture and the timing, not yet measured.
+
+## Plan
+
+1. **Measure where the stall is.**
+   - `perf record -g` on `bqs` while the menu is opened a few times, with the
+     dbgsym packages installed (qterminal's resize was profiled the same way
+     on 2026-09-27).
+   - Separately, instrument the main thread: log any event-loop iteration
+     longer than 8 ms, with what it ran.  That gives a stall histogram
+     independent of perf's sampling.
+2. **Fix the cause the profile names.**  Likely candidates: menu widgets
+   created on first open (pre-create them), a full shell re-render or upload
+   where a partial one would do, and synchronous work in the open animation.
+3. **Take input off the main thread regardless.**  Read libinput in its own
+   thread and queue the events to the main thread.  libinput then always
+   dispatches promptly and its debounce timers run on time.  Keyboard and
+   focus logic stays on the main thread.  The pointer still waits for a
+   composited frame: B.QS draws it into the scene, and the cursor plane is
+   unused (`crtc=(null)`, `fb=0` in the DRM state on 2026-09-28).  Moving it
+   to the cursor plane would decouple it too; that is a separate step.
+
+## Acceptance
+
+- No libinput lag or timer warning while opening and closing the menu, or
+  moving the mouse fast over the desktop and over clients.
+- The longest main-thread event-loop iteration while doing that is under
+  16 ms, measured by the instrumentation from step 1.

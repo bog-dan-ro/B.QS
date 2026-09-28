@@ -10,6 +10,7 @@
 
 #include <QDebug>
 #include <QElapsedTimer>
+#include <QSocketNotifier>
 #include <QTimer>
 
 #include <EGL/eglext.h>
@@ -179,6 +180,16 @@ bool KmsBackend::start(const QString &devicePath, const QSize &requestedMode)
     m_compositor->setBufferAgeBias(1);
     m_compositor->setOutputSize(outputSize(), refreshRate());
     m_compositor->initialize();
+
+    m_vblankPacing = qEnvironmentVariable("BQS_VBLANK_PACING") != QLatin1String("0");
+    if (m_vblankPacing) {
+        m_drmNotifier = new QSocketNotifier(m_fd, QSocketNotifier::Read, this);
+        connect(m_drmNotifier, &QSocketNotifier::activated, this, &KmsBackend::handleDrmEvents);
+        m_vblankWatchdog = new QTimer(this);
+        m_vblankWatchdog->setSingleShot(true);
+        m_vblankWatchdog->setInterval(50);
+        connect(m_vblankWatchdog, &QTimer::timeout, this, &KmsBackend::vblankArrived);
+    }
 
     connect(m_compositor, &Compositor::renderRequested, this, &KmsBackend::scheduleFrame);
     m_running = true;
@@ -769,6 +780,11 @@ void KmsBackend::scheduleFrame()
 {
     if (!m_running || m_frameScheduled)
         return;
+    // The last frame is not on the glass yet: a swap now would block.
+    if (m_waitingForVblank) {
+        m_frameWanted = true;
+        return;
+    }
 
     // Several damage reports in one event-loop pass become one frame.
     m_frameScheduled = true;
@@ -1036,8 +1052,47 @@ void KmsBackend::renderFrame()
     if (m_frameDeferred && m_running && !m_frameScheduled) {
         m_frameScheduled = true;
         QTimer::singleShot(1, this, &KmsBackend::renderFrame);
+    } else if (m_vblankPacing && m_running) {
+        armVblank();
     }
+}
 
+void KmsBackend::armVblank()
+{
+    drmVBlank vblank = {};
+    vblank.request.type = static_cast<drmVBlankSeqType>(DRM_VBLANK_RELATIVE | DRM_VBLANK_EVENT);
+    vblank.request.sequence = 1;
+    vblank.request.signal = reinterpret_cast<unsigned long>(this);
+    if (drmWaitVBlank(m_fd, &vblank) != 0) {
+        qWarning() << "B.QS: no vblank events:" << strerror(errno) << "- frames are no longer paced";
+        m_vblankPacing = false;
+        return;
+    }
+    m_waitingForVblank = true;
+    m_vblankWatchdog->start();
+}
+
+void KmsBackend::handleDrmEvents()
+{
+    drmEventContext context = {};
+    context.version = 2;
+    context.vblank_handler = [](int, unsigned int, unsigned int, unsigned int, void *data) {
+        static_cast<KmsBackend *>(data)->vblankArrived();
+    };
+    drmHandleEvent(m_fd, &context);
+}
+
+void KmsBackend::vblankArrived()
+{
+    // The watchdog and the event can race; the first one wins.
+    if (!m_waitingForVblank)
+        return;
+    m_waitingForVblank = false;
+    m_vblankWatchdog->stop();
+    if (m_frameWanted) {
+        m_frameWanted = false;
+        scheduleFrame();
+    }
 }
 
 } // namespace bqs

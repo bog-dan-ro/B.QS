@@ -8,6 +8,9 @@
 #include <QSize>
 #include <QString>
 
+class QSocketNotifier;
+class QTimer;
+
 #include <EGL/egl.h>
 #include <xf86drmMode.h>
 
@@ -102,6 +105,9 @@ private:
     void restoreMode();
     void scheduleFrame();
     void renderFrame();
+    void armVblank();
+    void handleDrmEvents();
+    void vblankArrived();
     DirectPresentationResult presentDirect(const platform::DmabufDescription &description);
     void revokeDirect(const platform::DmabufDescription *description);
 
@@ -136,6 +142,21 @@ private:
 
     bool m_frameScheduled = false;
     bool m_running = false;
+
+    /*
+     * Frame pacing.  A presented frame is held by the kernel until the next
+     * vertical blank, and a second swap before then blocks this thread in the
+     * ioctl -- and libinput with it, since it shares the thread.  So after
+     * each presented frame the next one waits for the vblank event, and
+     * damage that arrives meanwhile only marks a frame wanted.  The watchdog
+     * keeps a missing event (display off, session switched away) from
+     * freezing the desktop.  BQS_VBLANK_PACING=0 turns it off.
+     */
+    QSocketNotifier *m_drmNotifier = nullptr;
+    QTimer *m_vblankWatchdog = nullptr;
+    bool m_vblankPacing = false;
+    bool m_waitingForVblank = false;
+    bool m_frameWanted = false;
 
     // Opt-in wall-clock diagnostics; no extra GPU synchronization.
     struct PresentationTiming

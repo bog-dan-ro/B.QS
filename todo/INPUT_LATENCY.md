@@ -102,9 +102,35 @@ our own stack:
 
 `__memcpy_large` is 22.6% of the samples in all, the rest of it under `drawImage`'s upload.
 
+**Why the SWAP waits at all.**  `KmsBackend::scheduleFrame()` rendered on any damage in the next
+event-loop pass, and every cursor move is damage.  So B.QS swapped again while its previous frame
+was still held by the kernel for the vertical blank, and the kernel made it wait in the ioctl:
+`wc_swap_wait_release()` sleeps up to 30 ms for the VRT interrupt's release, then busy-polls for the
+next blanking interval (the `udelay` in the profile).  The kernel counter showed producers sleeping
+about 10 ms on average (`hold_waiters`).
+
+**Fixed by pacing (2026-09-28).**  After each presented frame, `KmsBackend` asks for one DRM vblank
+event (`drmWaitVBlank`, `DRM_VBLANK_EVENT`, read through a `QSocketNotifier`), and damage in the
+meantime only marks a frame wanted.  The kernel releases a held swap in the VRT interrupt before it
+sends the vblank event, so the next frame's swap finds the previous one released.  A 50 ms
+watchdog covers a missing event; `BQS_VBLANK_PACING=0` restores the old behaviour.
+
+A/B on one build, interleaved (the popup client, 10 cycles, `BQS_STALL_MS=16`):
+
+| pacing | stalls over 16 ms |
+|---|---|
+| off | 10 (18-29 ms) |
+| on | 1 (31) |
+| off | 11 (17-36 ms) |
+| on | 4 (45, 33, 18, 18) |
+
+The 45 ms one is startup (Xwayland's window manager connecting).  The rest are the other causes
+above.
+
 **Next:**
-- make the SWAP wait sleep instead of spin (K6 did the same for the ring drain);
 - keep the texture sync's copy out of the draw, or at least to the rows that changed;
+- the kernel's forced-release spin (`udelay(1)` up to 40 ms in `wc_swap_wait_release`) only runs
+  when a release is late, which pacing makes rare; leave it until a stall shows it again;
 - then Bogdan's menu with `BQS_STALL_MS=16`.
 
 ## Acceptance

@@ -1,3 +1,10 @@
+bqs (0.2.3-1) unstable; urgency=medium
+
+  * Convert shm uploads in one pass.
+  * startbqs: report how bqs ended, and allow core dump.
+
+ -- BogDan Vatra <bogdan@kde.org>  Mon, 28 Sep 2026 16:30:00 +0300
+
 bqs (0.2.2-1) unstable; urgency=medium
 
   * Add AudioApplet and SystemMonitorApplet with persistent settings.

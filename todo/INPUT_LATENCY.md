@@ -70,9 +70,28 @@ architecture and the timing, not yet measured.
    unused (`crtc=(null)`, `fb=0` in the DRM state on 2026-09-28).  Moving it
    to the cursor plane would decouple it too; that is a separate step.
 
+## First measurement — 2026-09-28
+
+`BQS_STALL_MS=<n>` (in `main.cpp`) reports every time the main thread was busy for more than n ms:
+a 10 ms precise timer measures how late it fires, which is the delay the libinput fd sees too.
+`QAbstractEventDispatcher::awake()`/`aboutToBlock()` cannot measure it on the GLib dispatcher: both
+bracket `g_main_context_iteration()`, which waits and dispatches in one call.  A first attempt that
+used them reported nothing even at a 1 ms threshold.
+
+On the Blade: a test instance (`--kms`, 1920x1080, dev build) and `tests/manual/popupreuse.c`
+doing 5 popup show/dismiss cycles over a 200x200 window, then idle:
+
+| threshold | stalls | the longest |
+|---|---:|---|
+| 1 ms | 57 | 29 ms |
+| 16 ms | 7 | 18, 24, 27, 28, 28, 29, 32 ms |
+
+So the stalls are there before any menu is involved: compositing one small client and its popup
+already holds input for up to 32 ms.  Next: the same run under `perf record -g`, to name the work
+behind those 7, and then Bogdan's menu with `BQS_STALL_MS=16`.
+
 ## Acceptance
 
 - No libinput lag or timer warning while opening and closing the menu, or
   moving the mouse fast over the desktop and over clients.
-- The longest main-thread event-loop iteration while doing that is under
-  16 ms, measured by the instrumentation from step 1.
+- No stall over 16 ms while doing that, by `BQS_STALL_MS=16`.

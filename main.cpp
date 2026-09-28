@@ -8,6 +8,8 @@
 
 #include <QApplication>
 #include <QCommandLineParser>
+#include <QElapsedTimer>
+#include <QTimer>
 #include <QScreen>
 #include <QSurfaceFormat>
 #include <QtPlugin>
@@ -15,6 +17,54 @@
 Q_IMPORT_PLUGIN(BqsDmabufIntegrationPlugin)
 
 namespace {
+
+/*!
+ * BQS_STALL_MS=<n>: report every time the main thread was busy for more than
+ * n milliseconds, and how often that happened at exit.
+ *
+ * The main thread also services libinput, so a stall that long is input left
+ * sitting in the kernel for that long -- what libinput's "event processing
+ * lagging behind" warning reports, but measured here from the compositor's
+ * side and for every stall, not the first five (todo/INPUT_LATENCY.md).
+ *
+ * It measures how late a 10 ms precise timer fires, which is exactly the delay
+ * any file descriptor on this thread sees.  QAbstractEventDispatcher's
+ * awake()/aboutToBlock() cannot do it on the GLib dispatcher B.QS runs on:
+ * both bracket g_main_context_iteration(), which does the waiting and the
+ * dispatching in one call.
+ */
+void installStallWatch(QObject *parent)
+{
+    const int thresholdMs = qEnvironmentVariableIntValue("BQS_STALL_MS");
+    if (thresholdMs <= 0)
+        return;
+
+    constexpr int kTickMs = 10;
+    struct Watch {
+        QElapsedTimer sinceTick;
+        qint64 worstMs = 0;
+        quint64 stalls = 0;
+    };
+    auto *watch = new Watch;
+    auto *timer = new QTimer(parent);
+    timer->setTimerType(Qt::PreciseTimer);
+    timer->setInterval(kTickMs);
+    QObject::connect(timer, &QTimer::timeout, timer, [watch, thresholdMs] {
+        const qint64 lateMs = watch->sinceTick.isValid() ? watch->sinceTick.elapsed() - kTickMs : 0;
+        watch->sinceTick.start();
+        if (lateMs <= thresholdMs)
+            return;
+        ++watch->stalls;
+        watch->worstMs = qMax(watch->worstMs, lateMs);
+        qWarning("B.QS stall: the main thread was busy for about %lld ms", lateMs);
+    });
+    QObject::connect(timer, &QObject::destroyed, [watch, thresholdMs] {
+        qWarning("B.QS stalls over %d ms: %llu, the worst %lld ms", thresholdMs,
+                 static_cast<unsigned long long>(watch->stalls), watch->worstMs);
+        delete watch;
+    });
+    timer->start();
+}
 
 //! The nested output, when nothing else decides it.
 constexpr int kPreferredWidth = 1280;
@@ -80,6 +130,7 @@ int main(int argc, char *argv[])
     QCoreApplication::setApplicationName(QStringLiteral("B.QS"));
     QCoreApplication::setApplicationVersion(QStringLiteral("0.1.0"));
     bqs::shell::configureApplicationIconTheme();
+    installStallWatch(&app);
 
     QCommandLineParser parser;
     parser.setApplicationDescription(QStringLiteral("B.QS - a BeOS-inspired Wayland compositor and desktop shell"));

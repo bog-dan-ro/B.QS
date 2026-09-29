@@ -133,6 +133,39 @@ above.
   when a release is late, which pacing makes rare; leave it until a stall shows it again;
 - then Bogdan's menu with `BQS_STALL_MS=16`.
 
+## Second round — 2026-09-29
+
+The re-measurement ran B.QS on the development Mesa (`mesa-run.sh`, which works for B.QS: the dev
+tree is glvnd-enabled).  With pacing in, a ten-popup run has about two stalls over 16 ms, 17-33 ms.
+Two things were found and fixed on the way.
+
+**B.QS never ran its teardown.**  With no signal handling, SIGTERM killed it where it stood, so no
+exit report ever printed.  It now quits the event loop on SIGTERM/SIGINT/SIGHUP (3d8201d).  Running
+the teardown for the first time found a use-after-free: libinput closed its devices through a seat
+session `~QObject` had already deleted, a segfault on every clean exit.  `~KmsBackend` now deletes
+input first and the session last.
+
+**Mesa's texture re-upload copied what it did not need to.**  A changed image went: B.QS converts it
+→ `glTexSubImage2D` copies it into the softpipe resource → at draw time the driver copied the written
+rows AGAIN into a staging buffer (16% of all samples) → the kernel copied them into the ring.  And
+the rows were full texture width (2048 for a shell layer), so a small damage rectangle re-sent
+kilobytes per row.  With ABI 1.70 (`TEX_UPLOAD` of a rectangle from strided rows, proven by
+`tests/wc3dtexsub.c rect` in drm-wildcat) the driver sends only the written rectangle, straight out
+of the resource:
+
+| | full-width bands (`WILDCAT_TEX_RECT=0`) | rectangles |
+|---|---|---|
+| bytes, 135 updates | 67.6 / 67.6 MiB | 39.6 / 40.2 MiB, all direct |
+| stalls over 16 ms | 4 / 2 | 1 / 0 |
+| staging memcpy in the profile | 16% | 0.6% |
+
+**What is left in a stall frame** (perf, rectangle build): `util_copy_box` under `glTexSubImage2D`
+(9.4%, the copy into the softpipe resource), `qt_memfill` (7.1%, clearing images), B.QS's own
+conversion in `uploadImage` (4.8%), and the kernel's `copy_from_user` into the ring (7.1%, the one
+copy that has to happen).  The first three are B.QS's.  Next: why so much is repainted and filled per
+frame (40 MiB for ten popup cycles is still ~300 KiB per update), then Bogdan's menu test with
+`BQS_STALL_MS=16`.
+
 ## Acceptance
 
 - No libinput lag or timer warning while opening and closing the menu, or

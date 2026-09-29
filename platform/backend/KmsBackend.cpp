@@ -89,6 +89,17 @@ KmsBackend::KmsBackend(Compositor *compositor, QObject *parent)
 
 KmsBackend::~KmsBackend()
 {
+    /*
+     * Input first, while the seat session it opened its devices through still
+     * exists: libinput closes every device from libinput_unref, through
+     * close_restricted, into SeatSession::closeDevice.  Both are children of
+     * this object, and ~QObject deletes children in creation order -- the
+     * session first -- so leaving it to Qt sent those calls into a freed
+     * session and B.QS crashed on every clean exit.
+     */
+    delete m_seat;
+    m_seat = nullptr;
+
     revokeDirect(nullptr);
     m_running = false;
     m_compositor->setDirectPresenter({});
@@ -118,6 +129,10 @@ KmsBackend::~KmsBackend()
             drmDropMaster(m_fd);
         ::close(m_fd);
     }
+
+    // The seat last, now that nothing holds a device through it.
+    delete m_session;
+    m_session = nullptr;
 }
 
 bool KmsBackend::start(const QString &devicePath, const QSize &requestedMode)

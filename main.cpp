@@ -9,10 +9,15 @@
 #include <QApplication>
 #include <QCommandLineParser>
 #include <QElapsedTimer>
+#include <QSocketNotifier>
 #include <QTimer>
 #include <QScreen>
 #include <QSurfaceFormat>
 #include <QtPlugin>
+
+#include <csignal>
+#include <fcntl.h>
+#include <unistd.h>
 
 Q_IMPORT_PLUGIN(BqsDmabufIntegrationPlugin)
 
@@ -33,6 +38,44 @@ namespace {
  * both bracket g_main_context_iteration(), which does the waiting and the
  * dispatching in one call.
  */
+int g_signalPipe[2] = {-1, -1};
+
+void onTerminationSignal(int signo)
+{
+    const unsigned char byte = static_cast<unsigned char>(signo);
+    // Async-signal-safe; a full pipe only drops a duplicate.
+    [[maybe_unused]] const ssize_t written = ::write(g_signalPipe[1], &byte, 1);
+}
+
+/*!
+ * Quit cleanly on SIGTERM, SIGINT and SIGHUP instead of dying where the
+ * default action leaves B.QS: the event loop returns, every destructor runs
+ * (the KMS backend gives the display back) and the GL stack's exit report is
+ * printed.  The handler only writes to a pipe the main loop watches -- the
+ * pattern Qt documents for Unix signals.  Nothing is blocked, so the clients
+ * B.QS starts inherit no signal mask, and SA_RESETHAND makes a second signal
+ * take the default action, so a wedged compositor still stops.
+ */
+void installQuitOnSignal(QObject *parent)
+{
+    if (::pipe2(g_signalPipe, O_CLOEXEC | O_NONBLOCK) != 0)
+        return;
+    auto *notifier = new QSocketNotifier(g_signalPipe[0], QSocketNotifier::Read, parent);
+    QObject::connect(notifier, &QSocketNotifier::activated, notifier, [] {
+        unsigned char signo = 0;
+        while (::read(g_signalPipe[0], &signo, 1) == 1)
+            qWarning("B.QS: signal %d, quitting", signo);
+        QCoreApplication::quit();
+    });
+
+    struct sigaction action = {};
+    action.sa_handler = onTerminationSignal;
+    sigemptyset(&action.sa_mask);
+    action.sa_flags = SA_RESTART | SA_RESETHAND;
+    for (const int signo : {SIGTERM, SIGINT, SIGHUP})
+        sigaction(signo, &action, nullptr);
+}
+
 void installStallWatch(QObject *parent)
 {
     const int thresholdMs = qEnvironmentVariableIntValue("BQS_STALL_MS");
@@ -130,6 +173,7 @@ int main(int argc, char *argv[])
     QCoreApplication::setApplicationName(QStringLiteral("B.QS"));
     QCoreApplication::setApplicationVersion(QStringLiteral("0.1.0"));
     bqs::shell::configureApplicationIconTheme();
+    installQuitOnSignal(&app);
     installStallWatch(&app);
 
     QCommandLineParser parser;

@@ -169,6 +169,48 @@ copy that has to happen).  The first three are B.QS's.  Next: why so much is rep
 frame (40 MiB for ten popup cycles is still ~300 KiB per update), then Bogdan's menu test with
 `BQS_STALL_MS=16`.
 
+## Third round — 2026-09-29: the shell repainted and re-uploaded whole
+
+Where the ~300 KiB per update went, from a trace of every `uploadImage` in the ten-popup run:
+
+| texture | uploads | each | total |
+|---|---|---|---|
+| Deskbar layer, 136x1080 | 49 | 574 KiB, whole | 27.5 MiB |
+| the test client, 200x200 | 88 | 156 KiB | 13.4 MiB |
+| the popup, 100x60 | 10 | 23 KiB | 0.2 MiB |
+
+The client's share is its own: 88 commits, each damaging its whole surface.  The Deskbar's was B.QS's:
+any `update()` in it (the system monitor, the clock) made `ShellWidget::backingImage()` fill the
+whole 136x1080 image, re-render every widget, upload all of it, and damage the whole strip of the
+output.
+
+`ShellWidget` now takes its damage from Qt itself.  While Qt handles the layer's UpdateRequest it
+repaints its own backing store, and every widget it repaints gets a paint event carrying the region;
+an application event filter collects those (a per-widget filter misses a scroll area's viewport,
+whose paint events `QAbstractScrollArea`'s own filter consumes).  Only that region is filled,
+re-rendered, uploaded and reported as output damage.  Qt changes its backing store without a paint
+event in exactly two places, the blits for moved and scrolled opaque widgets, so B.QS sets
+`QT_NO_FAST_MOVE`/`QT_NO_FAST_SCROLL` for itself (not for clients).  `tst_shellservices
+shellLayerDamage` compares each incremental image with a whole render through text, move, scroll
+area, list view, hide, show, delete, add and resize; without the two switches it fails at the move,
+as predicted.  `BQS_VERIFY_SHELL_DAMAGE=1` makes B.QS do that comparison on every incremental render
+and warn: zero misses on the Blade (ten-popup run) and nested (menu, search, hover, audio manager,
+tabs, tooltip, a client's Deskbar row, the clock ticking).
+
+Interleaved on the Blade, same run, before / after:
+
+| | before | after |
+|---|---|---|
+| bytes uploaded, 135 updates | 40.2 / 40.2 MiB | 15.6 / 15.6 MiB |
+| stalls over 16 ms | 1 / 1 (28, 27 ms) | 1 / 0 (28 ms) |
+| B.QS samples (perf, same run) | 531 | 410 |
+| of them `backingImage` | 67 | 11 |
+| of them `drawImage` (the upload) | 41 | 2 |
+| of them `qt_memfill` | 34 | 1 |
+
+What remains is the client's own traffic: `syncSurface` converting XRGB8888 (kept deliberately, see
+`uploadImage`) and Mesa's copy into the softpipe resource.
+
 ## Acceptance
 
 - No libinput lag or timer warning while opening and closing the menu, or

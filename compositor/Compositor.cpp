@@ -631,7 +631,8 @@ void Compositor::render(Gl13Renderer *renderer, const QSize &logicalSize, qreal 
     for (const shell::Shell::Layer &layer : layers) {
         const QImage &backingImage = layer.widget->backingImage(devicePixelRatio);
         const quint64 revision = layer.widget->revision();
-        renderer->drawImage(layer.widget, backingImage, revision, layer.geometry);
+        renderer->drawImage(layer.widget, backingImage, revision, layer.geometry,
+                            layer.widget->revisionDamage());
     }
 
     renderer->endFrame();

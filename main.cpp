@@ -1,6 +1,7 @@
 #include "compositor/Compositor.hpp"
 #include "platform/backend/KmsBackend.hpp"
 #include "platform/backend/NestedWindow.hpp"
+#include "shell/ShellWidget.hpp"
 #include "shell/applications/ApplicationIcon.hpp"
 #ifdef BQS_HAVE_STYLE
 #  include <bqs/style/BQSStyle.hpp>
@@ -152,6 +153,8 @@ QSize nestedOutputSize(const QSize &requested)
 int main(int argc, char *argv[])
 {
     qputenv("XDG_CURRENT_DESKTOP", "BQS");
+    // Before any widget exists: Qt reads these switches once, on first use.
+    bqs::shell::ShellWidget::disableBackingStoreBlits();
 
     QSurfaceFormat format;
     format.setRenderableType(QSurfaceFormat::OpenGL);

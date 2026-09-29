@@ -1,5 +1,6 @@
 #include "shell/Session.hpp"
 
+#include "shell/ShellWidget.hpp"
 #include "shell/applications/ApplicationLauncher.hpp"
 #include "shell/applications/ApplicationRegistry.hpp"
 
@@ -38,6 +39,8 @@ Session::Session(const QString &waylandSocket, QObject *parent)
     // The host's X display is never inherited: a B.QS session has its own, from
     // XWayland, and it is set once XWayland reports it.
     m_environment.remove(QStringLiteral("DISPLAY"));
+    // The shell's own repaint switches are not the clients' business.
+    ShellWidget::restoreClientEnvironment(m_environment);
 
     m_applicationRegistry = new ApplicationRegistry(this);
     m_applicationLauncher = new ApplicationLauncher(this);

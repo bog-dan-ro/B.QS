@@ -230,14 +230,16 @@ void Gl13Renderer::drawSolidRect(const QRect &rect, const QColor &color)
     }
 }
 
-void Gl13Renderer::drawImage(const void *key, const QImage &image, quint64 revision, const QRect &rect)
+void Gl13Renderer::drawImage(const void *key, const QImage &image, quint64 revision, const QRect &rect,
+                             const QRegion &revisionDamage)
 {
     if (!m_initialized || rect.isEmpty() || image.isNull())
         return;
 
     Texture &texture = textureFor(key);
     if (!texture.ready || texture.revision != revision) {
-        uploadImage(texture, image, true, QRegion());
+        const bool follows = texture.ready && texture.revision + 1 == revision;
+        uploadImage(texture, image, true, follows ? revisionDamage : QRegion());
         texture.revision = revision;
     }
 

@@ -86,8 +86,13 @@ public:
     /*!
      * Draw a cached image. \a key identifies the cache entry and \a revision
      * tells the renderer when the pixels behind that key changed.
+     *
+     * \a revisionDamage, in image pixels, is what changed from revision - 1;
+     * when the cache holds exactly that revision only those pixels are
+     * uploaded. Empty means unknown, and the image is uploaded whole.
      */
-    void drawImage(const void *key, const QImage &image, quint64 revision, const QRect &rect);
+    void drawImage(const void *key, const QImage &image, quint64 revision, const QRect &rect,
+                   const QRegion &revisionDamage = QRegion());
 
     //! Latch the client's newest buffer and upload its damage. Once per frame.
     void syncSurface(SurfaceView *view);

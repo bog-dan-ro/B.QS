@@ -44,18 +44,24 @@ Shell::Shell(wm::WindowManager *windowManager, const QString &waylandSocket, QOb
     m_audioManager = new AudioManagerView(audio::AudioService::instance());
     m_audioManager->hide();
 
-    connect(m_deskbar, &ShellWidget::damaged, this, [this] { addDamage(QRegion(m_deskbarGeometry)); });
-    connect(m_menu, &ShellWidget::damaged, this, [this] {
+    // A layer reports damage in its own coordinates.
+    const auto onOutput = [](const QRegion &region, const QRect &geometry) {
+        return region.translated(geometry.topLeft()) & QRegion(geometry);
+    };
+    connect(m_deskbar, &ShellWidget::damaged, this, [this, onOutput](const QRegion &region) {
+        addDamage(onOutput(region, m_deskbarGeometry));
+    });
+    connect(m_menu, &ShellWidget::damaged, this, [this, onOutput](const QRegion &region) {
         if (m_menuVisible)
-            addDamage(QRegion(m_menuGeometry));
+            addDamage(onOutput(region, m_menuGeometry));
     });
-    connect(m_toolTip, &ShellWidget::damaged, this, [this] {
+    connect(m_toolTip, &ShellWidget::damaged, this, [this, onOutput](const QRegion &region) {
         if (m_toolTipVisible)
-            addDamage(QRegion(m_toolTipGeometry));
+            addDamage(onOutput(region, m_toolTipGeometry));
     });
-    connect(m_audioManager, &ShellWidget::damaged, this, [this] {
+    connect(m_audioManager, &ShellWidget::damaged, this, [this, onOutput](const QRegion &region) {
         if (m_audioManagerVisible)
-            addDamage(QRegion(m_audioManagerGeometry));
+            addDamage(onOutput(region, m_audioManagerGeometry));
     });
     connect(m_deskbar, &Deskbar::logoClicked, this, [this] {
         if (m_menuVisible) {

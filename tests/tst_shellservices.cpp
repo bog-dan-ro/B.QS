@@ -6,6 +6,8 @@
 #include "shell/applications/DesktopEntry.hpp"
 #include "shell/applications/DesktopMenu.hpp"
 #include "shell/MenuView.hpp"
+#include "shell/Session.hpp"
+#include "shell/ShellWidget.hpp"
 #include "shell/menu/LauncherDelegates.hpp"
 #include "shell/deskbar/Deskbar.hpp"
 #include "shell/audio/AudioBackend.hpp"
@@ -41,12 +43,16 @@
 #include <QDir>
 #include <QFile>
 #include <QLabel>
+#include <QListView>
 #include <QPainter>
 #include <QPushButton>
 #include <QRadioButton>
+#include <QScrollArea>
+#include <QScrollBar>
 #include <QSettings>
 #include <QSignalSpy>
 #include <QSlider>
+#include <QStringListModel>
 #include <QTemporaryDir>
 #include <QTest>
 #include <QTextStream>
@@ -240,6 +246,7 @@ private Q_SLOTS:
     void statusPixmapByteOrder();
     void watcherLifecycle();
     void deskbarHierarchy();
+    void shellLayerDamage();
     void menuIcons();
     void applicationIcons();
     void trayKnobbles();
@@ -279,6 +286,8 @@ void ShellServicesTest::initTestCase()
     m_tempSettingsDir = std::make_unique<QTemporaryDir>();
     QVERIFY(m_tempSettingsDir->isValid());
     qputenv("BQS_SETTINGS_FILE", m_tempSettingsDir->filePath(QStringLiteral("test_settings.ini")).toUtf8());
+    // What main() does, before the first widget exists.
+    ShellWidget::disableBackingStoreBlits();
 }
 
 void ShellServicesTest::cleanupTestCase()
@@ -533,6 +542,134 @@ void ShellServicesTest::deskbarHierarchy()
     const QImage emptyImage = deskbar.backingImage(1.0);
     QVERIFY(deskbar.revision() > populatedRevision);
     QVERIFY(emptyImage != image);
+}
+
+namespace {
+
+class OpaqueLayer final : public ShellWidget
+{
+protected:
+    void paintEvent(QPaintEvent *event) override
+    {
+        QPainter painter(this);
+        painter.fillRect(event->rect(), QColor(40, 90, 150));
+    }
+};
+
+//! The layer rendered whole, the way backingImage() rendered it before it tracked damage.
+QImage wholeLayer(ShellWidget &layer)
+{
+    QImage image(layer.size(), QImage::Format_RGBA8888_Premultiplied);
+    image.fill(Qt::transparent);
+    layer.render(&image, QPoint(), QRegion(), QWidget::DrawChildren);
+    return image;
+}
+
+} // namespace
+
+void ShellServicesTest::shellLayerDamage()
+{
+    OpaqueLayer layer;
+    layer.resize(300, 400);
+    auto *label = new QLabel(QStringLiteral("before"), &layer);
+    label->setGeometry(10, 10, 200, 20);
+    auto *box = new QWidget(&layer);
+    box->setAutoFillBackground(true);
+    QPalette boxPalette = box->palette();
+    boxPalette.setColor(QPalette::Window, QColor(200, 60, 30));
+    box->setPalette(boxPalette);
+    box->setGeometry(10, 40, 40, 40);
+    // A scroll area moves its contents widget; a list view scrolls its viewport,
+    // whose paint events QAbstractScrollArea's own filter consumes. Both are
+    // opaque, which is when Qt would blit instead of repainting.
+    auto *scroll = new QScrollArea(&layer);
+    scroll->setGeometry(10, 100, 130, 120);
+    auto *contents = new QWidget;
+    contents->resize(100, 600);
+    for (int row = 0; row < 30; ++row)
+        (new QLabel(QStringLiteral("row %1").arg(row), contents))->setGeometry(0, row * 20, 100, 20);
+    scroll->setWidget(contents);
+    auto *list = new QListView(&layer);
+    list->setGeometry(150, 100, 130, 120);
+    QStringList rows;
+    for (int row = 0; row < 40; ++row)
+        rows.append(QStringLiteral("item %1").arg(row));
+    auto *model = new QStringListModel(rows, list);
+    list->setModel(model);
+    layer.show();
+    QCoreApplication::processEvents();
+
+    // Every step is checked against a whole render. That render sends paint
+    // events too, so the layer counts it as damage; the second backingImage()
+    // clears it before the next step.
+    const auto step = [&layer](const char *what, bool partial) {
+        // Showing a child posts an UpdateLater, which posts the UpdateRequest
+        // that repaints it: each takes a turn of the event loop.
+        for (int turn = 0; turn < 4; ++turn)
+            QCoreApplication::processEvents();
+        const quint64 before = layer.revision();
+        const QImage incremental = layer.backingImage(1.0).copy();
+        const QRegion damage = layer.revisionDamage();
+        const QImage expected = wholeLayer(layer);
+        layer.backingImage(1.0);
+        if (incremental != expected) {
+            QRect wrong;
+            for (int y = 0; y < expected.height(); ++y)
+                for (int x = 0; x < expected.width(); ++x)
+                    if (incremental.pixel(x, y) != expected.pixel(x, y))
+                        wrong |= QRect(x, y, 1, 1);
+            QString damageText;
+            QDebug(&damageText) << damage << wrong;
+            return QStringLiteral("%1: the layer differs from a whole render %2").arg(QLatin1String(what), damageText);
+        }
+        if (layer.revision() == before)
+            return QStringLiteral("%1: no new revision").arg(QLatin1String(what));
+        if (partial && damage.boundingRect() == QRect(QPoint(0, 0), layer.size()))
+            return QStringLiteral("%1: re-rendered whole").arg(QLatin1String(what));
+        return QString();
+    };
+    QCOMPARE(step("show", false), QString());
+
+    label->setText(QStringLiteral("after"));
+    QCOMPARE(step("text", true), QString());
+
+    box->move(60, 40);
+    QCOMPARE(step("move", true), QString());
+
+    scroll->verticalScrollBar()->setValue(90);
+    QCOMPARE(step("scroll area", true), QString());
+
+    list->verticalScrollBar()->setValue(7);
+    QCOMPARE(step("list view", true), QString());
+
+    box->hide();
+    QCOMPARE(step("hide", true), QString());
+
+    box->show();
+    QCOMPARE(step("show child", true), QString());
+
+    delete label;
+    QCOMPARE(step("delete", true), QString());
+
+    // Opaque, so Qt repaints it without its parent: the damage can only come
+    // from the new child's own paint event.
+    auto *added = new QLabel(QStringLiteral("added"), &layer);
+    added->setAutoFillBackground(true);
+    added->setGeometry(10, 300, 200, 20);
+    added->show();
+    QCOMPARE(step("add", true), QString());
+
+    added->setText(QStringLiteral("added and changed"));
+    QCOMPARE(step("text of an added child", true), QString());
+
+    layer.resize(280, 380);
+    QCOMPARE(step("resize", false), QString());
+
+    // The switches are the shell's; a launched client scrolls the fast way.
+    QCOMPARE(qgetenv("QT_NO_FAST_MOVE"), QByteArray("1"));
+    const Session session(QStringLiteral("wayland-bqs-test"));
+    QVERIFY(!session.environment().contains(QStringLiteral("QT_NO_FAST_MOVE")));
+    QVERIFY(!session.environment().contains(QStringLiteral("QT_NO_FAST_SCROLL")));
 }
 
 void ShellServicesTest::menuIcons()

@@ -253,6 +253,7 @@ private Q_SLOTS:
     void windowMappingLifecycle();
     void windowUnmapDamagesPaintedDecoration();
     void surfaceViewAccumulatesCommitDamage();
+    void surfaceViewViewportScale();
     void rgba8888ConversionMatchesQt();
     void minimizedWindowLifecycle();
     void modalDialogStacking();
@@ -863,6 +864,23 @@ void ShellServicesTest::surfaceViewAccumulatesCommitDamage()
     view.bufferCommitted(QWaylandBufferRef(), QRegion(later));
     QVERIFY(view.advance());
     QCOMPARE(view.currentDamage(), QRegion(later));
+}
+
+void ShellServicesTest::surfaceViewViewportScale()
+{
+    using bqs::SurfaceView;
+    const QSize buffer(1280, 1024);
+    const QRectF whole(0, 0, 1280, 1024);
+    // No viewport: the damage is trustworthy.
+    QVERIFY(!SurfaceView::isViewportScaled(buffer, 1, whole, QSize(1280, 1024)));
+    // An integer buffer scale QtWayland transforms itself.
+    QVERIFY(!SurfaceView::isViewportScaled(buffer, 2, QRectF(0, 0, 640, 512), QSize(640, 512)));
+    // SDL's emulated mode: scaled to the output, with or without the aspect.
+    QVERIFY(SurfaceView::isViewportScaled(buffer, 1, whole, QSize(1920, 1080)));
+    QVERIFY(SurfaceView::isViewportScaled(buffer, 1, whole, QSize(1350, 1080)));
+    // A crop is a viewport too.
+    QVERIFY(SurfaceView::isViewportScaled(buffer, 1, QRectF(0, 0, 640, 480), QSize(640, 480)));
+    QVERIFY(!SurfaceView::isViewportScaled(QSize(), 1, whole, QSize(1920, 1080)));
 }
 
 void ShellServicesTest::minimizedWindowLifecycle()

@@ -57,6 +57,21 @@ QPoint SurfaceView::mapToSurface(const QPoint &outputPosition) const
     return outputPosition - m_windowPosition + windowOffset();
 }
 
+bool SurfaceView::isViewportScaled() const
+{
+    const QWaylandSurface *s = surface();
+    return s && isViewportScaled(s->bufferSize(), s->bufferScale(), s->sourceGeometry(), s->destinationSize());
+}
+
+bool SurfaceView::isViewportScaled(const QSize &bufferSize, int bufferScale, const QRectF &source,
+                                   const QSize &destination)
+{
+    if (bufferSize.isEmpty() || bufferScale < 1)
+        return false;
+    const QSizeF surfaceSize = QSizeF(bufferSize) / bufferScale;
+    return source != QRectF(QPointF(0, 0), surfaceSize) || QSizeF(destination) != surfaceSize;
+}
+
 bool SurfaceView::hasContent() const
 {
     return surface() && surface()->hasContent() && !surface()->destinationSize().isEmpty();

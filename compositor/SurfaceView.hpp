@@ -40,6 +40,18 @@ public:
     QPoint mapToSurface(const QPoint &outputPosition) const;
     bool hasContent() const;
     /*!
+     * True when wp_viewport scales or crops the surface.
+     *
+     * The surface's damage cannot be trusted then.  QtWayland treats buffer
+     * damage at buffer scale 1 as already in surface coordinates
+     * (QWaylandSurfacePrivate's commit; QTBUG-85461), so a 1280x1024 buffer
+     * shown at 1350x1080 reports damage that misses the right and bottom of
+     * what changed.
+     */
+    bool isViewportScaled() const;
+    static bool isViewportScaled(const QSize &bufferSize, int bufferScale, const QRectF &source,
+                                 const QSize &destination);
+    /*!
      * True when the client declared the whole surface opaque with
      * wl_surface.set_opaque_region (QWaylandSurface::isOpaque, Qt 6.4).
      *

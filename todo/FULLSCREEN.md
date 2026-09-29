@@ -51,3 +51,21 @@ the output, centred on black.  A 50 ms screenshot burst of Quake III starting at
 1024x768: desktop and Deskbar until the game maps, then its first frame centred
 unscaled on black (x 448-1464), then the aspect-scaled frame (x 240-1672);
 the Deskbar never shows over it.
+
+## 4. A scaled fullscreen game was never fully repainted — B.QS trusted QtWayland's damage
+
+Found on the Blade while checking the above, with Bogdan watching the monitor: Quake III at
+1280x1024, scaled by SDL's viewport (stretch or aspect), showed bands of stale frames with
+vertical streaks and a green strip at the right, on the installed 0.2.3 as much as on the new
+build (so not caused by the centring).  `BQS_FULL_REPAINT=1` made it correct.
+
+QtWayland's commit treats buffer damage at buffer scale 1 as already in surface coordinates
+(`QWaylandSurfacePrivate`, QTBUG-85461), which it is not once wp_viewport scales: a 1280x1024
+buffer shown at 1350x1080 reported damage covering 1280x1024 of it, and with a buffer age of 3
+the rest mixed older frames.  `Window::takeDamage` now damages the whole window when
+`SurfaceView::isViewportScaled()`.  Bogdan: "slow but looks okay" (the slowness is the >1024-wide
+CPU path, `findings/.../wide-window copy stopgap`).
+
+Seen once on the way and still open: the game's own DRAW rejected by the kernel at 1280x1024
+(`entry 59/60 type 6 ... hdr 0x400006 (-22); target valid 1 1280x1024 extent 0x3ff0000`).
+

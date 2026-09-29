@@ -449,10 +449,13 @@ QRegion Window::takeDamage()
     QRegion result = m_frameDamage;
     const QRegion clientRegion(clientRect());
 
-    if (!m_contentDamage.isEmpty())
+    if (!m_contentDamage.isEmpty() && !m_view->isViewportScaled())
         result |= m_contentDamage.translated(surfaceOrigin()) & clientRegion;
-    else if (m_committed)
-        // A commit that reported no damage still has to reach the screen.
+    else if (m_committed || !m_contentDamage.isEmpty())
+        // A commit that reported no damage still has to reach the screen, and
+        // a viewport-scaled surface's damage is in the wrong coordinates (see
+        // SurfaceView::isViewportScaled): a game scaled to the output then
+        // repainted only part of it, and the rest of the frame was stale.
         result |= clientRegion;
 
     m_frameDamage = QRegion();

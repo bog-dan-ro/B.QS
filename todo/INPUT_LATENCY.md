@@ -65,10 +65,15 @@ architecture and the timing, not yet measured.
 3. **Take input off the main thread regardless.**  Read libinput in its own
    thread and queue the events to the main thread.  libinput then always
    dispatches promptly and its debounce timers run on time.  Keyboard and
-   focus logic stays on the main thread.  The pointer still waits for a
-   composited frame: B.QS draws it into the scene, and the cursor plane is
-   unused (`crtc=(null)`, `fb=0` in the DRM state on 2026-09-28).  Moving it
-   to the cursor plane would decouple it too; that is a separate step.
+   focus logic stays on the main thread.  (This used to say the pointer is
+   drawn into the scene with the cursor plane unused, from a DRM state reading
+   of `crtc=(null)`, `fb=0` on 2026-09-28.  Wrong: `KmsBackend::updateCursor`
+   has driven the plane since 6a2eec1, and with B.QS up on 2026-09-29 the state
+   read `crtc=crtc-0 fb=39 crtc-pos=32x32+957+537`.  The plane is off only
+   while a client hides the pointer, which is likely what that reading caught.
+   Pointer motion requests no frame (`Compositor::handleMouseMove` renders
+   only for a toplevel drag); that part is read from the code, not measured,
+   because the Blade kernel has no `CONFIG_INPUT_UINPUT` to drive a pointer.)
 
 ## First measurement — 2026-09-28
 

@@ -96,6 +96,10 @@ public:
      * While the user drags a border the frame already has its new geometry but
      * the client may still be painting the previous size, so the stale buffer is
      * pinned to the edges the drag is not moving.
+     *
+     * A fullscreen surface smaller than the output is centred on it, which is
+     * what xdg_toplevel.set_fullscreen asks of the compositor; the compositor
+     * fills the rest.
      */
     QRect presentationRect() const;
     //! Output position of the committed surface's origin.
@@ -138,6 +142,8 @@ Q_SIGNALS:
 private:
     void adoptCommittedSize();
     void invalidateTab();
+    //! Put the view, which input and popups follow, where the surface is shown.
+    void syncViewPosition();
 
     ShellSurface *m_shellSurface = nullptr;
     const deco::Decoration *m_decoration = nullptr;
@@ -150,6 +156,8 @@ private:
     // first and has to come back to the maximized frame, not to the geometry
     // maximising had already saved.
     QRect m_fullscreenRestoreRect;
+    //! Where the last syncViewPosition() found a fullscreen surface.
+    QRect m_fullscreenPresentation;
 
     bool m_active = false;
     bool m_placed = false;

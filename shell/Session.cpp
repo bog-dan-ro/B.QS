@@ -32,6 +32,13 @@ Session::Session(const QString &waylandSocket, QObject *parent)
 #endif
     m_environment.insert(QStringLiteral("GDK_BACKEND"), QStringLiteral("wayland"));
     m_environment.insert(QStringLiteral("SDL_VIDEODRIVER"), QStringLiteral("wayland"));
+    // SDL emulates a fullscreen video mode on Wayland by scaling its buffer
+    // with wp_viewport, and by default it stretches the mode over the output
+    // (GetModeScaleMethod() in SDL_waylandwindow.c): a 5:4 game fills a 16:9
+    // screen.  "aspect" makes it ask for the mode's own shape, which B.QS
+    // centres on a black fill.  A value the user set is kept.
+    if (!m_environment.contains(QStringLiteral("SDL_VIDEO_WAYLAND_MODE_SCALING")))
+        m_environment.insert(QStringLiteral("SDL_VIDEO_WAYLAND_MODE_SCALING"), QStringLiteral("aspect"));
     m_environment.insert(QStringLiteral("CLUTTER_BACKEND"), QStringLiteral("wayland"));
     // B.QS draws every frame itself and says so through xdg-decoration; this is
     // the belt and braces for Qt clients that predate the protocol.

@@ -432,11 +432,12 @@ void Compositor::render(Gl13Renderer *renderer, const QSize &logicalSize, qreal 
      * fill rate the game is competing for, and none of it reaches the screen.
      *
      * The proof has to be about pixels, not about the state flag: `opaque`
-     * means a buffer with no alpha channel, and `contains` means the presented
-     * rectangle really does cover the output.  A fullscreen window that has not
-     * committed a buffer that large yet -- the frame between the configure and
-     * the client catching up -- fails that test and takes the ordinary path, so
-     * the desktop still fills what the buffer does not.
+     * means a buffer with no alpha channel, and the window covers the output.
+     * A surface smaller than the output -- a mode with another aspect ratio, or
+     * the frame between the configure and the client catching up -- is centred
+     * and the rest is filled black, which xdg_toplevel.set_fullscreen asks for;
+     * that is known pixels too.  Taking the ordinary path for it instead showed
+     * the frame at the top left with the desktop and the Deskbar around it.
      */
     wm::Window *exclusive = nullptr;
     for (auto it = windows.crbegin(); it != windows.crend(); ++it) {
@@ -444,7 +445,7 @@ void Compositor::render(Gl13Renderer *renderer, const QSize &logicalSize, qreal 
         if (!window->view()->hasContent())
             continue;
         if (window->isFullscreen() && viewIsOpaque(window->view())
-            && (window->clientRect() & window->presentationRect()).contains(outputRect)) {
+            && window->clientRect().contains(outputRect)) {
             exclusive = window;
         } else if (window->isFullscreen() && !m_exclusiveRefused) {
             // A fullscreen window that does NOT get the output is the case
@@ -576,6 +577,10 @@ void Compositor::render(Gl13Renderer *renderer, const QSize &logicalSize, qreal 
                     << "- desktop, other windows and shell are not drawn";
         }
         renderer->setClip(exclusive->clientRect());
+        ColoredRectList border;
+        for (const QRect &rect : QRegion(exclusive->clientRect()) - QRegion(exclusive->presentationRect()))
+            border.append({ rect, Qt::black });
+        renderer->drawSolidRects(border);
         renderer->drawSurface(exclusive->view(),
                               QRect(exclusive->surfaceOrigin(),
                                     exclusive->view()->surface()->destinationSize()),
@@ -609,10 +614,12 @@ void Compositor::render(Gl13Renderer *renderer, const QSize &logicalSize, qreal 
 
         // While a drag resizes the frame ahead of the client, the part of the
         // new client area the old buffer does not reach shows the frame colour.
+        // A fullscreen one is centred on a black fill instead.
         const QRect presentation = window->presentationRect();
         if (presentation != clientRect) {
+            const QColor fill = window->isFullscreen() ? QColor(Qt::black) : deco::Decoration::baseColor();
             for (const QRect &gap : QRegion(clientRect).subtracted(QRegion(presentation)))
-                renderer->drawSolidRect(gap, deco::Decoration::baseColor());
+                renderer->drawSolidRect(gap, fill);
         }
 
         renderer->setClip(clientRect);

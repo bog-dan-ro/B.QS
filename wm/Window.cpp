@@ -79,8 +79,7 @@ void Window::setPosition(const QPoint &position)
 
     const QRect previousFrame = frameRect();
     m_position = position;
-    m_view->setWindowPosition(position);
-    m_shellSurface->setWindowPosition(position);
+    syncViewPosition();
     m_frameDamage |= QRegion(previousFrame) | QRegion(frameRect());
     emit damaged();
 }
@@ -235,6 +234,7 @@ void Window::setFullscreen(bool fullscreen, const QRect &outputRect)
     // client rectangle happens not to move.
     m_frameDamage |= QRegion(previousFrame) | QRegion(frameRect());
     invalidateTab();
+    syncViewPosition();
     // A client that is already at the output size gets no new size in the
     // configure, and would then never be told it is fullscreen.
     m_shellSurface->forceNextConfigure();
@@ -276,7 +276,12 @@ void Window::setInteractive(bool interactive, Qt::Edges resizeEdges)
 QRect Window::presentationRect() const
 {
     QRect rect(m_position, committedSize());
-    if (m_interactive) {
+    if (m_fullscreen) {
+        // Centred where it is smaller than the output.  A buffer larger than
+        // the output breaks the protocol; it stays at the corner, clipped.
+        const QSize room = m_size - rect.size();
+        rect.translate(qMax(0, room.width() / 2), qMax(0, room.height() / 2));
+    } else if (m_interactive) {
         const QRect target = clientRect();
         if (m_resizeEdges & Qt::LeftEdge)
             rect.moveRight(target.right());
@@ -421,7 +426,22 @@ void Window::adoptCommittedSize()
         invalidateTab();
         m_frameDamage |= QRegion(previousFrame) | QRegion(frameRect());
     }
+    // A fullscreen buffer of a new size moves the centred surface.
+    syncViewPosition();
     emit damaged();
+}
+
+void Window::syncViewPosition()
+{
+    const QRect presentation = m_fullscreen ? presentationRect() : QRect();
+    const QPoint position = m_fullscreen ? presentation.topLeft() : m_position;
+    m_view->setWindowPosition(position);
+    m_shellSurface->setWindowPosition(position);
+    if (presentation != m_fullscreenPresentation) {
+        // The border fill around the surface changes with it.
+        m_fullscreenPresentation = presentation;
+        m_frameDamage |= QRegion(clientRect());
+    }
 }
 
 QRegion Window::takeDamage()

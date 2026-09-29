@@ -3,28 +3,51 @@
 Found on the Blade on 2026-09-28, while Bogdan was changing Quake III /
 Team Arena resolutions under B.QS at 1920x1080 (composited, no scanout lease).
 Evidence: `findings/phase7_dri/manual_team_arena_session_2026-09-28.md` in the
-parent repository.
+parent repository.  All three were reproduced and fixed on 2026-09-29, nested
+(Xephyr :7 at 1920x1080, host SDL 3.4.16 through sdl2-compat 2.32.72, which
+is the same stack the Blade's games use).
 
-## 1. Non-16:9 modes are stretched
+## 1. Non-16:9 modes are stretched — SDL's default, and B.QS did not centre
 
-At 1280x1024 the game filled the 1920x1080 output with no bars: 5:4 stretched
-to 16:9, everything about 42% too wide.  xdg-shell's `set_fullscreen` says a
-surface smaller than the output is centred, with the rest filled.  B.QS should
-scale it keeping its aspect ratio, and put the bars around it.
+SDL emulates a fullscreen video mode on Wayland by giving the surface a
+`wp_viewport` destination, and without the `SDL_VIDEO_WAYLAND_MODE_SCALING`
+hint it asks for the whole output (`GetModeScaleMethod()` in
+`SDL_waylandwindow.c` returns STRETCH).  B.QS drew exactly what the client
+asked for.
 
-## 2. After one mode change the frame sat in a corner
+With `aspect`, SDL asks for the mode's own shape (1350x1080 for 1280x1024), and
+xdg_toplevel.set_fullscreen then says the compositor centres a surface that does
+not cover the output and fills the rest.  B.QS drew it at the top left instead.
 
-At 856x480 the live frame filled only the bottom-left 0.625 of the screen
-(1201 pixels wide, measured from two scanout grabs), and stale pixels from
-earlier modes filled the rest.  The arithmetic fits the buffer being scaled as
-if it were 1368x768, but that size never appears in the game's mode log, so
-where the size goes wrong is unknown.  Candidates: B.QS's surface-size
-tracking, SDL's mode emulation, or the EGL window size.  Next time, run the
-client with `WAYLAND_DEBUG=1` across the mode change and compare the attached
-buffer sizes with what B.QS draws.
+Fixed: `Session` gives clients `SDL_VIDEO_WAYLAND_MODE_SCALING=aspect` unless
+the user set it; `Window::presentationRect()` centres a fullscreen surface
+smaller than the output, the view (input, popups) follows it, and the
+compositor fills the rest black.  Quake III at 1280x1024: the frame spans
+x 286-1634 of 1920, black either side.
 
-## 3. Going fullscreen shows a small window first
+## 2. After one mode change the frame sat in a corner — the game, not B.QS
 
-For about a second, the client appears as a small borderless window at the top
-left, with the deskbar still visible, before it fills the screen.  Possibly
-the same size bookkeeping as item 2.
+SDL's emulated mode list has 1368x768, and `SDL_GetClosestFullscreenDisplayMode`
+prefers the closest aspect ratio: 1368/768 = 1.78125 is nearer 856/480 = 1.7833
+than 864x486's exact 16:9.  So ioquake3's `SDL_SetWindowDisplayMode(856x480)`
+got 1368x768, the drawable became 1368x768, and ioquake3 kept rendering
+`glConfig.vidWidth` x `vidHeight` = 856x480 into its bottom left (GL's origin),
+leaving the rest of the buffer undrawn — the "stale pixels from earlier modes".
+The `sdlmode` probe measured the frame at (0,406)-(1200,1078), Bogdan's 1201x675.
+
+Fixed in ioquake3, not here: `sparc64-fullscreen-actual-mode.patch` (Debian
+`debian/patches`, Gentoo `files/`, ebuild `-r2`) reads the mode back after
+`SDL_SetWindowDisplayMode` and renders at it ("Display mode 856x480 is not
+available, using 1368x768"); the frame then fills the screen.  Any SDL client
+that assumes it got the mode it asked for has the same bug.
+
+## 3. Going fullscreen showed a small window first — B.QS's exclusive test
+
+A fullscreen window got the output to itself only when its presented surface
+covered the output, so the frames before the client caught up (and every
+smaller mode) took the ordinary path: the surface at the top left, with the
+desktop and the Deskbar around it.  Now a fullscreen, opaque window always gets
+the output, centred on black.  A 50 ms screenshot burst of Quake III starting at
+1024x768: desktop and Deskbar until the game maps, then its first frame centred
+unscaled on black (x 448-1464), then the aspect-scaled frame (x 240-1672);
+the Deskbar never shows over it.

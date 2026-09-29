@@ -1888,12 +1888,22 @@ void ShellServicesTest::windowManagerFullscreenSignal()
     QVERIFY(manager.hasFullscreenWindow());
     QVERIFY(window->isFullscreen());
 
+    // The 320x200 surface is smaller than the output: centred on it, and
+    // input maps to where it is shown.
+    QCOMPARE(window->clientRect(), QRect(0, 0, 1024, 768));
+    QCOMPARE(window->presentationRect(), QRect(352, 284, 320, 200));
+    QCOMPARE(window->surfaceOrigin(), QPoint(352, 284));
+    QCOMPARE(window->view()->windowPosition(), QPoint(352, 284));
+    QCOMPARE(window->view()->mapToSurface(QPoint(362, 294)), QPoint(10, 10));
+
     // Leave fullscreen
     surface->requestFullscreen(false);
     QCOMPARE(fullscreenSpy.size(), 1);
     QCOMPARE(fullscreenSpy.takeFirst().at(0).toBool(), false);
     QVERIFY(!manager.hasFullscreenWindow());
     QVERIFY(!window->isFullscreen());
+    QCOMPARE(window->view()->windowPosition(), window->position());
+    QCOMPARE(window->presentationRect().topLeft(), window->position());
 
     // Enter fullscreen again, then minimize
     surface->requestFullscreen(true);

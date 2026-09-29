@@ -69,3 +69,7 @@ client wider than 1024 takes since the engine-copy stopgap, `docs/11-textures.md
 Seen once on the way and still open: the game's own DRAW rejected by the kernel at 1280x1024
 (`entry 59/60 type 6 ... hdr 0x400006 (-22); target valid 1 1280x1024 extent 0x3ff0000`).
 
+
+Accepted 2026-09-29 with B.QS 375979c and module d80619e: gate `fs2-20260929` (43 arms; the first
+run, `fs1`, failed only on the known `wcswapmisr` flake) and Piglit `fs1-20260929` (2089/0/0/161,
+0 changes against `shell2`).

@@ -211,6 +211,17 @@ Interleaved on the Blade, same run, before / after:
 What remains is the client's own traffic: `syncSurface` converting XRGB8888 (kept deliberately, see
 `uploadImage`) and Mesa's copy into the softpipe resource.
 
+The first gate (`shell1`) failed the blink detector: 15 A-X-A singletons under CPU load, against none
+in any earlier gate, reproduced 2/2 (old binary 0/0).  Grabbing both scanout images showed the
+Deskbar strip's row 44 at 165 in one and 164 in the other.  The image was exact
+(`BQS_VERIFY_SHELL_DAMAGE=1`) and whole-texture uploads (`WILDCAT_TEX_ROWS=0`) still flickered, so
+it was the compositing: a 1:1 image sampled GL_LINEAR gives a sharp edge a value one level apart
+under different scissors, and a partial repaint left the two buffers different.  Shell images are
+now sampled NEAREST at a whole device pixel ratio (d2f2b3e): 0/0 singletons.
+
+Accepted 2026-09-29 as `shell2-20260929` (gate 43 arms, blink detector 0 singletons in every phase;
+Piglit 2089/0/0/161, 0 changes against `rect2`).
+
 ## Acceptance
 
 - No libinput lag or timer warning while opening and closing the menu, or

@@ -35,6 +35,7 @@ Build-Depends: debhelper-compat (= 13),
                libxcb1-dev,
                libxcb-composite0-dev,
                libxcb-icccm4-dev,
+               libpulse-dev,
 Standards-Version: 4.7.2
 Rules-Requires-Root: no
 Homepage: https://licentia.eu/
@@ -43,7 +44,8 @@ Vcs-Git: https://licentia.eu/bqs.git
 Package: bqs
 Architecture: any
 Depends: ${shlibs:Depends}, ${misc:Depends}
-Recommends: xwayland
+Recommends: xwayland,
+            pipewire-pulse | pulseaudio
 Description: BeOS-inspired Wayland compositor and desktop shell
  B.QS is a Wayland server, window manager and desktop shell in one process,
  built for hardware that stops at OpenGL 1.3.  It reproduces the look and the

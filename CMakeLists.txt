@@ -47,6 +47,9 @@ pkg_check_modules(Libseat REQUIRED IMPORTED_TARGET libseat)
 pkg_check_modules(Xcb REQUIRED IMPORTED_TARGET xcb xcb-composite xcb-icccm)
 pkg_get_variable(WAYLAND_PROTOCOLS_DIR wayland-protocols pkgdatadir)
 pkg_check_modules(PulseAudio QUIET IMPORTED_TARGET libpulse libpulse-mainloop-glib)
+if(NOT TARGET PkgConfig::PulseAudio)
+    message(WARNING "PulseAudio client libraries (libpulse, libpulse-mainloop-glib) not found. B.QS will build with mock audio backend.")
+endif()
 
 qt_standard_project_setup(REQUIRES 6.10)
 

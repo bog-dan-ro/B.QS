@@ -159,6 +159,9 @@ of the resource:
 | stalls over 16 ms | 4 / 2 | 1 / 0 |
 | staging memcpy in the profile | 16% | 0.6% |
 
+Accepted 2026-09-29 as `rect2-20260929` (gate 43 arms, Piglit 2089/0/0/161, 0 changes; no B.QS
+segfault on any gate exit).
+
 **What is left in a stall frame** (perf, rectangle build): `util_copy_box` under `glTexSubImage2D`
 (9.4%, the copy into the softpipe resource), `qt_memfill` (7.1%, clearing images), B.QS's own
 conversion in `uploadImage` (4.8%), and the kernel's `copy_from_user` into the ring (7.1%, the one

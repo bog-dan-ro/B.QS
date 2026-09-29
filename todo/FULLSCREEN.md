@@ -63,8 +63,8 @@ QtWayland's commit treats buffer damage at buffer scale 1 as already in surface 
 (`QWaylandSurfacePrivate`, QTBUG-85461), which it is not once wp_viewport scales: a 1280x1024
 buffer shown at 1350x1080 reported damage covering 1280x1024 of it, and with a buffer age of 3
 the rest mixed older frames.  `Window::takeDamage` now damages the whole window when
-`SurfaceView::isViewportScaled()`.  Bogdan: "slow but looks okay" (the slowness is the >1024-wide
-CPU path, `findings/.../wide-window copy stopgap`).
+`SurfaceView::isViewportScaled()`.  Bogdan: "slow but looks okay" (the slowness is the CPU path every
+client wider than 1024 takes since the engine-copy stopgap, `docs/11-textures.md` section 11.14.6).
 
 Seen once on the way and still open: the game's own DRAW rejected by the kernel at 1280x1024
 (`entry 59/60 type 6 ... hdr 0x400006 (-22); target valid 1 1280x1024 extent 0x3ff0000`).

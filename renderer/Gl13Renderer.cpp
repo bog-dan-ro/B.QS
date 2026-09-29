@@ -5,6 +5,7 @@
 #include "compositor/SurfaceView.hpp"
 #include "platform/DmabufImport.hpp"
 
+#include <cmath>
 #include <QByteArray>
 #include <QDebug>
 #include <QImage>
@@ -236,10 +237,23 @@ void Gl13Renderer::drawImage(const void *key, const QImage &image, quint64 revis
     if (!m_initialized || rect.isEmpty() || image.isNull())
         return;
 
+    /*
+     * The image is rendered at the output's pixel size, so at a whole device
+     * pixel ratio it maps one texel to one pixel and is sampled NEAREST.
+     * Linear filtering changes nothing there in principle, but in practice the
+     * XVR-1200 then gives a sharp edge a value one level apart depending on
+     * the scissor it is drawn under: a layer repainted in part left its two
+     * scanout buffers different by one level along the Deskbar's row edges,
+     * and every swap between them was a visible change (the gate's blink
+     * detector).  Only a fractional ratio, where texels and pixels do not
+     * line up, needs the filter.
+     */
+    const qreal wholeRatio = std::round(m_devicePixelRatio);
+    const bool smooth = wholeRatio < 1.0 || !qFuzzyCompare(m_devicePixelRatio, wholeRatio);
     Texture &texture = textureFor(key);
-    if (!texture.ready || texture.revision != revision) {
-        const bool follows = texture.ready && texture.revision + 1 == revision;
-        uploadImage(texture, image, true, follows ? revisionDamage : QRegion());
+    if (!texture.ready || texture.revision != revision || texture.smooth != smooth) {
+        const bool follows = texture.ready && texture.smooth == smooth && texture.revision + 1 == revision;
+        uploadImage(texture, image, smooth, follows ? revisionDamage : QRegion());
         texture.revision = revision;
     }
 

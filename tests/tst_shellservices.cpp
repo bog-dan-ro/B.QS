@@ -7,6 +7,7 @@
 #include "shell/applications/DesktopMenu.hpp"
 #include "shell/MenuView.hpp"
 #include "shell/Session.hpp"
+#include "shell/Shell.hpp"
 #include "shell/ShellWidget.hpp"
 #include "shell/menu/LauncherDelegates.hpp"
 #include "shell/deskbar/Deskbar.hpp"
@@ -22,7 +23,12 @@
 #include "shell/deskbar/TrayWidget.hpp"
 #include "shell/deskbar/applets/AudioApplet.hpp"
 #include "shell/deskbar/applets/ClockApplet.hpp"
+#include "shell/deskbar/applets/DesktopNotificationApplet.hpp"
 #include "shell/deskbar/applets/SystemMonitorApplet.hpp"
+#include "shell/deskbar/NotificationManagerView.hpp"
+#include "shell/notifications/NotificationIcon.hpp"
+#include "shell/notifications/NotificationService.hpp"
+#include "shell/notifications/NotificationTypes.hpp"
 #include "shell/deskbar/status/StatusNotifierWidget.hpp"
 #include "shell/statusnotifier/DBusMenuModel.hpp"
 #include "shell/statusnotifier/StatusNotifierTypes.hpp"
@@ -277,6 +283,11 @@ private Q_SLOTS:
     void audioManagerViewInteraction();
     void audioAppletFullscreenPause();
     void popupMenuAlignmentAndSizing();
+    void notificationServiceAndSpec();
+    void notificationIconRendering();
+    void notificationAppletAnimationAndTray();
+    void notificationManagerViewInteraction();
+    void notificationDeskbarAndShellIntegration();
 
 private:
     std::unique_ptr<QTemporaryDir> m_tempSettingsDir;
@@ -2435,6 +2446,294 @@ void ShellServicesTest::popupMenuAlignmentAndSizing()
     const QImage &audioImg = menu.backingImage(1.0);
     QCOMPARE(audioImg.size(), audioMenuSize);
     QVERIFY(!audioImg.isNull());
+}
+
+void ShellServicesTest::notificationServiceAndSpec()
+{
+    using namespace bqs::notifications;
+
+    NotificationService service;
+    QTemporaryDir tempDir;
+    QVERIFY(tempDir.isValid());
+    QSettings settings(tempDir.filePath(QStringLiteral("bqs.ini")), QSettings::IniFormat);
+    service.setSettings(&settings);
+
+    QCOMPARE(service.doNotDisturb(), false);
+    service.setDoNotDisturb(true);
+    QCOMPARE(service.doNotDisturb(), true);
+    QCOMPARE(settings.value(QStringLiteral("Notifications/DoNotDisturb")).toBool(), true);
+    service.setDoNotDisturb(false);
+    QCOMPARE(service.doNotDisturb(), false);
+
+    QString name, vendor, version, spec;
+    service.GetServerInformation(name, vendor, version, spec);
+    QCOMPARE(name, QStringLiteral("B.QS Notification Server"));
+    QCOMPARE(vendor, QStringLiteral("B.QS"));
+    QCOMPARE(version, QStringLiteral("1.0"));
+    QCOMPARE(spec, QStringLiteral("1.2"));
+
+    const QStringList caps = service.GetCapabilities();
+    QVERIFY(caps.contains(QStringLiteral("body")));
+    QVERIFY(caps.contains(QStringLiteral("actions")));
+    QVERIFY(caps.contains(QStringLiteral("persistence")));
+
+    DesktopNotification notif1;
+    notif1.appName = QStringLiteral("Yakuake");
+    notif1.summary = QStringLiteral("Bell in xvr-1200 : codex");
+    notif1.body = QStringLiteral("Session Profile 1 finished");
+    notif1.actions = { { QStringLiteral("show"), QStringLiteral("Show session") } };
+
+    QSignalSpy addSpy(&service, &NotificationService::notificationAdded);
+    const uint32_t id1 = service.postNotification(notif1);
+    QVERIFY(id1 > 0);
+    QCOMPARE(addSpy.count(), 1);
+    QCOMPARE(service.count(), 1);
+    QCOMPARE(service.unreadCount(), 1);
+    QCOMPARE(service.notification(id1).appName, QStringLiteral("Yakuake"));
+    QCOMPARE(service.notification(id1).actions.size(), 1);
+    QCOMPARE(service.notification(id1).actions.first().text, QStringLiteral("Show session"));
+
+    const QStringList dbusActions = {
+        QStringLiteral("reply"), QStringLiteral("Reply"),
+        QStringLiteral("archive"), QStringLiteral("Archive")
+    };
+    QVariantMap hints;
+    hints.insert(QStringLiteral("urgency"), 2);
+    const uint32_t id2 = service.Notify(QStringLiteral("Mail"), 0, QStringLiteral("mail-unread"),
+                                        QStringLiteral("New Email"), QStringLiteral("2 new messages"),
+                                        dbusActions, hints, 5000);
+    QVERIFY(id2 > id1);
+    QCOMPARE(service.count(), 2);
+    QCOMPARE(service.unreadCount(), 2);
+
+    DesktopNotification notif2 = service.notification(id2);
+    QCOMPARE(notif2.urgency(), Urgency::Critical);
+    QCOMPARE(notif2.actions.size(), 2);
+    QCOMPARE(notif2.actions.at(1).key, QStringLiteral("archive"));
+
+    QSignalSpy updateSpy(&service, &NotificationService::notificationUpdated);
+    const uint32_t replacedId = service.Notify(QStringLiteral("Mail"), id2, QStringLiteral("mail-unread"),
+                                              QStringLiteral("Updated Email"), QStringLiteral("3 new messages"),
+                                              dbusActions, hints, 5000);
+    QCOMPARE(replacedId, id2);
+    QCOMPARE(updateSpy.count(), 1);
+    QCOMPARE(service.count(), 2);
+    QCOMPARE(service.notification(id2).summary, QStringLiteral("Updated Email"));
+
+    QSignalSpy actionSpy(&service, &NotificationService::actionInvoked);
+    QSignalSpy closeSpy(&service, &NotificationService::notificationClosed);
+    service.invokeAction(id2, QStringLiteral("reply"));
+    QCOMPARE(actionSpy.count(), 1);
+    QCOMPARE(actionSpy.first().at(0).toUInt(), id2);
+    QCOMPARE(actionSpy.first().at(1).toString(), QStringLiteral("reply"));
+    QCOMPARE(closeSpy.count(), 1);
+    QCOMPARE(service.count(), 1);
+
+    service.closeNotification(id1, CloseReason::DismissedByUser);
+    QCOMPARE(service.count(), 0);
+    QCOMPARE(service.unreadCount(), 0);
+
+    service.Notify(QStringLiteral("App1"), 0, {}, QStringLiteral("S1"), QStringLiteral("B1"), {}, {}, -1);
+    service.Notify(QStringLiteral("App2"), 0, {}, QStringLiteral("S2"), QStringLiteral("B2"), {}, {}, -1);
+    QCOMPARE(service.count(), 2);
+    QSignalSpy clearSpy(&service, &NotificationService::notificationsCleared);
+    service.clearAll();
+    QCOMPARE(service.count(), 0);
+    QCOMPARE(clearSpy.count(), 1);
+}
+
+void ShellServicesTest::notificationIconRendering()
+{
+    using namespace bqs::notifications;
+
+    const QPixmap pxIdle = NotificationIcon::bellPixmap(false, 0.0, false, 20);
+    QCOMPARE(pxIdle.size(), QSize(20, 20));
+    QVERIFY(!pxIdle.isNull());
+
+    const QPixmap pxUnread = NotificationIcon::bellPixmap(false, 0.0, true, 20);
+    QCOMPARE(pxUnread.size(), QSize(20, 20));
+    QVERIFY(!pxUnread.isNull());
+
+    const QPixmap pxRinging = NotificationIcon::bellPixmap(false, 0.3, false, 20);
+    QCOMPARE(pxRinging.size(), QSize(20, 20));
+    QVERIFY(!pxRinging.isNull());
+
+    const QPixmap pxDnd = NotificationIcon::bellPixmap(true, 0.0, false, 20);
+    QCOMPARE(pxDnd.size(), QSize(20, 20));
+    QVERIFY(!pxDnd.isNull());
+
+    const QImage imgIdle = pxIdle.toImage();
+    const QImage imgDnd = pxDnd.toImage();
+    const QImage imgRinging = pxRinging.toImage();
+    QVERIFY(imgIdle != imgDnd);
+    QVERIFY(imgIdle != imgRinging);
+
+    const QIcon icon = NotificationIcon::bellIcon(false, false, false, 20);
+    QVERIFY(!icon.isNull());
+}
+
+void ShellServicesTest::notificationAppletAnimationAndTray()
+{
+    using namespace bqs::notifications;
+
+    NotificationService service;
+    DesktopNotificationApplet applet(&service);
+    QCOMPARE(applet.sizeHint(), QSize(20, 20));
+    QCOMPARE(applet.isRinging(), false);
+    QCOMPARE(applet.toolTipTitle(), QStringLiteral("Notifications"));
+    QCOMPARE(applet.toolTipDetailedText(), QStringLiteral("No unread notifications"));
+
+    DesktopNotification notif;
+    notif.appName = QStringLiteral("TestApp");
+    notif.summary = QStringLiteral("Ping");
+    service.postNotification(notif);
+
+    QCOMPARE(applet.isRinging(), true);
+    QVERIFY(applet.ringPhase() > 0.0);
+    QCOMPARE(applet.toolTipDetailedText(), QStringLiteral("1 unread notification"));
+
+    const QList<MenuItem> items = applet.buildMenuItems();
+    bool foundDnd = false;
+    bool foundClear = false;
+    bool foundManager = false;
+    for (const MenuItem &it : items) {
+        if (it.label == QStringLiteral("Do not disturb")) {
+            foundDnd = true;
+            QVERIFY(it.checkable);
+            QCOMPARE(it.checked, false);
+        }
+        if (it.label == QStringLiteral("Clear all notifications")) {
+            foundClear = true;
+            QVERIFY(it.enabled);
+        }
+        if (it.label == QStringLiteral("Notifications...")) {
+            foundManager = true;
+        }
+    }
+    QVERIFY(foundDnd);
+    QVERIFY(foundClear);
+    QVERIFY(foundManager);
+
+    applet.handleMenuItemTriggered(DesktopNotificationApplet::ActionToggleDnd);
+    QCOMPARE(service.doNotDisturb(), true);
+    QCOMPARE(applet.isRinging(), false);
+    QCOMPARE(applet.toolTipDetailedText(), QStringLiteral("Do not disturb (1 unread)"));
+
+    service.postNotification(notif);
+    QCOMPARE(applet.isRinging(), false);
+
+    QMouseEvent midPress(QEvent::MouseButtonPress, QPointF(10, 10), QPointF(10, 10),
+                         Qt::MiddleButton, Qt::MiddleButton, Qt::NoModifier);
+    QMouseEvent midRelease(QEvent::MouseButtonRelease, QPointF(10, 10), QPointF(10, 10),
+                           Qt::MiddleButton, Qt::NoButton, Qt::NoModifier);
+    QCoreApplication::sendEvent(&applet, &midPress);
+    QCoreApplication::sendEvent(&applet, &midRelease);
+    QCOMPARE(service.doNotDisturb(), false);
+
+    QSignalSpy mgrSpy(&applet, &DesktopNotificationApplet::notificationManagerRequested);
+    QMouseEvent leftPress(QEvent::MouseButtonPress, QPointF(10, 10), QPointF(10, 10),
+                          Qt::LeftButton, Qt::LeftButton, Qt::NoModifier);
+    QMouseEvent leftRelease(QEvent::MouseButtonRelease, QPointF(10, 10), QPointF(10, 10),
+                            Qt::LeftButton, Qt::NoButton, Qt::NoModifier);
+    QCoreApplication::sendEvent(&applet, &leftPress);
+    QCoreApplication::sendEvent(&applet, &leftRelease);
+    QCOMPARE(mgrSpy.count(), 1);
+
+    TrayWidget tray(nullptr);
+    QVERIFY(tray.notificationApplet() != nullptr);
+    QCOMPARE(tray.notificationApplet()->parent(), &tray);
+}
+
+void ShellServicesTest::notificationManagerViewInteraction()
+{
+    using namespace bqs::notifications;
+
+    NotificationService service;
+    NotificationManagerView view(&service);
+    QCOMPARE(view.sizeHint(), QSize(390, 490));
+
+    QPushButton *closeBtn = nullptr;
+    const auto buttons = view.findChildren<QPushButton *>();
+    for (QPushButton *btn : buttons) {
+        if (btn->text() == QStringLiteral("<")) {
+            closeBtn = btn;
+            break;
+        }
+    }
+    QVERIFY(closeBtn != nullptr);
+    QSignalSpy closeSpy(&view, &NotificationManagerView::closeRequested);
+    closeBtn->click();
+    QCOMPARE(closeSpy.count(), 1);
+
+    QKeyEvent escEvent(QEvent::KeyPress, Qt::Key_Escape, Qt::NoModifier);
+    QCoreApplication::sendEvent(&view, &escEvent);
+    QCOMPARE(closeSpy.count(), 2);
+
+    auto *dndCheck = view.findChild<QCheckBox *>();
+    QVERIFY(dndCheck != nullptr);
+    QCOMPARE(dndCheck->isChecked(), false);
+    dndCheck->click();
+    QCOMPARE(service.doNotDisturb(), true);
+
+    DesktopNotification notif;
+    notif.appName = QStringLiteral("Yakuake");
+    notif.summary = QStringLiteral("Terminal completed");
+    notif.body = QStringLiteral("Job finished in 2s");
+    notif.actions = { { QStringLiteral("open"), QStringLiteral("Show session") } };
+    service.postNotification(notif);
+
+    view.refresh();
+    const auto cards = view.findChildren<QWidget *>(QStringLiteral("notificationCard"));
+    QCOMPARE(cards.size(), 1);
+
+    bool foundAction = false;
+    for (QPushButton *btn : cards.first()->findChildren<QPushButton *>()) {
+        if (btn->text() == QStringLiteral("Show session")) {
+            foundAction = true;
+            QSignalSpy actionSpy(&service, &NotificationService::actionInvoked);
+            btn->click();
+            QCOMPARE(actionSpy.count(), 1);
+            QCOMPARE(actionSpy.first().at(1).toString(), QStringLiteral("open"));
+            break;
+        }
+    }
+    QVERIFY(foundAction);
+}
+
+void ShellServicesTest::notificationDeskbarAndShellIntegration()
+{
+    bqs::deco::Decoration decoration(QApplication::font());
+    bqs::wm::WindowManager wm(&decoration);
+    Shell shell(&wm, QStringLiteral("wayland-0"));
+    shell.setOutputSize(QSize(1024, 768));
+
+    QVERIFY(shell.notificationManager() != nullptr);
+    QCOMPARE(shell.notificationManager()->isVisible(), false);
+    QVERIFY(shell.deskbar()->notificationApplet() != nullptr);
+
+    shell.openNotificationManager(QPoint(800, 200));
+    QCOMPARE(shell.notificationManager()->isVisible(), true);
+
+    bool inLayers = false;
+    for (const auto &layer : shell.layers()) {
+        if (layer.widget == shell.notificationManager())
+            inLayers = true;
+    }
+    QVERIFY(inLayers);
+
+    shell.toggleNotificationManager(QPoint(800, 200));
+    QCOMPARE(shell.notificationManager()->isVisible(), false);
+
+    shell.openNotificationManager(QPoint(800, 200));
+    QCOMPARE(shell.notificationManager()->isVisible(), true);
+    shell.handleDesktopPress(QPoint(100, 100), Qt::LeftButton);
+    QCOMPARE(shell.notificationManager()->isVisible(), false);
+
+    shell.openNotificationManager(QPoint(800, 200));
+    QCOMPARE(shell.notificationManager()->isVisible(), true);
+    QKeyEvent esc(QEvent::KeyPress, Qt::Key_Escape, Qt::NoModifier);
+    shell.handleKeyPress(&esc);
+    QCOMPARE(shell.notificationManager()->isVisible(), false);
 }
 
 QTEST_MAIN(ShellServicesTest)

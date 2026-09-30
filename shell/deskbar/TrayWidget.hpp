@@ -3,6 +3,7 @@
 #include "shell/deskbar/TrayLayout.hpp"
 #include "shell/deskbar/applets/AudioApplet.hpp"
 #include "shell/deskbar/applets/ClockApplet.hpp"
+#include "shell/deskbar/applets/DesktopNotificationApplet.hpp"
 #include "shell/deskbar/applets/SystemMonitorApplet.hpp"
 #include "shell/statusnotifier/StatusNotifierItemProxy.hpp"
 
@@ -33,6 +34,7 @@ public:
 
     SystemMonitorApplet *systemMonitor() const { return m_systemMonitor; }
     AudioApplet *audioApplet() const { return m_audioApplet; }
+    DesktopNotificationApplet *notificationApplet() const { return m_notificationApplet; }
     ClockApplet *clock() const { return m_clock; }
 
     bool isResizing() const { return m_resizing; }
@@ -42,6 +44,7 @@ public:
 Q_SIGNALS:
     void widthChangeRequested(int width);
     void audioManagerRequested(const QPoint &anchor);
+    void notificationManagerRequested(const QPoint &anchor);
     void statusItemActivated(bqs::shell::StatusNotifierItemProxy *item);
     void statusMenuRequested(bqs::shell::StatusNotifierItemProxy *item, const QPoint &globalPosition);
     void statusToolTipRequested(bqs::shell::StatusNotifierItemProxy *item, const QPoint &globalPosition);
@@ -66,6 +69,7 @@ private:
     QHash<StatusNotifierItemProxy *, StatusNotifierWidget *> m_statusWidgets;
     SystemMonitorApplet *m_systemMonitor = nullptr;
     AudioApplet *m_audioApplet = nullptr;
+    DesktopNotificationApplet *m_notificationApplet = nullptr;
     ClockApplet *m_clock = nullptr;
     Qt::Orientation m_orientation = Qt::Horizontal;
     bool m_resizing = false;

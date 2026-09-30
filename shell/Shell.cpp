@@ -11,6 +11,8 @@
 #include "shell/audio/AudioService.hpp"
 #include "shell/deskbar/AudioManagerView.hpp"
 #include "shell/deskbar/Deskbar.hpp"
+#include "shell/deskbar/NotificationManagerView.hpp"
+#include "shell/notifications/NotificationService.hpp"
 #include "shell/statusnotifier/DBusMenuModel.hpp"
 #include "shell/statusnotifier/StatusNotifierItemProxy.hpp"
 #include "shell/statusnotifier/StatusNotifierManager.hpp"
@@ -43,6 +45,8 @@ Shell::Shell(wm::WindowManager *windowManager, const QString &waylandSocket, QOb
     m_toolTip->hide();
     m_audioManager = new AudioManagerView(audio::AudioService::instance());
     m_audioManager->hide();
+    m_notificationManager = new NotificationManagerView(notifications::NotificationService::instance());
+    m_notificationManager->hide();
 
     // A layer reports damage in its own coordinates.
     const auto onOutput = [](const QRegion &region, const QRect &geometry) {
@@ -62,6 +66,10 @@ Shell::Shell(wm::WindowManager *windowManager, const QString &waylandSocket, QOb
     connect(m_audioManager, &ShellWidget::damaged, this, [this, onOutput](const QRegion &region) {
         if (m_audioManagerVisible)
             addDamage(onOutput(region, m_audioManagerGeometry));
+    });
+    connect(m_notificationManager, &ShellWidget::damaged, this, [this, onOutput](const QRegion &region) {
+        if (m_notificationManagerVisible)
+            addDamage(onOutput(region, m_notificationManagerGeometry));
     });
     connect(m_deskbar, &Deskbar::logoClicked, this, [this] {
         if (m_menuVisible) {
@@ -106,6 +114,8 @@ Shell::Shell(wm::WindowManager *windowManager, const QString &waylandSocket, QOb
     connect(m_deskbar, &Deskbar::toolTipHidden, this, &Shell::hideToolTip);
     connect(m_deskbar, &Deskbar::audioManagerRequested, this, &Shell::toggleAudioManager);
     connect(m_audioManager, &AudioManagerView::closeRequested, this, &Shell::closeAudioManager);
+    connect(m_deskbar, &Deskbar::notificationManagerRequested, this, &Shell::toggleNotificationManager);
+    connect(m_notificationManager, &NotificationManagerView::closeRequested, this, &Shell::closeNotificationManager);
     connect(m_menu, &MenuView::triggered, this, &Shell::activateMenuItem);
     connect(m_menu, &MenuView::dismissed, this, &Shell::closeMenu);
     connect(m_windowManager, &wm::WindowManager::windowListChanged, this, &Shell::syncWindowList);
@@ -151,6 +161,8 @@ QList<Shell::Layer> Shell::layers() const
         result.append({ m_menu, m_menuGeometry });
     if (m_audioManagerVisible)
         result.append({ m_audioManager, m_audioManagerGeometry });
+    if (m_notificationManagerVisible)
+        result.append({ m_notificationManager, m_notificationManagerGeometry });
     if (m_toolTipVisible)
         result.append({ m_toolTip, m_toolTipGeometry, true, false });
     return result;
@@ -171,6 +183,10 @@ bool Shell::handlePointerPress(const QPoint &position, Qt::MouseButton button)
     }
     if (m_audioManagerVisible && layer != m_audioManager) {
         closeAudioManager();
+        return true;
+    }
+    if (m_notificationManagerVisible && layer != m_notificationManager) {
+        closeNotificationManager();
         return true;
     }
 
@@ -250,6 +266,7 @@ bool Shell::handlePointerRelease(const QPoint &position, Qt::MouseButton button)
 
         const QRect layerGeometry = (pointerLayer == m_menu) ? m_menuGeometry
                                   : (pointerLayer == m_audioManager) ? m_audioManagerGeometry
+                                  : (pointerLayer == m_notificationManager) ? m_notificationManagerGeometry
                                   : m_deskbarGeometry;
         deliverMouse(target, QEvent::MouseButtonRelease, target->mapFrom(pointerLayer, position - layerGeometry.topLeft()),
                      position, button, Qt::NoButton);
@@ -302,6 +319,10 @@ bool Shell::handleDesktopPress(const QPoint &position, Qt::MouseButton button)
         closeAudioManager();
         return true;
     }
+    if (m_notificationManagerVisible) {
+        closeNotificationManager();
+        return true;
+    }
 
     if (button != Qt::RightButton)
         return false;
@@ -317,6 +338,12 @@ bool Shell::handleKeyPress(QKeyEvent *event)
     if (m_audioManagerVisible) {
         if (event->key() == Qt::Key_Escape) {
             closeAudioManager();
+            return true;
+        }
+    }
+    if (m_notificationManagerVisible) {
+        if (event->key() == Qt::Key_Escape) {
+            closeNotificationManager();
             return true;
         }
     }
@@ -486,6 +513,10 @@ void Shell::showStatusMenu()
 void Shell::showMenuItems(const QList<MenuItem> &items, const QPoint &anchor, MenuCorner corner, bool applicationMenu)
 {
     hideStatusToolTip();
+    if (m_audioManagerVisible)
+        closeAudioManager();
+    if (m_notificationManagerVisible)
+        closeNotificationManager();
     if (applicationMenu)
         m_menu->setLauncherItems(items);
     else
@@ -589,6 +620,8 @@ void Shell::openAudioManager(const QPoint &anchor)
 {
     if (m_menuVisible)
         closeMenu();
+    if (m_notificationManagerVisible)
+        closeNotificationManager();
     hideToolTip();
 
     const QSize size = m_audioManager->sizeHint();
@@ -633,6 +666,58 @@ void Shell::toggleAudioManager(const QPoint &anchor)
         closeAudioManager();
     else
         openAudioManager(anchor);
+}
+
+void Shell::openNotificationManager(const QPoint &anchor)
+{
+    if (m_menuVisible)
+        closeMenu();
+    if (m_audioManagerVisible)
+        closeAudioManager();
+    hideToolTip();
+
+    const QSize size = m_notificationManager->sizeHint();
+    m_notificationManager->resize(size);
+
+    int x = m_deskbarGeometry.left() - size.width() - 2;
+    int y = anchor.y();
+    if (x < 0)
+        x = 0;
+    if (y + size.height() > m_outputSize.height())
+        y = qMax(0, m_outputSize.height() - size.height());
+
+    m_damage |= QRegion(m_notificationManagerGeometry);
+    m_notificationManagerGeometry = QRect(QPoint(x, y), size);
+    m_notificationManagerVisible = true;
+    m_notificationManager->show();
+    m_notificationManager->refresh();
+    m_damage |= QRegion(m_notificationManagerGeometry);
+    emit damaged();
+}
+
+void Shell::closeNotificationManager()
+{
+    if (!m_notificationManagerVisible)
+        return;
+
+    m_notificationManagerVisible = false;
+    m_notificationManager->hide();
+    m_damage |= QRegion(m_notificationManagerGeometry);
+    if (m_pointerLayer == m_notificationManager) {
+        m_pointerLayer = nullptr;
+        m_pointerTarget = nullptr;
+    }
+    if (m_hoverLayer == m_notificationManager)
+        m_hoverLayer = nullptr;
+    emit damaged();
+}
+
+void Shell::toggleNotificationManager(const QPoint &anchor)
+{
+    if (m_notificationManagerVisible)
+        closeNotificationManager();
+    else
+        openNotificationManager(anchor);
 }
 
 void Shell::activateMenuItem(int id)

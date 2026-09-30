@@ -5,8 +5,7 @@
 
 #include <QObject>
 #include <QPointer>
-
-class QSettings;
+#include <QSettings>
 
 namespace bqs::audio {
 

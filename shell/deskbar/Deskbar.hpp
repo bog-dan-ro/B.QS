@@ -13,6 +13,7 @@ namespace bqs::shell {
 class AudioApplet;
 class ClockApplet;
 class DeskbarButton;
+class DesktopNotificationApplet;
 class StatusNotifierManager;
 class SystemMonitorApplet;
 class TrayWidget;
@@ -47,6 +48,7 @@ public:
     TrayWidget *trayWidget() const { return m_tray; }
     SystemMonitorApplet *systemMonitor() const;
     AudioApplet *audioApplet() const;
+    DesktopNotificationApplet *notificationApplet() const;
     ClockApplet *clock() const;
 
 Q_SIGNALS:
@@ -54,6 +56,7 @@ Q_SIGNALS:
     void logoClicked();
     void applicationActivated(const QString &applicationId);
     void audioManagerRequested(const QPoint &anchor);
+    void notificationManagerRequested(const QPoint &anchor);
     void statusItemActivated(bqs::shell::StatusNotifierItemProxy *item);
     void statusMenuRequested(bqs::shell::StatusNotifierItemProxy *item, const QPoint &globalPosition);
     void statusToolTipRequested(bqs::shell::StatusNotifierItemProxy *item, const QPoint &globalPosition);

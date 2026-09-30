@@ -32,12 +32,16 @@ qt_add_library(bqs_shell STATIC
     deskbar/AudioManagerView.hpp
     deskbar/Deskbar.cpp
     deskbar/Deskbar.hpp
+    deskbar/NotificationManagerView.cpp
+    deskbar/NotificationManagerView.hpp
     deskbar/applets/AudioApplet.cpp
     deskbar/applets/AudioApplet.hpp
     deskbar/applets/ClockApplet.cpp
     deskbar/applets/ClockApplet.hpp
     deskbar/applets/DeskbarApplet.cpp
     deskbar/applets/DeskbarApplet.hpp
+    deskbar/applets/DesktopNotificationApplet.cpp
+    deskbar/applets/DesktopNotificationApplet.hpp
     deskbar/applets/SystemMonitorApplet.cpp
     deskbar/applets/SystemMonitorApplet.hpp
     deskbar/DeskbarButton.cpp
@@ -58,6 +62,11 @@ qt_add_library(bqs_shell STATIC
     menu/LauncherView.hpp
     menu/PopupMenuView.cpp
     menu/PopupMenuView.hpp
+    notifications/NotificationIcon.cpp
+    notifications/NotificationIcon.hpp
+    notifications/NotificationService.cpp
+    notifications/NotificationService.hpp
+    notifications/NotificationTypes.hpp
     statusnotifier/DBusMenuModel.cpp
     statusnotifier/DBusMenuModel.hpp
     statusnotifier/StatusNotifierHost.cpp

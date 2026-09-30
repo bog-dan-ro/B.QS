@@ -1,3 +1,14 @@
+bqs (0.2.4-1) unstable; urgency=medium
+
+  * Add DesktopNotificationApplet, NotificationService and NotificationManagerView.
+  * Shell layers repaint and upload only what Qt repainted.
+  * Quit cleanly on SIGTERM/SIGINT/SIGHUP; tear input down before the seat.
+  * Centre fullscreen surfaces smaller than the output on black.
+  * Sample shell images NEAREST at whole device pixel ratio.
+  * Damage the whole window when wp_viewport scales its surface.
+
+ -- BogDan Vatra <bogdan@kde.org>  Wed, 30 Sep 2026 15:00:00 +0300
+
 bqs (0.2.3-1) unstable; urgency=medium
 
   * Convert shm uploads in one pass.

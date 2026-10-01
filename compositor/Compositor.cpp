@@ -726,8 +726,11 @@ void Compositor::handleMouseRelease(const QPoint &position, Qt::MouseButton butt
         return;
     }
 
-    const bool handledByShell = m_shell->handlePointerRelease(position, button);
-    const bool handledByWindowManager = !handledByShell && m_windowManager->pointerRelease(position, button);
+    // A decoration drag keeps the pointer grab even when its last position is
+    // over the Deskbar or a menu. End it before the shell can consume release.
+    const bool handledByWindowManager = m_windowManager->isInteracting()
+            && m_windowManager->pointerRelease(position, button);
+    const bool handledByShell = !handledByWindowManager && m_shell->handlePointerRelease(position, button);
     if (m_pointerConsumed || handledByShell || handledByWindowManager) {
         if (buttons == Qt::NoButton)
             m_pointerConsumed = false;

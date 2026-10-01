@@ -10,6 +10,7 @@
 #include "shell/Shell.hpp"
 #include "shell/ShellWidget.hpp"
 #include "shell/menu/LauncherDelegates.hpp"
+#include "shell/menu/LauncherView.hpp"
 #include "shell/deskbar/Deskbar.hpp"
 #include "shell/audio/AudioBackend.hpp"
 #include "shell/audio/AudioIcon.hpp"
@@ -50,6 +51,7 @@
 #include <QFile>
 #include <QLabel>
 #include <QListView>
+#include <QMouseEvent>
 #include <QPainter>
 #include <QPushButton>
 #include <QRadioButton>
@@ -185,8 +187,18 @@ public:
     bool isMapped() const override { return m_mapped; }
     QRect windowGeometry() const override { return QRect(0, 0, 320, 200); }
     bool isModal() const override { return m_modal; }
-    bool isDecorated() const override { return m_decorated; }
-    void configure(const QSize &, bool, bool, bool, bool) override { }
+    bool isDecorated() const override
+    {
+        if (m_roleUnavailable)
+            ++m_readsAfterRoleGone;
+        return m_decorated;
+    }
+    void configure(const QSize &size, bool, bool, bool, bool resizing) override
+    {
+        ++m_configureCount;
+        m_configuredSize = size;
+        m_configuredResizing = resizing;
+    }
     void requestClose() override { }
 
     void setTitle(const QString &title)
@@ -225,6 +237,11 @@ public:
     }
 
     void setDecoratedSilently(bool decorated) { m_decorated = decorated; }
+    void markRoleUnavailable() { m_roleUnavailable = true; }
+    int readsAfterRoleGone() const { return m_readsAfterRoleGone; }
+    int configureCount() const { return m_configureCount; }
+    QSize configuredSize() const { return m_configuredSize; }
+    bool configuredResizing() const { return m_configuredResizing; }
 
     void requestMinimize() { emit minimizeRequested(); }
     void requestFullscreen(bool fullscreen) { emit fullscreenRequested(fullscreen); }
@@ -236,6 +253,11 @@ private:
     bool m_mapped = true;
     bool m_modal = false;
     bool m_decorated = true;
+    bool m_roleUnavailable = false;
+    mutable int m_readsAfterRoleGone = 0;
+    int m_configureCount = 0;
+    QSize m_configuredSize;
+    bool m_configuredResizing = false;
     qint64 m_processId = 0;
 };
 
@@ -253,11 +275,14 @@ private Q_SLOTS:
     void watcherLifecycle();
     void deskbarHierarchy();
     void shellLayerDamage();
+    void launcherHoverDamage();
     void menuIcons();
     void applicationIcons();
     void trayKnobbles();
     void windowMappingLifecycle();
     void windowUnmapDamagesPaintedDecoration();
+    void windowRemovalAfterRoleDestruction();
+    void largeInteractiveResizeConfigures();
     void surfaceViewAccumulatesCommitDamage();
     void surfaceViewViewportScale();
     void rgba8888ConversionMatchesQt();
@@ -684,6 +709,80 @@ void ShellServicesTest::shellLayerDamage()
     QVERIFY(!session.environment().contains(QStringLiteral("QT_NO_FAST_SCROLL")));
 }
 
+void ShellServicesTest::launcherHoverDamage()
+{
+    MenuView menu;
+    QList<MenuItem> items;
+    for (int row = 0; row < 12; ++row)
+        items.append(MenuItem::launcher(QStringLiteral("Application %1").arg(row),
+                                        QStringLiteral("Description %1").arg(row), row, {}, {}));
+    menu.setLauncherItems(items);
+    menu.resize(menu.preferredSize());
+    menu.show();
+    for (int turn = 0; turn < 4; ++turn)
+        QCoreApplication::processEvents();
+    menu.backingImage(1.0);
+    const quint64 initialRevision = menu.revision();
+    menu.clearHighlight();
+    for (int turn = 0; turn < 4; ++turn)
+        QCoreApplication::processEvents();
+    menu.backingImage(1.0);
+    QCOMPARE(menu.revision(), initialRevision);
+
+    auto *launcher = menu.findChild<LauncherView *>();
+    auto *appView = menu.findChild<QListView *>(QStringLiteral("appView"));
+    QVERIFY(launcher);
+    QVERIFY(appView);
+    const QModelIndex next = appView->model()->index(2, 0);
+    QVERIFY(next.isValid());
+    const QPoint hover = appView->viewport()->mapTo(launcher, appView->visualRect(next).center());
+    launcher->handleMouseMove(hover);
+    for (int turn = 0; turn < 4; ++turn)
+        QCoreApplication::processEvents();
+
+    const quint64 before = menu.revision();
+    const QImage incremental = menu.backingImage(1.0).copy();
+    const QRegion damage = menu.revisionDamage();
+    const QImage expected = wholeLayer(menu);
+    QCOMPARE(appView->currentIndex(), next);
+    QVERIFY(menu.revision() > before);
+    QVERIFY(!damage.isEmpty());
+    QVERIFY(damage.boundingRect() != menu.rect());
+    QCOMPARE(incremental, expected);
+
+    menu.backingImage(1.0);
+    menu.clearHighlight();
+    for (int turn = 0; turn < 4; ++turn)
+        QCoreApplication::processEvents();
+    const QImage resetImage = menu.backingImage(1.0).copy();
+    const QRegion resetDamage = menu.revisionDamage();
+    QCOMPARE(resetImage, wholeLayer(menu));
+    QVERIFY(!resetDamage.isEmpty());
+    QVERIFY(resetDamage.boundingRect() != menu.rect());
+
+    // Shell::deliverMouse sends the move to the deepest child, normally the
+    // list viewport. Exercise that route as well as the menu's own handler.
+    menu.backingImage(1.0);
+    QSignalSpy fullUpdate(launcher, &LauncherView::needsUpdate);
+    const QModelIndex hovered = appView->model()->index(3, 0);
+    const QPoint viewportPos = appView->visualRect(hovered).center();
+    const QPoint globalPos = appView->viewport()->mapToGlobal(viewportPos);
+    QMouseEvent move(QEvent::MouseMove, QPointF(viewportPos), QPointF(viewportPos), QPointF(globalPos),
+                     Qt::NoButton, Qt::NoButton, Qt::NoModifier);
+    QCoreApplication::sendEvent(appView->viewport(), &move);
+    for (int turn = 0; turn < 4; ++turn)
+        QCoreApplication::processEvents();
+    const quint64 hoverBefore = menu.revision();
+    const QImage hoverImage = menu.backingImage(1.0).copy();
+    const QRegion hoverDamage = menu.revisionDamage();
+    const QImage hoverExpected = wholeLayer(menu);
+    QVERIFY(menu.revision() > hoverBefore);
+    QVERIFY(!hoverDamage.isEmpty());
+    QVERIFY(hoverDamage.boundingRect() != menu.rect());
+    QCOMPARE(fullUpdate.count(), 0);
+    QCOMPARE(hoverImage, hoverExpected);
+}
+
 void ShellServicesTest::menuIcons()
 {
     QPixmap pixmap(16, 16);
@@ -811,6 +910,73 @@ void ShellServicesTest::windowUnmapDamagesPaintedDecoration()
 
     const QRegion removalDamage = manager.takeDamage();
     QVERIFY(removalDamage.contains(paintedFrame));
+}
+
+void ShellServicesTest::windowRemovalAfterRoleDestruction()
+{
+    bqs::deco::Decoration decoration(QApplication::font());
+    bqs::wm::WindowManager manager(&decoration);
+    auto *surface = new FakeShellSurface;
+    QPointer<bqs::wm::Window> window = manager.addWindow(surface);
+    window->setPosition(QPoint(80, 70));
+    const QRect paintedFrame = window->frameRect();
+    (void)manager.takeDamage();
+
+    // Qt can destroy the wl_surface resource before the xdg role wrapper.
+    // Removal must use the saved painted geometry, without reading that role.
+    surface->markRoleUnavailable();
+    surface->closeRole();
+
+    QCOMPARE(surface->readsAfterRoleGone(), 0);
+    QVERIFY(manager.takeDamage().contains(paintedFrame));
+    QVERIFY(manager.windowsInCreationOrder().isEmpty());
+    QCOMPARE(manager.activeWindow(), nullptr);
+    QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+    QVERIFY(window.isNull());
+}
+
+void ShellServicesTest::largeInteractiveResizeConfigures()
+{
+    bqs::deco::Decoration decoration(QApplication::font());
+    auto *surface = new FakeShellSurface;
+    bqs::wm::Window window(surface, &decoration);
+    window.setTargetSize(QSize(1600, 800));
+    window.setInteractive(true, Qt::RightEdge);
+    window.flushConfigure();
+    QCOMPARE(surface->configureCount(), 1);
+
+    window.setTargetSize(QSize(1700, 800));
+    window.flushConfigure();
+    QCOMPARE(window.size(), QSize(1700, 800)); // the frame follows the pointer
+    QCOMPARE(surface->configureCount(), 1); // the client is not asked to repaint yet
+
+    QTest::qWait(110);
+    window.flushConfigure();
+    QCOMPARE(surface->configureCount(), 2);
+    QCOMPARE(surface->configuredSize(), QSize(1700, 800));
+
+    window.setTargetSize(QSize(1750, 800));
+    window.flushConfigure();
+    QCOMPARE(surface->configureCount(), 2);
+    window.requestConfigure();
+    window.flushConfigure();
+    QCOMPARE(surface->configureCount(), 3); // explicit replies bypass the limit
+
+    window.setTargetSize(QSize(1780, 800));
+    window.flushConfigure();
+    QCOMPARE(surface->configureCount(), 3);
+    window.setInteractive(false);
+    window.flushConfigure();
+    QCOMPARE(surface->configuredSize(), QSize(1780, 800));
+    QVERIFY(!surface->configuredResizing());
+
+    window.setTargetSize(QSize(640, 400));
+    window.setInteractive(true, Qt::RightEdge);
+    window.flushConfigure();
+    const int smallConfigureCount = surface->configureCount();
+    window.setTargetSize(QSize(650, 400));
+    window.flushConfigure();
+    QCOMPARE(surface->configureCount(), smallConfigureCount + 1);
 }
 
 void ShellServicesTest::rgba8888ConversionMatchesQt()

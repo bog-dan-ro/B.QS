@@ -1,5 +1,13 @@
 # Input latency: the main thread holds libinput up
 
+2026-10-01 status: a prepared-menu reuse experiment is running on the Blade and
+looks correct, but the live session still produced 23 full menu renders,
+24 full menu updates, 93 main-thread stalls over 16 ms (maximum 114 ms), and
+eight libinput warnings. The session was not a controlled-rate comparison.
+See `findings/phase7_dri/bqs_interactive_2026-10-01.md` in the parent tree.
+The menu latency criterion remains open; further menu tuning is paused while
+large-window resize has priority.
+
 Reported 2026-09-28 by Bogdan against `bqs 0.2.3-1` on the Blade.  He opened the
 B.QS menu and nothing else, and the log said:
 
@@ -226,6 +234,40 @@ now sampled NEAREST at a whole device pixel ratio (d2f2b3e): 0/0 singletons.
 
 Accepted 2026-09-29 as `shell2-20260929` (gate 43 arms, blink detector 0 singletons in every phase;
 Piglit 2089/0/0/161, 0 changes against `rect2`).
+
+## Interactive menu check — 2026-10-01
+
+Bogdan opened and closed the Be menu several times and moved the mouse over the Deskbar under
+`BQS_STALL_MS=16`. The B.QS log recorded repeated stalls over 16 ms and libinput event/timer lag;
+the menu test therefore does not meet the acceptance below. `perf record -g -F 99` captured 836
+samples without loss. The largest flat self-time symbols were `__memcpy_large` (4.03%), `memset`
+(3.35%), Qt raster fill (3.16% and 2.13%), kernel `wc_ring_drain` (2.72%) and `udelay` (2.00%).
+These are shares of the full recording, including work outside individual menu opens; they do not
+attribute a single stall to a call chain. The log, report, perf data and timing markers are in
+`../../findings/phase7_dri/interactive_20261001/`.
+
+The symbolized stacks show where the menu's CPU goes. Inclusive, weighted by sample period,
+`ShellWidget::backingImage` is 30.14%, `renderRegion` is 28.98%, and `AppItemDelegate::paint` is
+18.14%. On an app-row hover, `LauncherView::handleMouseMove()` called `setCurrentIndex()` and then
+`needsUpdate()`, which made `MenuView::invalidate()` repaint the entire 620×520 menu. The extra
+`update()` and `needsUpdate()` are removed. `tst_shellservices launcherHoverDamage` checks that
+the selection image is correct and its damage stays smaller than the whole menu. Direct delivery
+to the list viewport, the usual physical path, never emits `needsUpdate`; the code change has
+limited effect there.
+
+The 2026-10-01 Blade recheck without `perf` still logged stalls over 16 ms, though Bogdan found
+the menu a bit more responsive. The profiled run was perturbed by slow PMU interrupts, which
+printed through the serial console, so its stall counts are unsuitable for acceptance. A timed
+physical sweep without `perf` then found 127 stalls in 67 seconds. The 123 slow frames all spent
+over 16 ms rendering and none spent over 16 ms swapping. Qt's full menu update had a median 22 ms,
+and 86 full menu renders had a median 31 ms; row-sized renders were around 4 ms. B.QS now prepares
+the launcher while offscreen, keeps the offscreen widget shown across opens, and resets the current
+row without a blanket invalidation. Blade verification is next.
+
+The same session's qterminal resize and a second session's xterm resize also generated many stalls
+and libinput warnings. Their profiles are summarized in `todo/RESIZE.md`. The next latency step is
+to correlate a stall with its call chain or trace the event-loop phases around menu activation,
+then remove the expensive synchronous work from that phase.
 
 ## Acceptance
 

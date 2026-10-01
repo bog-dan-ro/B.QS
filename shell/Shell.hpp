@@ -121,6 +121,7 @@ private:
     void setHoverLayer(ShellWidget *layer);
     void setHoverTarget(QWidget *target);
     void reloadMenu();
+    void prepareLauncher();
 
     wm::WindowManager *m_windowManager = nullptr;
     Session *m_session = nullptr;
@@ -140,6 +141,7 @@ private:
     QPoint m_menuAnchor;
     MenuCorner m_menuCorner = MenuCorner::TopLeft;
     bool m_menuVisible = false;
+    bool m_launcherPrepared = false;
     bool m_toolTipVisible = false;
     bool m_audioManagerVisible = false;
     bool m_notificationManagerVisible = false;

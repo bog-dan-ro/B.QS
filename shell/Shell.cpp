@@ -22,6 +22,7 @@
 #include <QCoreApplication>
 #include <QKeyEvent>
 #include <QMouseEvent>
+#include <QTimer>
 
 namespace bqs::shell {
 namespace {
@@ -40,7 +41,6 @@ Shell::Shell(wm::WindowManager *windowManager, const QString &waylandSocket, QOb
     m_deskbar = new Deskbar(m_statusNotifierManager);
     m_deskbar->show();
     m_menu = new MenuView;
-    m_menu->hide();
     m_toolTip = new ToolTipView;
     m_toolTip->hide();
     m_audioManager = new AudioManagerView(audio::AudioService::instance());
@@ -126,9 +126,22 @@ Shell::Shell(wm::WindowManager *windowManager, const QString &waylandSocket, QOb
         reloadMenu();
         if (m_menuVisible && !m_activeDBusMenu)
             openMenu(m_menuAnchor, m_menuCorner);
+        else if (!m_menuVisible) {
+            prepareLauncher();
+            QTimer::singleShot(0, this, [this] {
+                if (!m_menuVisible && m_menu->mode() == MenuView::Mode::Launcher)
+                    m_menu->backingImage(1.0);
+            });
+        }
     });
 
     reloadMenu();
+    prepareLauncher();
+    m_menu->show();
+    QTimer::singleShot(0, this, [this] {
+        if (!m_menuVisible && m_menu->mode() == MenuView::Mode::Launcher)
+            m_menu->backingImage(1.0);
+    });
     syncWindowList();
 }
 
@@ -470,8 +483,17 @@ void Shell::openMenu(const QPoint &anchor, MenuCorner corner)
 {
     m_activeDBusMenu = nullptr;
     m_customMenuHandler = nullptr;
-    m_menu->setMenuCategories(m_session->desktopMenu().categories());
     showMenuItems(m_menuItems, anchor, corner, true);
+}
+
+void Shell::prepareLauncher()
+{
+    if (m_launcherPrepared && m_menu->mode() == MenuView::Mode::Launcher)
+        return;
+    m_menu->setMenuCategories(m_session->desktopMenu().categories());
+    m_menu->setLauncherItems(m_menuItems);
+    m_menu->resize(m_menu->preferredSize());
+    m_launcherPrepared = true;
 }
 
 void Shell::openStatusMenu(StatusNotifierItemProxy *item, const QPoint &anchor)
@@ -518,7 +540,7 @@ void Shell::showMenuItems(const QList<MenuItem> &items, const QPoint &anchor, Me
     if (m_notificationManagerVisible)
         closeNotificationManager();
     if (applicationMenu)
-        m_menu->setLauncherItems(items);
+        prepareLauncher();
     else
         m_menu->setItems(items);
     const QSize size = m_menu->preferredSize();
@@ -536,7 +558,6 @@ void Shell::showMenuItems(const QList<MenuItem> &items, const QPoint &anchor, Me
     m_menuGeometry = QRect(topLeft, size);
     m_damage |= QRegion(m_menuGeometry);
     m_menuVisible = true;
-    m_menu->show();
     m_menu->clearHighlight();
     m_deskbar->setMenuOpen(applicationMenu);
     emit damaged();
@@ -600,7 +621,6 @@ void Shell::closeMenu()
         return;
 
     m_menuVisible = false;
-    m_menu->hide();
     m_desktopMenuPending = false;
     m_customMenuHandler = nullptr;
     m_damage |= QRegion(m_menuGeometry);
@@ -806,6 +826,7 @@ void Shell::setHoverTarget(QWidget *target)
 
 void Shell::reloadMenu()
 {
+    m_launcherPrepared = false;
     m_menuItems.clear();
     const QList<ApplicationEntry> &applications = m_session->applications();
     for (int index = 0; index < applications.size(); ++index) {

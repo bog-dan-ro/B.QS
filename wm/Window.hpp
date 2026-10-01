@@ -4,6 +4,7 @@
 #include "wm/ShellSurface.hpp"
 
 #include <QImage>
+#include <QElapsedTimer>
 #include <QObject>
 #include <QPointer>
 #include <QRect>
@@ -173,6 +174,18 @@ private:
     QRegion m_frameDamage;
     QRegion m_contentDamage;
     bool m_committed = false;
+
+    // Large interactive resizes can saturate both the client and compositor
+    // with full-buffer repaints. Keep the frame following the pointer while
+    // limiting how often the client is asked for a new buffer.
+    QElapsedTimer m_lastInteractiveConfigure;
+    QSize m_lastConfiguredSize;
+    bool m_configureSent = false;
+    bool m_forceConfigure = false;
+    bool m_lastConfiguredActive = false;
+    bool m_lastConfiguredMaximized = false;
+    bool m_lastConfiguredFullscreen = false;
+    bool m_lastConfiguredInteractive = false;
 
     // tabRect() is asked for several times a frame - occlusion, damage and the
     // draw itself - and each answer costs a title measurement.

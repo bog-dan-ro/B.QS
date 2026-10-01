@@ -144,7 +144,7 @@ private:
 
     void beginMove(Window *window, const QPoint &position);
     void mapWindow(Window *window);
-    void unmapWindow(Window *window);
+    void unmapWindow(Window *window, bool removing = false);
     void beginResize(Window *window, const QPoint &position, Qt::Edges edges);
     void updateMove(const QPoint &position);
     void updateResize(const QPoint &position);

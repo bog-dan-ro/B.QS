@@ -2,6 +2,7 @@
 
 #include <QApplication>
 #include <QDebug>
+#include <QElapsedTimer>
 #include <QEvent>
 #include <QPaintEvent>
 #include <QPainter>
@@ -29,6 +30,12 @@ bool verifyEnabled()
 {
     static const bool enabled = qEnvironmentVariableIntValue("BQS_VERIFY_SHELL_DAMAGE") != 0;
     return enabled;
+}
+
+int traceShellMs()
+{
+    static const int threshold = qEnvironmentVariableIntValue("BQS_TRACE_SHELL_MS");
+    return threshold;
 }
 
 } // namespace
@@ -138,6 +145,11 @@ const QImage &ShellWidget::backingImage(qreal devicePixelRatio)
     if (region.isEmpty())
         return m_image;
 
+    QElapsedTimer paintTimer;
+    if (traceShellMs() > 0)
+        paintTimer.start();
+    const bool fullRepaint = m_fullRepaint;
+
     if (m_fullRepaint) {
         m_image.fill(Qt::transparent);
         renderRegion(m_image, QRegion());
@@ -153,6 +165,9 @@ const QImage &ShellWidget::backingImage(qreal devicePixelRatio)
     }
     m_fullRepaint = false;
     ++m_revision;
+    if (paintTimer.isValid() && paintTimer.elapsed() >= traceShellMs())
+        qInfo() << "B.QS shell render ms" << objectName() << paintTimer.elapsed()
+                << "full" << fullRepaint << "region" << region.boundingRect();
     return m_image;
 }
 
@@ -179,11 +194,17 @@ bool ShellWidget::event(QEvent *event)
 
     // Qt repaints its own backing store inside this call; eventFilter()
     // collects what it paints.
+    QElapsedTimer updateTimer;
+    if (traceShellMs() > 0)
+        updateTimer.start();
     m_syncing = true;
     const bool handled = QWidget::event(event);
     m_syncing = false;
     if (!m_syncDamage.isEmpty())
         addDamage(std::exchange(m_syncDamage, QRegion()));
+    if (updateTimer.isValid() && updateTimer.elapsed() >= traceShellMs())
+        qInfo() << "B.QS shell update ms" << objectName() << updateTimer.elapsed()
+                << "damage" << m_damage.boundingRect();
     return handled;
 }
 

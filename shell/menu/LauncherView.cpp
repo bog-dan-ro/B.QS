@@ -408,12 +408,12 @@ QSize LauncherView::sizeHint() const
 
 void LauncherView::clearHighlight()
 {
-    if (m_appModel->rowCount() > 0 && m_appModel->item(0)->data(Qt::UserRole).toInt() >= 0)
-        m_appView->setCurrentIndex(m_appModel->index(0, 0));
-    else
-        m_appView->setCurrentIndex(QModelIndex());
-    update();
-    emit needsUpdate();
+    const QModelIndex first = m_appModel->rowCount() > 0
+                    && m_appModel->item(0)->data(Qt::UserRole).toInt() >= 0
+            ? m_appModel->index(0, 0)
+            : QModelIndex();
+    if (m_appView->currentIndex() != first)
+        m_appView->setCurrentIndex(first);
 }
 
 bool LauncherView::handleKey(QKeyEvent *event)
@@ -512,8 +512,6 @@ void LauncherView::handleMouseMove(const QPoint &pos)
         if (index.isValid() && index.data(Qt::UserRole).toInt() >= 0) {
             if (m_appView->currentIndex() != index) {
                 m_appView->setCurrentIndex(index);
-                update();
-                emit needsUpdate();
             }
         }
     }

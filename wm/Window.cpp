@@ -330,7 +330,38 @@ void Window::flushConfigure()
     if (m_size.isEmpty())
         return;
 
+    constexpr qint64 largeResizeArea = 1'000'000;
+    constexpr qint64 largeResizeIntervalMs = 100;
+    const bool onlySizeChanged = m_configureSent && m_lastConfiguredSize != m_size
+            && m_lastConfiguredActive == m_active
+            && m_lastConfiguredMaximized == m_maximized
+            && m_lastConfiguredFullscreen == m_fullscreen
+            && m_lastConfiguredInteractive == m_interactive;
+    if (m_interactive && !m_forceConfigure && onlySizeChanged
+        && qint64(m_size.width()) * m_size.height() >= largeResizeArea
+        && m_lastInteractiveConfigure.isValid()
+        && m_lastInteractiveConfigure.elapsed() < largeResizeIntervalMs) {
+        return;
+    }
+
     m_shellSurface->configure(m_size, m_active, m_maximized, m_fullscreen, m_interactive);
+    if (!m_configureSent || m_lastConfiguredSize != m_size
+        || m_lastConfiguredActive != m_active
+        || m_lastConfiguredMaximized != m_maximized
+        || m_lastConfiguredFullscreen != m_fullscreen
+        || m_lastConfiguredInteractive != m_interactive || m_forceConfigure) {
+        if (m_interactive)
+            m_lastInteractiveConfigure.restart();
+        else
+            m_lastInteractiveConfigure.invalidate();
+        m_lastConfiguredSize = m_size;
+        m_lastConfiguredActive = m_active;
+        m_lastConfiguredMaximized = m_maximized;
+        m_lastConfiguredFullscreen = m_fullscreen;
+        m_lastConfiguredInteractive = m_interactive;
+        m_configureSent = true;
+        m_forceConfigure = false;
+    }
 }
 
 bool Window::isPlaced() const
@@ -346,6 +377,7 @@ void Window::markPlaced()
 void Window::requestConfigure()
 {
     m_shellSurface->forceNextConfigure();
+    m_forceConfigure = true;
     emit damaged();
 }
 

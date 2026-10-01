@@ -169,6 +169,7 @@ private:
         qint64 maximumNs = 0;
     };
     bool m_tracePresentation = false;
+    bool m_traceSlowFrames = false;
     bool m_frameDirect = false;
     bool m_framePresented = false;
     bool m_frameDeferred = false;

@@ -71,11 +71,12 @@ QSize MenuView::preferredSize() const
 
 void MenuView::clearHighlight()
 {
-    if (m_mode == Mode::Popup)
+    if (m_mode == Mode::Popup) {
         m_popupView->clearHighlight();
-    else
+        invalidate();
+    } else {
         m_launcherView->clearHighlight();
-    invalidate();
+    }
 }
 
 bool MenuView::handleKey(QKeyEvent *event)

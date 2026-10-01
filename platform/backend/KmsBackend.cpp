@@ -84,7 +84,9 @@ KmsBackend::KmsBackend(Compositor *compositor, QObject *parent)
     : QObject(parent), m_compositor(compositor)
 {
     Q_ASSERT(m_compositor);
-    m_tracePresentation = qEnvironmentVariableIntValue("BQS_PRESENT_TIMING") == 1;
+    const int timing = qEnvironmentVariableIntValue("BQS_PRESENT_TIMING");
+    m_tracePresentation = timing != 0;
+    m_traceSlowFrames = timing == 2;
 }
 
 KmsBackend::~KmsBackend()
@@ -1041,6 +1043,9 @@ void KmsBackend::renderFrame()
         qWarning() << "B.QS could not present a frame";
     if (m_tracePresentation) {
         const qint64 totalNs = timer.nsecsElapsed();
+        if (m_traceSlowFrames && totalNs > 16'000'000)
+            qInfo() << "B.QS slow frame ms: render" << renderNs / 1e6 << "swap"
+                    << (totalNs - renderNs) / 1e6 << "total" << totalNs / 1e6;
         if (m_timingSize != outputSize()) {
             m_timingSize = outputSize();
             m_presentationTiming[0] = {};

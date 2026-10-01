@@ -246,7 +246,7 @@ void WindowManager::removeWindow(Window *window)
         && qEnvironmentVariableIntValue("BQS_FULLSCREEN_MODESET") > 0)
         m_outputModeRequester(QSize());
 
-    unmapWindow(window);
+    unmapWindow(window, true);
     window->deleteLater();
 }
 
@@ -266,7 +266,7 @@ void WindowManager::mapWindow(Window *window)
         applyFullscreen(window, true);
 }
 
-void WindowManager::unmapWindow(Window *window)
+void WindowManager::unmapWindow(Window *window, bool removing)
 {
     if (!window)
         return;
@@ -277,8 +277,18 @@ void WindowManager::unmapWindow(Window *window)
     if (!wasVisible && !wasListed)
         return;
 
-    if (m_grabWindow == window)
-        cancelInteraction();
+    if (m_grabWindow == window) {
+        if (removing) {
+            // The Wayland role may already be gone. Do not touch the window
+            // while dropping a grab during surface destruction.
+            m_interaction = Interaction::None;
+            m_grabWindow = nullptr;
+            m_grabRegion = deco::Region::None;
+            m_grabEdges = {};
+        } else {
+            cancelInteraction();
+        }
+    }
 
     if (wasVisible) {
         /*
@@ -288,13 +298,16 @@ void WindowManager::unmapWindow(Window *window)
          * rectangle.  Using only that rectangle clears the client but leaves
          * the old tab and border burned into the scanout buffer.
          */
-        m_damage |= QRegion(paintedFrame) | QRegion(window->frameRect());
+        m_damage |= QRegion(paintedFrame);
+        if (!removing)
+            m_damage |= QRegion(window->frameRect());
         updateFullscreenState();
     }
 
     if (m_activeWindow == window) {
         m_activeWindow = nullptr;
-        window->setActive(false);
+        if (!removing)
+            window->setActive(false);
         if (!m_windows.isEmpty()) {
             activate(m_windows.last());
         } else {

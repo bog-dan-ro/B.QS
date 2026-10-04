@@ -366,14 +366,9 @@ bool Gl13Renderer::importBuffer(Texture &texture, const QWaylandBufferRef &buffe
     }
     texture.contentSize = buffer.size();
     texture.allocatedSize = buffer.size();
-    /*
-     * An imported buffer is filled by the engine copy, which moves the client's
-     * render target row for row and so preserves OpenGL's bottom-up order. The
-     * older path went through a kernel readback that returned top-first rows,
-     * which is what the buffer's declared origin still describes -- take the
-     * copy's order, or the client appears upside down.
-     */
-    texture.originTopLeft = false;
+    // Follow linux-dmabuf's declared row order. Driver copy/snapshot storage
+    // must preserve these sampling semantics without compositor workarounds.
+    texture.originTopLeft = !description->yInverted();
     texture.ready = true;
 
     if (adopted) {

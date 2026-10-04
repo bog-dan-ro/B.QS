@@ -732,8 +732,17 @@ void Compositor::handleMouseRelease(const QPoint &position, Qt::MouseButton butt
             && m_windowManager->pointerRelease(position, button);
     const bool handledByShell = !handledByWindowManager && m_shell->handlePointerRelease(position, button);
     if (m_pointerConsumed || handledByShell || handledByWindowManager) {
-        if (buttons == Qt::NoButton)
+        // A client-side title bar already received the press before requesting
+        // xdg_toplevel.move/resize. Complete that press when the WM ends the
+        // interaction; otherwise Qt's seat and our pointer grab keep routing
+        // subsequent input to this old surface.
+        if (handledByWindowManager && m_pointerGrab)
+            defaultSeat()->sendMouseReleaseEvent(button);
+        if (buttons == Qt::NoButton) {
             m_pointerConsumed = false;
+            m_pointerGrab = nullptr;
+            forwardPointerMove(position);
+        }
         return;
     }
 

@@ -4,6 +4,7 @@
 #include "shell/menu/LauncherDelegates.hpp"
 
 #include <QBoxLayout>
+#include <QCoreApplication>
 #include <QFontMetrics>
 #include <QKeyEvent>
 #include <QListView>
@@ -24,6 +25,7 @@ PopupMenuView::PopupMenuView(QWidget *parent) : QFrame(parent)
     setFont(popupFont);
 
     auto *layout = new QVBoxLayout(this);
+    layout->setSizeConstraint(QLayout::SetNoConstraint);
     layout->setContentsMargins(kPopupFrameWidth, kPopupFrameWidth, kPopupFrameWidth, kPopupFrameWidth);
     layout->setSpacing(0);
 
@@ -34,7 +36,7 @@ PopupMenuView::PopupMenuView(QWidget *parent) : QFrame(parent)
     m_listView->setEditTriggers(QAbstractItemView::NoEditTriggers);
     m_listView->setSelectionMode(QAbstractItemView::SingleSelection);
     m_listView->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
-    m_listView->setVerticalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+    m_listView->setVerticalScrollBarPolicy(Qt::ScrollBarAsNeeded);
     m_listView->setSpacing(0);
     m_listView->setContentsMargins(0, 0, 0, 0);
     if (m_listView->viewport())
@@ -50,7 +52,9 @@ PopupMenuView::PopupMenuView(QWidget *parent) : QFrame(parent)
     connect(m_listView, &QListView::clicked, this, &PopupMenuView::onPopupItemClicked);
     connect(m_listView, &QListView::activated, this, &PopupMenuView::onPopupItemClicked);
     connect(m_listView, &QListView::entered, this, [this](const QModelIndex &index) {
-        if (index.isValid() && !index.data(Qt::UserRole + 2).toBool()) {
+        // Scrolling to a keyboard selection can put a new row under a still
+        // pointer. That hover must not replace the keyboard's selection.
+        if (!m_keyboardNavigation && index.isValid() && !index.data(Qt::UserRole + 2).toBool()) {
             m_listView->setCurrentIndex(index);
             update();
             emit needsUpdate();
@@ -60,6 +64,7 @@ PopupMenuView::PopupMenuView(QWidget *parent) : QFrame(parent)
 
 void PopupMenuView::setItems(const QList<MenuItem> &items)
 {
+    m_keyboardNavigation = false;
     m_items = items;
     m_model->clear();
     bool hasLeading = false;
@@ -115,6 +120,7 @@ QSize PopupMenuView::preferredSize() const
 
 void PopupMenuView::clearHighlight()
 {
+    m_keyboardNavigation = false;
     m_listView->clearSelection();
     m_listView->setCurrentIndex(QModelIndex());
     update();
@@ -138,6 +144,7 @@ bool PopupMenuView::handleKey(QKeyEvent *event)
 {
     switch (event->key()) {
     case Qt::Key_Up: {
+        m_keyboardNavigation = true;
         int row = m_listView->currentIndex().row();
         row = nextSelectable(row, -1);
         if (row >= 0) {
@@ -148,6 +155,7 @@ bool PopupMenuView::handleKey(QKeyEvent *event)
         return true;
     }
     case Qt::Key_Down: {
+        m_keyboardNavigation = true;
         int row = m_listView->currentIndex().row();
         row = nextSelectable(row, 1);
         if (row >= 0) {
@@ -191,8 +199,18 @@ void PopupMenuView::paintEvent(QPaintEvent *event)
     painter.fillRect(QRect(f.right() - 1, f.top() + 1, 1, f.height() - 2), look::menuInnerShadow());
 }
 
+bool PopupMenuView::scroll(int angleDelta, const QPoint &pos)
+{
+    const QPoint local = m_listView->viewport()->mapFrom(this, pos);
+    QWheelEvent event(local, m_listView->viewport()->mapToGlobal(local), QPoint(), QPoint(0, angleDelta),
+                      Qt::NoButton, Qt::NoModifier, Qt::NoScrollPhase, false);
+    QCoreApplication::sendEvent(m_listView->viewport(), &event);
+    return event.isAccepted();
+}
+
 void PopupMenuView::handleMouseMove(const QPoint &pos)
 {
+    m_keyboardNavigation = false;
     const QPoint listPos = m_listView->mapFrom(this, pos);
     const QModelIndex index = m_listView->indexAt(listPos);
     if (index.isValid() && !index.data(Qt::UserRole + 2).toBool()) {

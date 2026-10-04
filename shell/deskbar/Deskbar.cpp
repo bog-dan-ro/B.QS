@@ -48,6 +48,7 @@ Deskbar::Deskbar(StatusNotifierManager *statusNotifierManager, QWidget *parent) 
 
     connect(m_startButton, &QAbstractButton::clicked, this, &Deskbar::logoClicked);
     connect(m_apps, &RunningAppsArea::applicationActivated, this, &Deskbar::applicationActivated);
+    connect(m_apps, &RunningAppsArea::applicationMenuRequested, this, &Deskbar::applicationMenuRequested);
     connect(m_tray, &TrayWidget::statusItemActivated, this, &Deskbar::statusItemActivated);
     connect(m_tray, &TrayWidget::statusMenuRequested, this, &Deskbar::statusMenuRequested);
     connect(m_tray, &TrayWidget::statusToolTipRequested, this, &Deskbar::statusToolTipRequested);

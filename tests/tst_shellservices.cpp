@@ -182,7 +182,7 @@ public:
     QWaylandSurface *surface() const override { return nullptr; }
     ShellSurface *parentShellSurface() const override { return m_parentShellSurface; }
     QString title() const override { return m_title.isEmpty() ? QStringLiteral("Fake window") : m_title; }
-    QString applicationId() const override { return QStringLiteral("org.example.Fake"); }
+    QString applicationId() const override { return m_applicationId; }
     qint64 processId() const override { return m_processId; }
     bool isMapped() const override { return m_mapped; }
     QRect windowGeometry() const override { return QRect(0, 0, 320, 200); }
@@ -199,12 +199,18 @@ public:
         m_configuredSize = size;
         m_configuredResizing = resizing;
     }
-    void requestClose() override { }
+    void requestClose() override { emit closeRequested(); }
 
     void setTitle(const QString &title)
     {
         m_title = title;
         emit titleChanged();
+    }
+
+    void setApplicationId(const QString &applicationId)
+    {
+        m_applicationId = applicationId;
+        emit applicationIdChanged();
     }
 
     void setMapped(bool mapped)
@@ -247,8 +253,12 @@ public:
     void requestFullscreen(bool fullscreen) { emit fullscreenRequested(fullscreen); }
     void closeRole() { emit closed(); }
 
+Q_SIGNALS:
+    void closeRequested();
+
 private:
     QString m_title;
+    QString m_applicationId = QStringLiteral("org.example.Fake");
     ShellSurface *m_parentShellSurface = nullptr;
     bool m_mapped = true;
     bool m_modal = false;
@@ -274,6 +284,9 @@ private Q_SLOTS:
     void statusPixmapByteOrder();
     void watcherLifecycle();
     void deskbarHierarchy();
+    void runningApplicationMenuActions();
+    void runningApplicationMenuLifecycle();
+    void runningApplicationMenuOverflow();
     void shellLayerDamage();
     void launcherHoverDamage();
     void menuIcons();
@@ -579,6 +592,246 @@ void ShellServicesTest::deskbarHierarchy()
     const QImage emptyImage = deskbar.backingImage(1.0);
     QVERIFY(deskbar.revision() > populatedRevision);
     QVERIFY(emptyImage != image);
+}
+
+namespace {
+
+MenuView *visibleMenu(const Shell &shell)
+{
+    for (const Shell::Layer &layer : shell.layers()) {
+        if (auto *menu = qobject_cast<MenuView *>(layer.widget))
+            return menu;
+    }
+    return nullptr;
+}
+
+bool openRunningMenu(Shell &shell, const QString &applicationId)
+{
+    QCoreApplication::processEvents();
+    const auto widgets = shell.deskbar()->findChildren<RunningAppWidget *>();
+    for (RunningAppWidget *widget : widgets) {
+        if (widget->applicationId() != applicationId)
+            continue;
+        const QPoint position = shell.layers().first().geometry.topLeft()
+                                + widget->mapTo(shell.deskbar(), widget->rect().center());
+        if (!shell.handlePointerPress(position, Qt::RightButton) || visibleMenu(shell))
+            return false;
+        return shell.handlePointerRelease(position, Qt::RightButton) && visibleMenu(shell);
+    }
+    return false;
+}
+
+QModelIndex runningMenuItem(const Shell &shell, const QString &label)
+{
+    MenuView *menu = visibleMenu(shell);
+    auto *list = menu ? menu->findChild<QListView *>(QStringLiteral("popupList")) : nullptr;
+    if (!list)
+        return {};
+    for (int row = 0; row < list->model()->rowCount(); ++row) {
+        const QModelIndex index = list->model()->index(row, 0);
+        if (index.data().toString() == label)
+            return index;
+    }
+    return {};
+}
+
+bool selectRunningMenuItem(Shell &shell, const QString &label)
+{
+    const QModelIndex index = runningMenuItem(shell, label);
+    if (!index.isValid() || !(index.flags() & Qt::ItemIsEnabled))
+        return false;
+    auto *list = visibleMenu(shell)->findChild<QListView *>(QStringLiteral("popupList"));
+    QKeyEvent down(QEvent::KeyPress, Qt::Key_Down, Qt::NoModifier);
+    for (int step = 0; step < list->model()->rowCount(); ++step) {
+        if (list->currentIndex() == index) {
+            QKeyEvent enter(QEvent::KeyPress, Qt::Key_Return, Qt::NoModifier);
+            return shell.handleKeyPress(&enter) && !visibleMenu(shell);
+        }
+        shell.handleKeyPress(&down);
+    }
+    return false;
+}
+
+bool clickRunningMenuItem(Shell &shell, const QString &label)
+{
+    const QModelIndex index = runningMenuItem(shell, label);
+    if (!index.isValid() || !(index.flags() & Qt::ItemIsEnabled))
+        return false;
+    MenuView *menu = visibleMenu(shell);
+    QCoreApplication::processEvents();
+    menu->backingImage(1.0);
+    auto *list = menu->findChild<QListView *>(QStringLiteral("popupList"));
+    list->scrollTo(index);
+    for (const Shell::Layer &layer : shell.layers()) {
+        if (layer.widget == menu) {
+            const QPoint position = layer.geometry.topLeft()
+                                    + list->viewport()->mapTo(menu, list->visualRect(index).center());
+            return shell.handlePointerPress(position, Qt::LeftButton)
+                   && shell.handlePointerRelease(position, Qt::LeftButton) && !visibleMenu(shell);
+        }
+    }
+    return false;
+}
+
+} // namespace
+
+void ShellServicesTest::runningApplicationMenuActions()
+{
+    bqs::deco::Decoration decoration(QApplication::font());
+    bqs::wm::WindowManager manager(&decoration);
+    manager.setOutputSize(QSize(800, 600));
+    Shell shell(&manager, QStringLiteral("wayland-bqs-test"));
+    shell.setOutputSize(QSize(800, 600));
+
+    auto *firstSurface = new FakeShellSurface;
+    firstSurface->setTitle(QStringLiteral("First document"));
+    auto *secondSurface = new FakeShellSurface;
+    secondSurface->setTitle(QStringLiteral("Second document"));
+    auto *otherSurface = new FakeShellSurface;
+    otherSurface->setApplicationId(QStringLiteral("org.example.Other"));
+    bqs::wm::Window *first = manager.addWindow(firstSurface);
+    bqs::wm::Window *second = manager.addWindow(secondSurface);
+    bqs::wm::Window *other = manager.addWindow(otherSurface);
+    manager.setMinimized(second, true);
+    const QString appId = first->applicationId();
+
+    QVERIFY(openRunningMenu(shell, appId));
+    QCOMPARE(manager.activeWindow(), other); // Opening the menu preserves focus and visibility.
+    QVERIFY(!first->isMinimized());
+    QVERIFY(second->isMinimized());
+    QVERIFY(runningMenuItem(shell, QStringLiteral("Hide First document")).isValid());
+    QVERIFY(runningMenuItem(shell, QStringLiteral("Show Second document")).isValid());
+    QVERIFY(clickRunningMenuItem(shell, QStringLiteral("Hide First document")));
+    QVERIFY(first->isMinimized());
+    QVERIFY(second->isMinimized());
+    QVERIFY(!other->isMinimized());
+    QCOMPARE(shell.deskbar()->findChildren<RunningAppWidget *>().size(), 2);
+
+    QVERIFY(openRunningMenu(shell, appId));
+    QVERIFY(!(runningMenuItem(shell, QStringLiteral("Hide all windows")).flags() & Qt::ItemIsEnabled));
+    QVERIFY(selectRunningMenuItem(shell, QStringLiteral("Show Second document")));
+    QVERIFY(first->isMinimized());
+    QVERIFY(!second->isMinimized());
+    QCOMPARE(manager.activeWindow(), second);
+
+    QVERIFY(openRunningMenu(shell, appId));
+    QVERIFY(clickRunningMenuItem(shell, QStringLiteral("Show all windows")));
+    QVERIFY(!first->isMinimized());
+    QVERIFY(!second->isMinimized());
+
+    QVERIFY(openRunningMenu(shell, appId));
+    QVERIFY(!(runningMenuItem(shell, QStringLiteral("Show all windows")).flags() & Qt::ItemIsEnabled));
+    QVERIFY(selectRunningMenuItem(shell, QStringLiteral("Hide all windows")));
+    QVERIFY(first->isMinimized());
+    QVERIFY(second->isMinimized());
+    QVERIFY(!other->isMinimized());
+
+    // Close requests also reach hidden windows, and stay inside this app group.
+    QSignalSpy firstClosed(firstSurface, &FakeShellSurface::closeRequested);
+    QSignalSpy secondClosed(secondSurface, &FakeShellSurface::closeRequested);
+    QSignalSpy otherClosed(otherSurface, &FakeShellSurface::closeRequested);
+    QVERIFY(openRunningMenu(shell, appId));
+    QVERIFY(clickRunningMenuItem(shell, QStringLiteral("Close app")));
+    QCOMPARE(firstClosed.size(), 1);
+    QCOMPARE(secondClosed.size(), 1);
+    QCOMPARE(otherClosed.size(), 0);
+    QCOMPARE(manager.windowsInCreationOrder().size(), 3); // The client may decline to close.
+}
+
+void ShellServicesTest::runningApplicationMenuLifecycle()
+{
+    bqs::deco::Decoration decoration(QApplication::font());
+    bqs::wm::WindowManager manager(&decoration);
+    manager.setOutputSize(QSize(800, 600));
+    Shell shell(&manager, QStringLiteral("wayland-bqs-test"));
+    shell.setOutputSize(QSize(800, 600));
+    auto *firstSurface = new FakeShellSurface;
+    firstSurface->setTitle(QStringLiteral("Original"));
+    bqs::wm::Window *first = manager.addWindow(firstSurface);
+    const QString appId = first->applicationId();
+
+    QKeyEvent contextKey(QEvent::KeyPress, Qt::Key_F10, Qt::ShiftModifier);
+    QVERIFY(!shell.handleKeyPress(&contextKey)); // Client context-menu shortcuts pass through.
+    QCoreApplication::processEvents();
+    RunningAppWidget *widget = shell.deskbar()->findChild<RunningAppWidget *>();
+    QVERIFY(widget);
+    const QPoint position = shell.layers().first().geometry.topLeft()
+                            + widget->mapTo(shell.deskbar(), widget->rect().center());
+    QVERIFY(shell.handlePointerPress(position, Qt::LeftButton));
+    QVERIFY(shell.handlePointerRelease(position, Qt::LeftButton));
+    manager.activate(first);
+    QVERIFY(shell.handleKeyPress(&contextKey));
+    QVERIFY(visibleMenu(shell));
+    firstSurface->setTitle(QStringLiteral("Renamed"));
+    QCOMPARE(visibleMenu(shell)->mode(), MenuView::Mode::Popup);
+    QVERIFY(runningMenuItem(shell, QStringLiteral("Hide Renamed")).isValid());
+    QVERIFY(!runningMenuItem(shell, QStringLiteral("Hide Original")).isValid());
+    shell.setOutputSize(QSize(700, 500));
+    QVERIFY(runningMenuItem(shell, QStringLiteral("Hide Renamed")).isValid());
+
+    auto *secondSurface = new FakeShellSurface;
+    secondSurface->setTitle(QStringLiteral("New window"));
+    bqs::wm::Window *second = manager.addWindow(secondSurface);
+    QVERIFY(runningMenuItem(shell, QStringLiteral("Hide New window")).isValid());
+    manager.setMinimized(first, true);
+    QVERIFY(runningMenuItem(shell, QStringLiteral("Show Renamed")).isValid());
+    manager.removeWindow(first);
+    QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+    QVERIFY(!runningMenuItem(shell, QStringLiteral("Show Renamed")).isValid());
+    QVERIFY(selectRunningMenuItem(shell, QStringLiteral("Hide New window")));
+    QVERIFY(second->isMinimized());
+
+    QVERIFY(openRunningMenu(shell, appId));
+    manager.removeWindow(second);
+    QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+    QVERIFY(!visibleMenu(shell));
+
+    auto *replacement = manager.addWindow(new FakeShellSurface);
+    QVERIFY(openRunningMenu(shell, appId));
+    QKeyEvent escape(QEvent::KeyPress, Qt::Key_Escape, Qt::NoModifier);
+    QVERIFY(shell.handleKeyPress(&escape));
+    QVERIFY(!visibleMenu(shell));
+    QVERIFY(!replacement->isMinimized());
+    QVERIFY(openRunningMenu(shell, appId));
+    QVERIFY(shell.handlePointerPress(QPoint(10, 400), Qt::LeftButton));
+    QVERIFY(!visibleMenu(shell));
+    QVERIFY(!replacement->isMinimized());
+}
+
+void ShellServicesTest::runningApplicationMenuOverflow()
+{
+    bqs::deco::Decoration decoration(QApplication::font());
+    bqs::wm::WindowManager manager(&decoration);
+    const QSize output(640, 480);
+    manager.setOutputSize(output);
+    Shell shell(&manager, QStringLiteral("wayland-bqs-test"));
+    shell.setOutputSize(output);
+    QList<bqs::wm::Window *> windows;
+    for (int index = 0; index < 30; ++index) {
+        auto *surface = new FakeShellSurface;
+        surface->setTitle(QStringLiteral("Document %1").arg(index));
+        windows.append(manager.addWindow(surface));
+    }
+    QVERIFY(openRunningMenu(shell, windows.first()->applicationId()));
+    MenuView *menu = visibleMenu(shell);
+    QVERIFY(menu);
+    QCoreApplication::processEvents();
+    menu->backingImage(1.0);
+    QRect geometry;
+    for (const Shell::Layer &layer : shell.layers()) {
+        if (layer.widget == menu)
+            geometry = layer.geometry;
+    }
+    QVERIFY(QRect(QPoint(), output).contains(geometry));
+    auto *list = menu->findChild<QListView *>(QStringLiteral("popupList"));
+    QVERIFY(list);
+    QVERIFY(list->verticalScrollBar()->maximum() > 0);
+    QVERIFY(shell.handlePointerMove(geometry.center()));
+    QVERIFY(shell.handleMouseWheel(QPoint(0, -120)));
+    QVERIFY(list->verticalScrollBar()->value() > 0);
+    QVERIFY(selectRunningMenuItem(shell, QStringLiteral("Hide all windows")));
+    for (bqs::wm::Window *window : windows)
+        QVERIFY(window->isMinimized());
 }
 
 namespace {

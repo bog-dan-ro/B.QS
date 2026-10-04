@@ -36,6 +36,7 @@ void RunningAppsArea::setApplications(const QList<Application> &applications)
         if (!widget) {
             widget = new RunningAppWidget(application.id, this);
             connect(widget, &RunningAppWidget::applicationActivated, this, &RunningAppsArea::applicationActivated);
+            connect(widget, &RunningAppWidget::applicationMenuRequested, this, &RunningAppsArea::applicationMenuRequested);
             m_apps.insert(application.id, widget);
         }
         widget->setApplicationName(application.name);

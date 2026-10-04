@@ -23,6 +23,7 @@ public:
     void clearHighlight();
     int nextSelectable(int from, int direction) const;
     bool handleKey(QKeyEvent *event);
+    bool scroll(int angleDelta, const QPoint &pos);
     void handleMouseMove(const QPoint &pos);
     void handleMouseRelease(const QPoint &pos);
 
@@ -41,6 +42,7 @@ private:
     QListView *m_listView = nullptr;
     QStandardItemModel *m_model = nullptr;
     QList<MenuItem> m_items;
+    bool m_keyboardNavigation = false;
 };
 
 } // namespace bqs::shell

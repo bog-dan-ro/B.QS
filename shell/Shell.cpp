@@ -12,6 +12,7 @@
 #include "shell/deskbar/AudioManagerView.hpp"
 #include "shell/deskbar/Deskbar.hpp"
 #include "shell/deskbar/NotificationManagerView.hpp"
+#include "shell/deskbar/RunningAppWidget.hpp"
 #include "shell/notifications/NotificationService.hpp"
 #include "shell/statusnotifier/DBusMenuModel.hpp"
 #include "shell/statusnotifier/StatusNotifierItemProxy.hpp"
@@ -29,6 +30,9 @@ namespace {
 
 //! Menu item ids at or above zero index into the session's application list.
 constexpr int kQuitItemId = -2;
+constexpr int kShowAllWindowsItemId = -3;
+constexpr int kHideAllWindowsItemId = -4;
+constexpr int kCloseApplicationItemId = -5;
 
 } // namespace
 
@@ -102,6 +106,7 @@ Shell::Shell(wm::WindowManager *windowManager, const QString &waylandSocket, QOb
     connect(m_deskbar, &Deskbar::widthChanged, this, [this](int) {
         relayout();
     });
+    connect(m_deskbar, &Deskbar::applicationMenuRequested, this, &Shell::openRunningApplicationMenu);
     connect(m_deskbar, &Deskbar::statusItemActivated, this, [this](StatusNotifierItemProxy *item) {
         if (item)
             m_windowManager->activateMinimizedForProcess(item->processId());
@@ -124,7 +129,7 @@ Shell::Shell(wm::WindowManager *windowManager, const QString &waylandSocket, QOb
     });
     connect(m_session, &Session::applicationsChanged, this, [this] {
         reloadMenu();
-        if (m_menuVisible && !m_activeDBusMenu)
+        if (m_menuVisible && !m_activeDBusMenu && !m_customMenuHandler)
             openMenu(m_menuAnchor, m_menuCorner);
         else if (!m_menuVisible) {
             prepareLauncher();
@@ -184,6 +189,7 @@ QList<Shell::Layer> Shell::layers() const
 bool Shell::handlePointerPress(const QPoint &position, Qt::MouseButton button)
 {
     m_pointerPosition = position;
+    m_keyboardTarget = nullptr;
     hideStatusToolTip();
     QPoint local;
     ShellWidget *layer = layerAt(position, &local);
@@ -209,6 +215,7 @@ bool Shell::handlePointerPress(const QPoint &position, Qt::MouseButton button)
     m_pointerLayer = layer;
     QWidget *child = layer->childAt(local);
     m_pointerTarget = child ? child : static_cast<QWidget *>(layer);
+    m_keyboardTarget = m_pointerTarget;
     deliverMouse(m_pointerTarget, QEvent::MouseButtonPress, m_pointerTarget->mapFrom(layer, local), position, button,
                  button);
     return true;
@@ -323,6 +330,7 @@ bool Shell::handleMouseWheel(const QPoint &angleDelta)
 bool Shell::handleDesktopPress(const QPoint &position, Qt::MouseButton button)
 {
     Q_UNUSED(position);
+    m_keyboardTarget = nullptr;
 
     if (m_menuVisible) {
         closeMenu();
@@ -348,6 +356,17 @@ bool Shell::handleKeyPress(QKeyEvent *event)
 {
     if (m_menuVisible)
         return m_menu->handleKey(event);
+    if (event->key() == Qt::Key_Menu
+        || (event->key() == Qt::Key_F10 && event->modifiers() == Qt::ShiftModifier)) {
+        // Only a Deskbar row that received input owns this shortcut; client
+        // windows must keep their own Menu / Shift+F10 context-menu handling.
+        auto *target = qobject_cast<RunningAppWidget *>(m_keyboardTarget.data());
+        if (target) {
+            const QPoint anchor = m_deskbarGeometry.topLeft() + target->mapTo(m_deskbar, QPoint());
+            openRunningApplicationMenu(target->applicationId(), anchor);
+            return true;
+        }
+    }
     if (m_audioManagerVisible) {
         if (event->key() == Qt::Key_Escape) {
             closeAudioManager();
@@ -420,10 +439,10 @@ void Shell::relayout()
             QRect(0, 0, m_outputSize.width() - m_deskbarGeometry.width(), m_outputSize.height()));
 
     if (m_menuVisible) {
-        if (m_activeDBusMenu)
-            showStatusMenu();
+        if (!m_runningApplicationMenuId.isEmpty())
+            openRunningApplicationMenu(m_runningApplicationMenuId, m_menuAnchor);
         else
-            openMenu(m_menuAnchor, m_menuCorner);
+            positionMenu();
     }
 
     emit damaged();
@@ -479,10 +498,66 @@ void Shell::syncWindowList()
     relayout();
 }
 
+void Shell::openRunningApplicationMenu(QString applicationId, const QPoint &anchor)
+{
+    QList<QPointer<wm::Window>> windows;
+    QList<MenuItem> items;
+    bool hasVisible = false;
+    bool hasHidden = false;
+    for (const QPointer<wm::Window> &window : m_runningApplications.value(applicationId)) {
+        if (!window)
+            continue;
+        const bool hidden = window->isMinimized();
+        QString title = window->title();
+        if (title.isEmpty())
+            title = tr("Untitled window");
+        items.append(MenuItem::action(hidden ? tr("Show %1").arg(title) : tr("Hide %1").arg(title),
+                                      windows.size()));
+        windows.append(window);
+        hasVisible |= !hidden;
+        hasHidden |= hidden;
+    }
+    if (windows.isEmpty()) {
+        closeMenu();
+        return;
+    }
+
+    items.append(MenuItem::divider());
+    items.append(MenuItem::action(tr("Show all windows"), kShowAllWindowsItemId, hasHidden));
+    items.append(MenuItem::action(tr("Hide all windows"), kHideAllWindowsItemId, hasVisible));
+    items.append(MenuItem::divider());
+    items.append(MenuItem::action(tr("Close app"), kCloseApplicationItemId));
+
+    openCustomMenu(items, anchor, [this, windows](int id) {
+        // Window changes can reenter the shell; the menu owns guarded snapshots.
+        const auto managed = [this](const QPointer<wm::Window> &window) {
+            return window && m_windowManager->windowsInCreationOrder().contains(window);
+        };
+        if (id >= 0 && id < windows.size()) {
+            const QPointer<wm::Window> &window = windows.at(id);
+            if (managed(window))
+                m_windowManager->setMinimized(window, !window->isMinimized());
+        } else if (id == kShowAllWindowsItemId || id == kHideAllWindowsItemId) {
+            for (const QPointer<wm::Window> &window : windows) {
+                if (managed(window))
+                    m_windowManager->setMinimized(window, id == kHideAllWindowsItemId);
+            }
+        } else if (id == kCloseApplicationItemId) {
+            // Close dialogs before their parents, through the normal client protocol.
+            for (auto it = windows.crbegin(); it != windows.crend(); ++it) {
+                if (managed(*it))
+                    (*it)->sendClose();
+            }
+        }
+    });
+    m_runningApplicationMenuId = applicationId;
+}
+
 void Shell::openMenu(const QPoint &anchor, MenuCorner corner)
 {
     m_activeDBusMenu = nullptr;
     m_customMenuHandler = nullptr;
+    m_runningApplicationMenuId.clear();
     showMenuItems(m_menuItems, anchor, corner, true);
 }
 
@@ -499,6 +574,7 @@ void Shell::prepareLauncher()
 void Shell::openStatusMenu(StatusNotifierItemProxy *item, const QPoint &anchor)
 {
     m_customMenuHandler = nullptr;
+    m_runningApplicationMenuId.clear();
     if (!item)
         return;
     DBusMenuModel *model = item->menuModel();
@@ -543,29 +619,37 @@ void Shell::showMenuItems(const QList<MenuItem> &items, const QPoint &anchor, Me
         prepareLauncher();
     else
         m_menu->setItems(items);
-    const QSize size = m_menu->preferredSize();
-    m_menu->resize(size);
-
-    QPoint topLeft = anchor;
-    if (corner == MenuCorner::TopRight || topLeft.x() + size.width() > m_outputSize.width())
-        topLeft.setX(anchor.x() - size.width());
-    topLeft.setX(qBound(0, topLeft.x(), qMax(0, m_outputSize.width() - size.width())));
-    topLeft.setY(qBound(0, topLeft.y(), qMax(0, m_outputSize.height() - size.height())));
 
     m_menuAnchor = anchor;
     m_menuCorner = corner;
-    m_damage |= QRegion(m_menuGeometry);
-    m_menuGeometry = QRect(topLeft, size);
-    m_damage |= QRegion(m_menuGeometry);
     m_menuVisible = true;
     m_menu->clearHighlight();
     m_deskbar->setMenuOpen(applicationMenu);
+    positionMenu();
+}
+
+void Shell::positionMenu()
+{
+    const QSize preferred = m_menu->preferredSize();
+    const QSize size = m_menu->mode() == MenuView::Mode::Popup ? preferred.boundedTo(m_outputSize) : preferred;
+    m_menu->resize(size);
+
+    QPoint topLeft = m_menuAnchor;
+    if (m_menuCorner == MenuCorner::TopRight || topLeft.x() + size.width() > m_outputSize.width())
+        topLeft.setX(m_menuAnchor.x() - size.width());
+    topLeft.setX(qBound(0, topLeft.x(), qMax(0, m_outputSize.width() - size.width())));
+    topLeft.setY(qBound(0, topLeft.y(), qMax(0, m_outputSize.height() - size.height())));
+
+    m_damage |= QRegion(m_menuGeometry);
+    m_menuGeometry = QRect(topLeft, size);
+    m_damage |= QRegion(m_menuGeometry);
     emit damaged();
 }
 
 void Shell::openCustomMenu(const QList<MenuItem> &items, const QPoint &anchor, std::function<void(int)> onTriggered)
 {
     m_activeDBusMenu = nullptr;
+    m_runningApplicationMenuId.clear();
     m_customMenuHandler = std::move(onTriggered);
     showMenuItems(items, anchor, MenuCorner::TopRight, false);
 }
@@ -623,6 +707,7 @@ void Shell::closeMenu()
     m_menuVisible = false;
     m_desktopMenuPending = false;
     m_customMenuHandler = nullptr;
+    m_runningApplicationMenuId.clear();
     m_damage |= QRegion(m_menuGeometry);
     m_menu->clearHighlight();
     m_deskbar->setMenuOpen(false);

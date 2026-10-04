@@ -35,6 +35,7 @@ public:
 
 Q_SIGNALS:
     void applicationActivated(const QString &applicationId);
+    void applicationMenuRequested(const QString &applicationId, const QPoint &position);
 
 private:
     QBoxLayout *m_layout = nullptr;

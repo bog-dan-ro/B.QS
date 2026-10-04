@@ -104,10 +104,12 @@ private:
     void relayout();
     void addDamage(const QRegion &region);
     void syncWindowList();
+    void openRunningApplicationMenu(QString applicationId, const QPoint &anchor);
     void openMenu(const QPoint &anchor, MenuCorner corner);
     void openStatusMenu(StatusNotifierItemProxy *item, const QPoint &anchor);
     void showStatusMenu();
     void showMenuItems(const QList<MenuItem> &items, const QPoint &anchor, MenuCorner corner, bool applicationMenu);
+    void positionMenu();
     void openCustomMenu(const QList<MenuItem> &items, const QPoint &anchor, std::function<void(int)> onTriggered);
     void showToolTip(const QIcon &icon, const QString &title, const QString &subTitle, const QPoint &anchor);
     void hideToolTip();
@@ -148,12 +150,14 @@ private:
     bool m_desktopMenuPending = false;
     QPointer<DBusMenuModel> m_activeDBusMenu;
     std::function<void(int)> m_customMenuHandler;
+    QString m_runningApplicationMenuId;
     QPoint m_statusMenuAnchor;
     QHash<QString, QList<QPointer<wm::Window>>> m_runningApplications;
 
     QRegion m_damage;
     QPoint m_pointerPosition;
     QPointer<QWidget> m_pointerTarget;
+    QPointer<QWidget> m_keyboardTarget;
     ShellWidget *m_pointerLayer = nullptr;
     ShellWidget *m_hoverLayer = nullptr;
     QPointer<QWidget> m_hoverTarget;

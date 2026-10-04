@@ -6,6 +6,19 @@ The project combines the lightweight aesthetics and snappy interaction of BeOS/H
 
 ---
 
+## Running application actions
+
+Right-click a running application in the Deskbar to show or hide individual
+windows by title, show or hide all windows in that application group, or close
+the app. Hidden windows remain listed. Close app sends normal close requests to
+all grouped windows, allowing the application to prompt about unsaved work.
+
+The menu updates as windows change and scrolls when the group exceeds the
+screen height. After selecting a Deskbar row, Menu or Shift+F10 opens its menu;
+arrow keys select actions, Enter activates them, and Escape dismisses the menu.
+
+---
+
 ## Project Goals
 
 - **BeOS/Haiku & KDE Inspired Shell**  

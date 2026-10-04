@@ -19,6 +19,12 @@ public:
 
 Q_SIGNALS:
     void applicationActivated(const QString &applicationId);
+    void applicationMenuRequested(const QString &applicationId, const QPoint &position);
+
+protected:
+    void mousePressEvent(QMouseEvent *event) override;
+    void mouseReleaseEvent(QMouseEvent *event) override;
+    void contextMenuEvent(QContextMenuEvent *event) override;
 
 private:
     QString m_applicationId;

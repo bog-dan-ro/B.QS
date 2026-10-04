@@ -55,6 +55,7 @@ Q_SIGNALS:
     void widthChanged(int width);
     void logoClicked();
     void applicationActivated(const QString &applicationId);
+    void applicationMenuRequested(const QString &applicationId, const QPoint &position);
     void audioManagerRequested(const QPoint &anchor);
     void notificationManagerRequested(const QPoint &anchor);
     void statusItemActivated(bqs::shell::StatusNotifierItemProxy *item);

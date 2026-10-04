@@ -38,11 +38,16 @@ constexpr uint32_t kFormat = GBM_FORMAT_XRGB8888;
 constexpr uint64_t kDefaultCursorSize = 64;
 
 /*
- * drmIoctl() retries both EINTR and EAGAIN.  EAGAIN is part of the lease
- * protocol, though: PRESENT and the PRESENT_COPY bootstrap use it to say that
- * the producer has not emitted its FRAME boundary yet.  Preserve that result
- * for the event loop while retaining the conventional EINTR retry.
+ * drmIoctl() retries both EINTR and EAGAIN.  PRESENT and the PRESENT_COPY
+ * bootstrap say that the producer has not emitted its FRAME boundary yet with
+ * ENODATA since Wildcat ABI 1.73, and with EAGAIN before it.  Preserve either
+ * result for the event loop while retaining the conventional EINTR retry.
  */
+bool frameNotReady(int error)
+{
+    return error == ENODATA || error == EAGAIN;
+}
+
 int wildcatIoctl(int fd, unsigned long request, void *argument)
 {
     int result;
@@ -866,15 +871,16 @@ DirectPresentationResult KmsBackend::presentDirect(
         if (!result) {
             m_framePresented = true;
             m_frameDirect = true;
-        } else if (error == EAGAIN || error == ESTALE) {
+        } else if (frameNotReady(error) || error == ESTALE) {
             /*
-             * EAGAIN means the producer is still building the next frame.
+             * ENODATA (EAGAIN before ABI 1.73) means the producer is still
+             * building the next frame.
              * ESTALE means its completed frame belongs to a newer wl_buffer
              * commit than the one Qt has latched so far.  Both are transient:
              * retain the previous scanout, suppress the client's frame
              * callback and poll again after returning to the event loop.
-             * drmIoctl() cannot be used here because libdrm retries EAGAIN
-             * internally forever.
+             * drmIoctl() cannot be used here while kernels before ABI 1.73
+             * are supported: libdrm retries EAGAIN internally forever.
              */
             result = 0;
             m_framePresented = true;
@@ -905,7 +911,7 @@ DirectPresentationResult KmsBackend::presentDirect(
             m_frameFinishNs = timer.nsecsElapsed();
         result = wildcatIoctl(m_fd, DRM_IOCTL_WILDCAT_PRESENT_COPY, &copy);
         error = errno;
-        if (result && error == EAGAIN) {
+        if (result && frameNotReady(error)) {
             /* The wl_buffer commit can reach us just before Mesa's FRAME
              * submission.  Keep the current scanout, withhold the client's
              * next frame callback, and retry this same completed buffer from

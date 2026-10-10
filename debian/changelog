@@ -1,3 +1,11 @@
+bqs (0.2.6-1) unstable; urgency=medium
+
+  * Accept ENODATA as "frame not ready" from the scanout lease (ABI 1.73).
+  * Fix native pointer grabs and dma-buf orientation.
+  * Add running app context menus to Deskbar.
+
+ -- BogDan Vatra <bogdan@kde.org>  Sat, 10 Oct 2026 08:50:00 +0300
+
 bqs (0.2.5-1) unstable; urgency=medium
 
   * Improve phase 7 desktop interactions.

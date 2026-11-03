@@ -157,7 +157,8 @@ bool KmsBackend::start(const QString &devicePath, const QSize &requestedMode)
         return false;
 
 #ifdef DRM_WILDCAT_FEATURE_PRESENT_COPY
-    if (qEnvironmentVariableIntValue("BQS_DIRECT_PRESENT") == 1) {
+    if (!qEnvironmentVariableIsSet("BQS_DIRECT_PRESENT")
+        || qEnvironmentVariableIntValue("BQS_DIRECT_PRESENT") == 1) {
         drm_wildcat_get_info info = {};
         info.size = sizeof(info);
         drmVersion *version = drmGetVersion(m_fd);
@@ -186,7 +187,8 @@ bool KmsBackend::start(const QString &devicePath, const QSize &requestedMode)
         }
     }
 #else
-    if (qEnvironmentVariableIntValue("BQS_DIRECT_PRESENT") == 1)
+    if (!qEnvironmentVariableIsSet("BQS_DIRECT_PRESENT")
+        || qEnvironmentVariableIntValue("BQS_DIRECT_PRESENT") == 1)
         qInfo() << "B.QS direct presentation not compiled in; using GL composition";
 #endif
 

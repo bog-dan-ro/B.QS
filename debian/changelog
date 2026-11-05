@@ -1,3 +1,9 @@
+bqs (0.2.7-1) unstable; urgency=medium
+
+  * Enable direct presentation by default.
+
+ -- BogDan <bogdan@dragon.licentia.eu>  Thu, 05 Nov 2026 14:46:21 +0200
+
 bqs (0.2.6-1) unstable; urgency=medium
 
   * Accept ENODATA as "frame not ready" from the scanout lease (ABI 1.73).

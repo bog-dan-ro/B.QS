@@ -163,7 +163,21 @@ bool KmsBackend::start(const QString &devicePath, const QSize &requestedMode)
     drmVersion *version = drmGetVersion(m_fd);
     const bool wildcat = version && version->name && QByteArray(version->name, version->name_len) == "wildcat";
     drmFreeVersion(version);
-    if (!wildcat) {
+    /*
+     * The native Wildcat backend drives exactly one output.  With the driver's
+     * dual_head=1 the card exposes a CRTC per head (and no native draw
+     * submission), which is what the conventional multi-output path is for.
+     */
+    bool multiHead = false;
+    if (wildcat) {
+        if (drmModeRes *resources = drmModeGetResources(m_fd)) {
+            multiHead = resources->count_crtcs > 1;
+            drmModeFreeResources(resources);
+        }
+        if (multiHead)
+            qInfo() << "B.QS: Wildcat with more than one CRTC (dual head); using the multi-output DRM path";
+    }
+    if (!wildcat || multiHead) {
         m_compositor->setOutputModeSetter({});
         m_desktop = new DrmDesktop(m_compositor, m_fd, m_session, this);
         return m_desktop->start(requestedMode);

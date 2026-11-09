@@ -5,6 +5,8 @@ qt_add_library(bqs_platform STATIC
     CursorTheme.hpp
     DmabufImport.cpp
     DmabufImport.hpp
+    DisplayManager.cpp
+    DisplayManager.hpp
     SeatSession.cpp
     SeatSession.hpp
     XWaylandServer.cpp
@@ -31,6 +33,9 @@ target_link_libraries(bqs_platform
 qt_add_library(bqs_backends STATIC
     backend/KmsBackend.cpp
     backend/KmsBackend.hpp
+    backend/DrmDesktop.cpp
+    backend/DrmDesktop.hpp
+    backend/DrmMode.hpp
     backend/NestedWindow.cpp
     backend/NestedWindow.hpp
     input/LibinputSeat.cpp

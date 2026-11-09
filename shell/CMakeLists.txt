@@ -7,6 +7,8 @@ qt_add_library(bqs_shell STATIC
     Shell.hpp
     ShellWidget.cpp
     ShellWidget.hpp
+    DisplaySettingsView.cpp
+    DisplaySettingsView.hpp
     ToolTipView.cpp
     ToolTipView.hpp
     applications/ApplicationEntry.hpp
@@ -104,6 +106,7 @@ target_link_libraries(bqs_shell
     PUBLIC
         BQS::Decorations
         BQS::Wm
+        BQS::Platform
         Qt6::Core
         Qt6::Gui
         Qt6::Widgets

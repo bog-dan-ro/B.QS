@@ -20,6 +20,7 @@ struct gbm_surface;
 namespace bqs {
 
 class Compositor;
+class DrmDesktop;
 enum class DirectPresentationResult;
 
 namespace platform {
@@ -112,6 +113,9 @@ private:
     void revokeDirect(const platform::DmabufDescription *description);
 
     Compositor *m_compositor = nullptr;
+    DrmDesktop *m_desktop = nullptr;
+    QString m_outputName;
+    QSize m_physicalSize;
     Gl13Renderer m_renderer;
 
     int m_fd = -1;

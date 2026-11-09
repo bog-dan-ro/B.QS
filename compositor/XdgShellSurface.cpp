@@ -2,6 +2,7 @@
 
 #include <QWaylandClient>
 #include <QWaylandSurface>
+#include <QWaylandOutput>
 
 namespace bqs {
 
@@ -19,9 +20,9 @@ XdgShellSurface::XdgShellSurface(QWaylandXdgToplevel *toplevel, QObject *parent)
     connect(m_toplevel, &QWaylandXdgToplevel::setMaximized, this, [this] { emit maximizeRequested(true); });
     connect(m_toplevel, &QWaylandXdgToplevel::unsetMaximized, this, [this] { emit maximizeRequested(false); });
     connect(m_toplevel, &QWaylandXdgToplevel::setFullscreen, this,
-            [this](QWaylandOutput *) { emit fullscreenRequested(true); });
+            [this](QWaylandOutput *output) { m_fullscreenOutput = output; emit fullscreenRequested(true); });
     connect(m_toplevel, &QWaylandXdgToplevel::unsetFullscreen, this,
-            [this] { emit fullscreenRequested(false); });
+            [this] { m_fullscreenOutput = nullptr; emit fullscreenRequested(false); });
     connect(m_toplevel, &QWaylandXdgToplevel::setMinimized, this, &ShellSurface::minimizeRequested);
     connect(m_toplevel, &QWaylandXdgToplevel::parentToplevelChanged, this, &ShellSurface::parentSurfaceChanged);
     connect(m_toplevel, &QWaylandXdgToplevel::modalChanged, this, &ShellSurface::modalChanged);
@@ -45,6 +46,11 @@ XdgShellSurface::XdgShellSurface(QWaylandXdgToplevel *toplevel, QObject *parent)
 QWaylandSurface *XdgShellSurface::surface() const
 {
     return m_toplevel ? m_toplevel->xdgSurface()->surface() : nullptr;
+}
+
+QWaylandOutput *XdgShellSurface::requestedFullscreenOutput() const
+{
+    return m_fullscreenOutput;
 }
 
 QString XdgShellSurface::title() const

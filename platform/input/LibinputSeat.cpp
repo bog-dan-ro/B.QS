@@ -71,7 +71,23 @@ Qt::MouseButton mouseButton(quint32 code)
  */
 int shellKey(quint32 code)
 {
+    if (code >= KEY_1 && code <= KEY_9)
+        return Qt::Key_1 + int(code - KEY_1);
     switch (code) {
+    case KEY_0:
+        return Qt::Key_0;
+    case KEY_MINUS:
+        return Qt::Key_Minus;
+    case KEY_TAB:
+        return Qt::Key_Tab;
+    case KEY_BACKSPACE:
+        return Qt::Key_Backspace;
+    case KEY_DELETE:
+        return Qt::Key_Delete;
+    case KEY_HOME:
+        return Qt::Key_Home;
+    case KEY_END:
+        return Qt::Key_End;
     case KEY_ESC:
         return Qt::Key_Escape;
     case KEY_ENTER:
@@ -112,6 +128,10 @@ LibinputSeat::~LibinputSeat()
 bool LibinputSeat::start(const QRect &outputGeometry)
 {
     m_bounds = outputGeometry;
+    connect(m_compositor->displayManager(), &DisplayManager::changed, this, [this] {
+        m_bounds = m_compositor->displayManager()->desktopGeometry();
+        movePointerTo(m_compositor->displayManager()->constrainPointer(m_pointer.toPoint()));
+    });
     m_pointer = QPointF(m_bounds.center());
 
     m_udev = udev_new();
@@ -208,8 +228,8 @@ void LibinputSeat::handleEvent(libinput_event *event)
     case LIBINPUT_EVENT_POINTER_MOTION_ABSOLUTE: {
         libinput_event_pointer *pointer = libinput_event_get_pointer_event(event);
         movePointerTo(QPointF(
-            libinput_event_pointer_get_absolute_x_transformed(pointer, m_bounds.width()),
-            libinput_event_pointer_get_absolute_y_transformed(pointer, m_bounds.height())));
+            m_bounds.x() + libinput_event_pointer_get_absolute_x_transformed(pointer, m_bounds.width()),
+            m_bounds.y() + libinput_event_pointer_get_absolute_y_transformed(pointer, m_bounds.height())));
         reportRate(libinput_event_pointer_get_time_usec(pointer));
         break;
     }
@@ -265,8 +285,11 @@ void LibinputSeat::handleEvent(libinput_event *event)
 
         // Qt's Wayland seat wants the scan code in the X11 convention, which is
         // the evdev code plus eight.
-        QKeyEvent key(pressed ? QEvent::KeyPress : QEvent::KeyRelease, shellKey(code),
-                      Qt::NoModifier, code + 8, code, 0);
+        const int qtKey = shellKey(code);
+        const QString text = (qtKey >= Qt::Key_0 && qtKey <= Qt::Key_9) || qtKey == Qt::Key_Minus
+                ? QString(QChar(qtKey)) : QString();
+        QKeyEvent key(pressed ? QEvent::KeyPress : QEvent::KeyRelease, qtKey,
+                      Qt::NoModifier, code + 8, code, 0, text);
         if (pressed)
             m_compositor->handleKeyPress(&key);
         else
@@ -280,8 +303,8 @@ void LibinputSeat::handleEvent(libinput_event *event)
 
 void LibinputSeat::movePointerTo(const QPointF &position)
 {
-    m_pointer.setX(qBound(qreal(m_bounds.left()), position.x(), qreal(m_bounds.right())));
-    m_pointer.setY(qBound(qreal(m_bounds.top()), position.y(), qreal(m_bounds.bottom())));
+    const QPoint constrained = m_compositor->displayManager()->constrainPointer(position.toPoint());
+    m_pointer = constrained == position.toPoint() ? position : QPointF(constrained);
     m_motionPending = true;
     ++m_rawMotion;
 }

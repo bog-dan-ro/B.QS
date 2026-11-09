@@ -1,4 +1,5 @@
 #include "compositor/Compositor.hpp"
+#include "compositor/FractionalScale.hpp"
 
 #include "compositor/DmabufClientBuffer.hpp"
 #include "compositor/XWaylandManager.hpp"
@@ -16,6 +17,8 @@
 #include "wm/WindowManager.hpp"
 
 #include <QDebug>
+#include <utility>
+#include <algorithm>
 #include <QGuiApplication>
 #include <QKeyEvent>
 #include <QRegion>
@@ -131,7 +134,9 @@ Compositor::Compositor(QObject *parent)
     setUseHardwareIntegrationExtension(true);
     m_forceFullRepaint = qEnvironmentVariableIsSet("BQS_FULL_REPAINT");
     m_debugDamage = qEnvironmentVariableIsSet("BQS_DAMAGE_DEBUG");
-    m_fullRepaintFrames = kFullRepaintFrames;
+
+    m_displayManager = new platform::DisplayManager(this);
+    connect(m_displayManager, &platform::DisplayManager::changed, this, &Compositor::syncOutputs);
 
     m_windowManager = new wm::WindowManager(m_decoration.get(), this);
     m_windowManager->setOutputModeRequester(
@@ -186,39 +191,7 @@ bool Compositor::requestOutputMode(const QSize &size)
     const QWaylandOutputMode mode = m_outputModeSetter(size);
     if (!mode.isValid())
         return false;
-    const QSize achieved = mode.size();
-    if (mode == m_output->currentMode())
-        return true;
-
-    /*
-     * Republish the output at the new mode.  A client reads its size from
-     * wl_output, and the window manager and the shell lay out against it, so
-     * changing the CRTC without saying so leaves every one of them describing
-     * a screen that no longer exists.
-     */
-    /*
-     * Both Qt setters send wl_output.done. Queue the new logical size before
-     * setCurrentMode() publishes its done, so clients never observe a small
-     * physical mode paired with the old desktop logical size. SDL computes a
-     * scale from that pair. The public setter below then updates Qt's cached
-     * geometry and completes the xdg-output event batch for older clients.
-     * The desktop remains the preferred mode; current describes the hardware.
-     */
-    if (m_xdgOutput && m_xdgOutput->logicalSize() != achieved)
-        QWaylandXdgOutputV1Private::get(m_xdgOutput)->sendLogicalSize(achieved);
-    m_output->addMode(mode);
-    m_output->setCurrentMode(mode);
-    /*
-     * And say so through xdg-output in the same breath: toolkits read the
-     * logical size from there, and leaving it to the next frame is a window in
-     * which a client can size itself to the mode that just went away.
-     */
-    if (m_xdgOutput && m_xdgOutput->logicalSize() != achieved)
-        m_xdgOutput->setLogicalSize(achieved);
-
-    m_windowManager->setOutputSize(achieved);
-    m_shell->setOutputSize(achieved);
-    requestFullRepaint();
+    m_displayManager->updateMode(m_displayManager->configurations().first().id, mode);
     return true;
 }
 
@@ -226,23 +199,20 @@ void Compositor::initialize()
 {
     if (m_initialized)
         return;
-    if (!m_window && m_configuredOutputSize.isEmpty())
+    if (m_outputs.isEmpty() && !m_window && m_configuredOutputSize.isEmpty())
         qFatal("Cannot initialize B.QS without an output");
 
-    m_output = new QWaylandOutput(this, m_window);
-    m_output->setManufacturer(QStringLiteral("B.QS"));
-    // One compositor pixel per output pixel, always: a host's scale factor is
-    // the host's business and a real mode has no scale factor at all.
-    m_output->setScaleFactor(1);
-    if (m_window) {
-        m_output->setModel(QStringLiteral("Nested development output"));
-        m_output->setSizeFollowsWindow(true);
-    } else {
-        m_output->setModel(QStringLiteral("DRM/KMS output"));
-        const QWaylandOutputMode mode(m_configuredOutputSize, m_configuredRefreshRate);
-        m_output->addMode(mode, true);
-        m_output->setCurrentMode(mode);
+    if (m_outputs.isEmpty()) {
+        const QSize size = m_window ? m_window->size() * m_window->devicePixelRatio() : m_configuredOutputSize;
+        const QWaylandOutputMode mode(size, m_configuredRefreshRate);
+        addOutput({{QStringLiteral("BQS-1"), mode, {}, 96, true, true},
+                   tr("B.QS display"), {}, {mode}, bool(m_window)}, m_window);
     }
+    for (auto it = m_outputs.begin(); it != m_outputs.end(); ++it) {
+        it->output = new QWaylandOutput(this, it->window);
+        it->output->setSizeFollowsWindow(false);
+    }
+    m_output = m_outputs.value(m_displayManager->configurations().first().id).output;
 
     // Qt looks up the client buffer integration by this key while it creates
     // the display, and B.QS registers itself as the plugin behind it.
@@ -312,18 +282,10 @@ void Compositor::initialize()
      * which the renderer and input mapping already consume.
      */
     new QWaylandViewporter(this);
-    auto *xdgOutputManager = new QWaylandXdgOutputManagerV1(this);
-    m_xdgOutput = new QWaylandXdgOutputV1(m_output, xdgOutputManager);
-    /*
-     * QWaylandXdgOutputV1 has an independent logical size whose default is
-     * -1x-1.  Qt clients use it to constrain popup windows and collapse QMenus
-     * to 0x0 when it is invalid.
-     */
-    const QSize initialOutputSize = m_window ? m_window->size() * m_window->devicePixelRatio()
-                                             : m_configuredOutputSize;
-    m_xdgOutput->setLogicalSize(initialOutputSize);
-    m_xdgOutput->setName(QStringLiteral("BQS-1"));
-    m_xdgOutput->setDescription(QStringLiteral("B.QS output"));
+    m_fractionalScale = std::make_unique<FractionalScaleManager>(this, [this](QWaylandSurface *surface) {
+        return surfaceScale(surface);
+    });
+    m_xdgOutputManager = new QWaylandXdgOutputManagerV1(this);
 
     enableAcceleratedClients();
 
@@ -331,31 +293,176 @@ void Compositor::initialize()
     connect(m_shell, &shell::Shell::damaged, this, &Compositor::renderRequested);
     connect(m_shell, &shell::Shell::quitRequested, this, &Compositor::quitRequested);
 
-    startXWayland();
-
     m_initialized = true;
+    m_shell->setDisplayManager(m_displayManager);
+    syncOutputs();
+    if (qEnvironmentVariableIsSet("BQS_OPEN_DISPLAY_SETTINGS"))
+        m_shell->openDisplaySettings();
+    startXWayland();
     qInfo().noquote() << "B.QS Wayland socket:" << socketName();
 }
 
-void Compositor::render(Gl13Renderer *renderer, const QSize &logicalSize, qreal devicePixelRatio)
+void Compositor::addOutput(const platform::Display &display, QWindow *window)
 {
-    if (m_xdgOutput->logicalSize() != logicalSize)
-        m_xdgOutput->setLogicalSize(logicalSize);
+    Q_ASSERT(!m_initialized);
+    OutputState state;
+    state.window = window;
+    m_outputs.insert(display.configuration.id, state);
+    auto displays = m_displayManager->displays();
+    displays.append(display);
+    m_displayManager->setDisplays(displays);
+}
 
-    m_windowManager->setOutputSize(logicalSize);
-    m_shell->setOutputSize(logicalSize);
-    m_windowManager->updateForFrame();
-
-    const QRect outputRect(QPoint(0, 0), logicalSize);
-    QRegion damage = m_windowManager->takeDamage() | m_shell->takeDamage();
-    if (logicalSize != m_lastOutputSize) {
-        m_lastOutputSize = logicalSize;
-        m_fullRepaintFrames = kFullRepaintFrames;
+void Compositor::removeOutput(const QString &id)
+{
+    if (!m_outputs.contains(id) || m_outputs.size() <= 1)
+        return;
+    auto displays = m_displayManager->displays();
+    displays.removeIf([&](const platform::Display &d) { return d.configuration.id == id; });
+    if (std::none_of(displays.cbegin(), displays.cend(), [](const auto &d) {
+            return d.configuration.enabled && d.configuration.primary;
+        })) {
+        for (auto &d : displays) {
+            if (d.configuration.enabled) {
+                d.configuration.primary = true;
+                break;
+            }
+        }
     }
-    if (m_fullRepaintFrames > 0) {
-        --m_fullRepaintFrames;
+    auto state = m_outputs.take(id);
+    m_displayManager->setDisplays(displays);
+    delete state.xdgOutput;
+    delete state.output;
+}
+
+void Compositor::syncOutputs()
+{
+    if (!m_initialized)
+        return;
+    QList<wm::WindowManager::Output> outputs;
+    for (const platform::Display &display : m_displayManager->displays()) {
+        const auto &c = display.configuration;
+        auto &state = m_outputs[c.id];
+        if (!c.enabled)
+            continue;
+        if (!state.output) {
+            state.output = new QWaylandOutput(this, state.window);
+            state.output->setSizeFollowsWindow(false);
+        }
+        auto *output = state.output;
+        output->setManufacturer(QStringLiteral("B.QS"));
+        output->setModel(display.description);
+        output->setPhysicalSize(display.physicalSize);
+        if (!state.xdgOutput) {
+            state.xdgOutput = new QWaylandXdgOutputV1(output, m_xdgOutputManager);
+            state.xdgOutput->setName(c.id);
+            state.xdgOutput->setDescription(display.description);
+        }
+        const QSize logicalSize = c.geometry().size();
+        if (state.xdgOutput->logicalSize() != logicalSize)
+            QWaylandXdgOutputV1Private::get(state.xdgOutput)->sendLogicalSize(logicalSize);
+        state.xdgOutput->setLogicalPosition(c.position);
+        output->setPosition(c.position);
+        output->setScaleFactor(qCeil(c.scale()));
+        const auto advertised = output->modes();
+        for (const auto &mode : display.modes) {
+            if (!advertised.contains(mode))
+                output->addMode(mode, mode == c.mode);
+        }
+        output->setCurrentMode(c.mode);
+        state.xdgOutput->setLogicalSize(logicalSize);
+        outputs.append({output, c.geometry(), c.geometry()});
+        if (c.primary) {
+            m_output = output;
+            m_xdgOutput = state.xdgOutput;
+            setDefaultOutput(output);
+        }
+    }
+    m_windowManager->setOutputs(outputs, m_output);
+    m_fractionalScale->update();
+    m_shell->setOutputGeometry(m_displayManager->primaryGeometry());
+    // Reassign views before removing globals, so clients get leave/enter and
+    // frame callbacks from the surviving output.
+    for (const auto &c : m_displayManager->configurations()) {
+        if (c.enabled)
+            continue;
+        auto &state = m_outputs[c.id];
+        delete state.xdgOutput;
+        state.xdgOutput = nullptr;
+        delete state.output;
+        state.output = nullptr;
+    }
+    requestFullRepaint();
+}
+
+void Compositor::render(Gl13Renderer *renderer, const QSize &pixelSize, qreal)
+{
+    const QString id = m_displayManager->configurations().first().id;
+    m_displayManager->updateMode(id, QWaylandOutputMode(pixelSize, m_displayManager->configurations().first().mode.refreshRate()));
+    renderFrame(renderer, id);
+}
+
+void Compositor::renderOutput(Gl13Renderer *renderer, const QString &id)
+{
+    renderFrame(renderer, id);
+}
+
+qreal Compositor::surfaceScale(QWaylandSurface *surface) const
+{
+    QRect rect;
+    if (auto *window = m_windowManager->windowForSurface(surface))
+        rect = window->clientRect();
+    else {
+        for (auto *popup : m_windowManager->popups()) {
+            if (popup->surface() == surface) {
+                rect = popup->surfaceRect();
+                break;
+            }
+        }
+    }
+    qreal scale = 0;
+    qreal fallback = 1;
+    for (const auto &c : m_displayManager->configurations()) {
+        if (c.enabled && c.primary)
+            fallback = c.scale();
+        if (c.enabled && c.geometry().intersects(rect))
+            scale = qMax(scale, c.scale());
+    }
+    return scale > 0 ? scale : fallback;
+}
+
+void Compositor::renderFrame(Gl13Renderer *renderer, const QString &id)
+{
+    auto it = m_outputs.find(id);
+    if (it == m_outputs.end() || !it->output)
+        return;
+    auto &state = it.value();
+    QWaylandOutput *output = state.output;
+    platform::DisplayConfiguration configuration;
+    for (const auto &c : m_displayManager->configurations()) {
+        if (c.id == id)
+            configuration = c;
+    }
+    const QRect outputRect = configuration.geometry();
+    const QSize logicalSize = outputRect.size();
+    const qreal devicePixelRatio = configuration.scale();
+    m_windowManager->updateForFrame();
+    m_windowManager->updateViewOutputs();
+    m_fractionalScale->update();
+
+    // Each swap chain consumes its own pending damage and buffer-age history.
+    const QRegion sceneDamage = m_windowManager->takeDamage() | m_shell->takeDamage();
+    for (auto &target : m_outputs)
+        target.pendingDamage |= sceneDamage;
+    QRegion damage = std::exchange(state.pendingDamage, QRegion());
+    if (outputRect != state.lastGeometry) {
+        state.lastGeometry = outputRect;
+        state.fullRepaintFrames = kFullRepaintFrames;
+    }
+    if (state.fullRepaintFrames > 0) {
+        --state.fullRepaintFrames;
         damage = QRegion(outputRect);
-        m_damageHistory.clear();
+        state.damageHistory.clear();
     }
     damage &= QRegion(outputRect);
 
@@ -375,7 +482,7 @@ void Compositor::render(Gl13Renderer *renderer, const QSize &logicalSize, qreal 
     if (++m_frameCount > 2)
         renderer->noteBufferAge(age);
     QRegion repaint = damage;
-    if (age <= 0 || age - 1 > m_damageHistory.size()) {
+    if (age <= 0 || age - 1 > state.damageHistory.size()) {
         /*
          * Either the age is unknown, or the buffer is older than anything
          * remembered about it. Stopping at the end of the history instead would
@@ -386,12 +493,12 @@ void Compositor::render(Gl13Renderer *renderer, const QSize &logicalSize, qreal 
         repaint = QRegion(outputRect);
     } else {
         for (int index = 0; index < age - 1; ++index)
-            repaint |= m_damageHistory.at(index);
+            repaint |= state.damageHistory.at(index);
     }
 
-    m_damageHistory.prepend(damage);
-    while (m_damageHistory.size() > kDamageHistoryDepth)
-        m_damageHistory.removeLast();
+    state.damageHistory.prepend(damage);
+    while (state.damageHistory.size() > kDamageHistoryDepth)
+        state.damageHistory.removeLast();
 
     if (repaint.rectCount() > kMaximumRepaintRects)
         repaint = QRegion(repaint.boundingRect());
@@ -402,8 +509,8 @@ void Compositor::render(Gl13Renderer *renderer, const QSize &logicalSize, qreal 
                           << repaint.boundingRect() << repaint.rectCount() << "rects";
     }
 
-    if (m_output)
-        m_output->frameStarted();
+    if (output)
+        output->frameStarted();
 
     // Latch every client's newest buffer before drawing anything, so that a
     // surface which is not composited this frame still releases its buffers.
@@ -442,12 +549,12 @@ void Compositor::render(Gl13Renderer *renderer, const QSize &logicalSize, qreal 
     wm::Window *exclusive = nullptr;
     for (auto it = windows.crbegin(); it != windows.crend(); ++it) {
         wm::Window *window = *it;
-        if (!window->view()->hasContent())
+        if (!window->view()->hasContent() || !window->frameRect().intersects(outputRect))
             continue;
-        if (window->isFullscreen() && viewIsOpaque(window->view())
+        if (!m_shell->displaySettingsVisible() && window->isFullscreen() && viewIsOpaque(window->view())
             && window->clientRect().contains(outputRect)) {
             exclusive = window;
-        } else if (window->isFullscreen() && !m_exclusiveRefused) {
+        } else if (!m_shell->displaySettingsVisible() && window->isFullscreen() && !m_exclusiveRefused) {
             // A fullscreen window that does NOT get the output is the case
             // worth explaining: from outside it looks identical to one that
             // was never asked to go fullscreen at all.
@@ -466,7 +573,7 @@ void Compositor::render(Gl13Renderer *renderer, const QSize &logicalSize, qreal 
     const bool noPopups = m_windowManager->popups().isEmpty();
     bool directExact = false;
     bool directAttempted = false;
-    if (exclusive && m_directPresenter && devicePixelRatio == 1.0 && noPopups) {
+    if (exclusive && m_outputs.size() == 1 && m_directPresenter && devicePixelRatio == 1.0 && noPopups) {
         SurfaceView *view = exclusive->view();
         QWaylandSurface *surface = view->surface();
         QWaylandBufferRef buffer = view->currentBuffer();
@@ -504,10 +611,10 @@ void Compositor::render(Gl13Renderer *renderer, const QSize &logicalSize, qreal 
             // requestFullRepaint() here feeds renderRequested back into this
             // path forever, copying the producer's next, unfinished frame
             // between commits and making every DRAW compete with a swap.
-            m_fullRepaintFrames = kFullRepaintFrames;
-            m_damageHistory.clear();
-            if (m_output && direct == DirectPresentationResult::Presented)
-                m_output->sendFrameCallbacks();
+            state.fullRepaintFrames = kFullRepaintFrames;
+            state.damageHistory.clear();
+            if (output && direct == DirectPresentationResult::Presented)
+                output->sendFrameCallbacks();
             return;
         }
     }
@@ -543,7 +650,7 @@ void Compositor::render(Gl13Renderer *renderer, const QSize &logicalSize, qreal 
     QList<wm::Window *> visible;
     for (auto it = windows.crbegin(); it != windows.crend(); ++it) {
         wm::Window *window = *it;
-        if (!window->view()->hasContent())
+        if (!window->view()->hasContent() || !window->frameRect().intersects(outputRect))
             continue;
 
         const QRegion painted = window->isDecorated()
@@ -565,7 +672,7 @@ void Compositor::render(Gl13Renderer *renderer, const QSize &logicalSize, qreal 
     }
 
     renderer->beginFrame(logicalSize, devicePixelRatio, m_shell->desktopColor(), repaint,
-                         exclusive == nullptr);
+                         exclusive == nullptr, outputRect.topLeft(), configuration.mode.size());
 
     if (exclusive) {
         // Said once, because the difference between "fullscreen" and "the
@@ -594,8 +701,8 @@ void Compositor::render(Gl13Renderer *renderer, const QSize &logicalSize, qreal 
                 renderer->drawSurface(popup, popup->surfaceRect(), popup->surface()->sourceGeometry());
         }
         renderer->endFrame();
-        if (m_output)
-            m_output->sendFrameCallbacks();
+        if (output)
+            output->sendFrameCallbacks();
         return;
     }
 
@@ -636,6 +743,8 @@ void Compositor::render(Gl13Renderer *renderer, const QSize &logicalSize, qreal 
     // The shell is composited above every window, the way the Deskbar is always
     // reachable in BeOS.
     for (const shell::Shell::Layer &layer : layers) {
+        if (!layer.geometry.intersects(outputRect))
+            continue;
         const QImage &backingImage = layer.widget->backingImage(devicePixelRatio);
         const quint64 revision = layer.widget->revision();
         renderer->drawImage(layer.widget, backingImage, revision, layer.geometry,
@@ -644,13 +753,14 @@ void Compositor::render(Gl13Renderer *renderer, const QSize &logicalSize, qreal 
 
     renderer->endFrame();
 
-    if (m_output)
-        m_output->sendFrameCallbacks();
+    if (output)
+        output->sendFrameCallbacks();
 }
 
 void Compositor::requestFullRepaint()
 {
-    m_fullRepaintFrames = kFullRepaintFrames;
+    for (auto &state : m_outputs)
+        state.fullRepaintFrames = kFullRepaintFrames;
     emit renderRequested();
 }
 
@@ -853,8 +963,10 @@ void Compositor::updateKeyboardState(QKeyEvent *event, bool pressed)
 void Compositor::handleKeyPress(QKeyEvent *event)
 {
     updateKeyboardState(event, true);
-    if (m_shell->handleKeyPress(event))
+    if (m_shell->handleKeyPress(event)) {
+        m_shellKeys.insert(event->nativeScanCode());
         return;
+    }
 
     defaultSeat()->sendKeyPressEvent(event->nativeScanCode());
 }
@@ -862,6 +974,10 @@ void Compositor::handleKeyPress(QKeyEvent *event)
 void Compositor::handleKeyRelease(QKeyEvent *event)
 {
     updateKeyboardState(event, false);
+    if (m_shellKeys.remove(event->nativeScanCode())) {
+        m_shell->handleKeyRelease(event);
+        return;
+    }
     defaultSeat()->sendKeyReleaseEvent(event->nativeScanCode());
 }
 

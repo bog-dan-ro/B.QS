@@ -19,6 +19,8 @@ target_link_libraries(bqs_surface_view
 qt_add_library(bqs_compositor STATIC
     Compositor.cpp
     Compositor.hpp
+    FractionalScale.cpp
+    FractionalScale.hpp
     DmabufClientBuffer.cpp
     DmabufClientBuffer.hpp
     DmabufIntegrationPlugin.cpp
@@ -44,6 +46,7 @@ qt_generate_wayland_protocol_server_sources(bqs_compositor
         "${WAYLAND_PROTOCOLS_DIR}/unstable/relative-pointer/relative-pointer-unstable-v1.xml"
         "${WAYLAND_PROTOCOLS_DIR}/staging/xdg-toplevel-drag/xdg-toplevel-drag-v1.xml"
         "${WAYLAND_PROTOCOLS_DIR}/stable/xdg-shell/xdg-shell.xml"
+        "${WAYLAND_PROTOCOLS_DIR}/staging/fractional-scale/fractional-scale-v1.xml"
 )
 
 target_include_directories(bqs_compositor

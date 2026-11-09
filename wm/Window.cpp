@@ -89,6 +89,15 @@ QSize Window::size() const
     return m_size;
 }
 
+void Window::translateForOutput(const QPoint &delta)
+{
+    if (m_restoreRect.isValid())
+        m_restoreRect.translate(delta);
+    if (m_fullscreenRestoreRect.isValid())
+        m_fullscreenRestoreRect.translate(delta);
+    setPosition(m_position + delta);
+}
+
 QSize Window::committedSize() const
 {
     return m_view->windowSize();
@@ -182,6 +191,15 @@ void Window::setMaximized(bool maximized, const QRect &availableFrameRect)
         setTargetSize(m_restoreRect.size());
     }
     emit damaged();
+}
+
+void Window::updateMaximizedGeometry(const QRect &availableFrameRect)
+{
+    if (!m_maximized)
+        return;
+    const QMargins margins = isDecorated() ? m_decoration->margins() : QMargins();
+    setPosition(availableFrameRect.topLeft() + QPoint(margins.left(), margins.top()));
+    setTargetSize(isDecorated() ? m_decoration->clientSizeFor(availableFrameRect.size()) : availableFrameRect.size());
 }
 
 bool Window::isFullscreen() const

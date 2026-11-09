@@ -1,4 +1,6 @@
 #include "platform/backend/KmsBackend.hpp"
+#include "platform/backend/DrmDesktop.hpp"
+#include "platform/backend/DrmMode.hpp"
 
 #include "compositor/Compositor.hpp"
 #include "platform/CursorTheme.hpp"
@@ -96,6 +98,8 @@ KmsBackend::KmsBackend(Compositor *compositor, QObject *parent)
 
 KmsBackend::~KmsBackend()
 {
+    delete m_desktop;
+    m_desktop = nullptr;
     /*
      * Input first, while the seat session it opened its devices through still
      * exists: libinput closes every device from libinput_unref, through
@@ -113,6 +117,10 @@ KmsBackend::~KmsBackend()
     m_compositor->setDirectPresentationRevoker({});
 
     if (m_display != EGL_NO_DISPLAY) {
+        if (m_context != EGL_NO_CONTEXT && m_surface != EGL_NO_SURFACE) {
+            eglMakeCurrent(m_display, m_surface, m_surface, m_context);
+            m_renderer.releaseResources();
+        }
         eglMakeCurrent(m_display, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT);
         if (m_context != EGL_NO_CONTEXT)
             eglDestroyContext(m_display, m_context);
@@ -150,7 +158,17 @@ bool KmsBackend::start(const QString &devicePath, const QSize &requestedMode)
         return setOutputMode(size) ? QWaylandOutputMode(outputSize(), refreshRate())
                                    : QWaylandOutputMode();
     });
-    if (!openDevice(devicePath) || !selectMode(requestedMode) || !setMode() || !createGraphics())
+    if (!openDevice(devicePath))
+        return false;
+    drmVersion *version = drmGetVersion(m_fd);
+    const bool wildcat = version && version->name && QByteArray(version->name, version->name_len) == "wildcat";
+    drmFreeVersion(version);
+    if (!wildcat) {
+        m_compositor->setOutputModeSetter({});
+        m_desktop = new DrmDesktop(m_compositor, m_fd, m_session, this);
+        return m_desktop->start(requestedMode);
+    }
+    if (!selectMode(requestedMode) || !setMode() || !createGraphics())
         return false;
 
     if (!m_renderer.initialize())
@@ -202,8 +220,32 @@ bool KmsBackend::start(const QString &devicePath, const QSize &requestedMode)
      * a lower bound on the real rotation, not the rotation.
      */
     m_compositor->setBufferAgeBias(1);
-    m_compositor->setOutputSize(outputSize(), refreshRate());
+    QList<QWaylandOutputMode> modes;
+    for (const auto &mode : m_modes) {
+        if (!modes.contains(waylandMode(mode)))
+            modes.append(waylandMode(mode));
+    }
+    m_compositor->addOutput({{m_outputName, waylandMode(m_mode), {}, 96, true, true},
+                             QStringLiteral("Wildcat display"), m_physicalSize, modes});
+    m_compositor->displayManager()->setApplyHandler([this](const auto &configurations, QString *error) {
+        const auto &c = configurations.first();
+        for (const auto &mode : m_modes) {
+            if (waylandMode(mode) != c.mode)
+                continue;
+            if (waylandMode(m_mode) != c.mode && !applyMode(mode)) {
+                if (error)
+                    *error = tr("The driver could not apply this display mode.");
+                return false;
+            }
+            m_desktopMode = mode;
+            return true;
+        }
+        return false;
+    });
     m_compositor->initialize();
+    QString settingsError;
+    if (!m_compositor->displayManager()->restoreSaved(&settingsError))
+        qInfo().noquote() << "B.QS uses the default display mode:" << settingsError;
 
     m_vblankPacing = qEnvironmentVariable("BQS_VBLANK_PACING") != QLatin1String("0");
     if (m_vblankPacing) {
@@ -232,8 +274,7 @@ QSize KmsBackend::outputSize() const
 
 int KmsBackend::refreshRate() const
 {
-    // Wayland reports millihertz.
-    return m_mode.vrefresh * 1000;
+    return waylandMode(m_mode).refreshRate();
 }
 
 bool KmsBackend::openDevice(const QString &devicePath)
@@ -314,6 +355,9 @@ bool KmsBackend::selectMode(const QSize &requested)
                 for (int i = 0; i < connector->count_modes; ++i)
                     m_modes.append(connector->modes[i]);
                 m_connectorId = connector->connector_id;
+                m_outputName = QStringLiteral("%1-%2").arg(QString::fromLatin1(drmModeGetConnectorTypeName(connector->connector_type)))
+                                .arg(connector->connector_type_id);
+                m_physicalSize = {int(connector->mmWidth), int(connector->mmHeight)};
                 found = true;
             } else {
                 qCritical().noquote() << "B.QS found no" << requested.width() << "x" << requested.height()
@@ -623,7 +667,7 @@ void KmsBackend::restoreMode()
 bool KmsBackend::startInput()
 {
     m_seat = new platform::LibinputSeat(m_compositor, m_session, this);
-    if (!m_seat->start(QRect(QPoint(0, 0), outputSize())))
+    if (!m_seat->start(m_compositor->displayManager()->desktopGeometry()))
         return false;
 
     uint64_t width = 0;
@@ -741,8 +785,9 @@ void KmsBackend::updateCursor(const QPoint &position)
 
     // The plane is placed by its top left corner, so the hotspot is ours to
     // subtract; the driver clips a sprite that lands partly off the left or top.
-    drmModeMoveCursor(m_fd, m_crtcId, position.x() - m_cursorHotspot.x(),
-                      position.y() - m_cursorHotspot.y());
+    const auto configuration = m_compositor->displayManager()->configurations().first();
+    const QPoint pixels = ((position - configuration.position) * configuration.scale());
+    drmModeMoveCursor(m_fd, m_crtcId, pixels.x() - m_cursorHotspot.x(), pixels.y() - m_cursorHotspot.y());
 }
 
 void KmsBackend::destroyCursor()

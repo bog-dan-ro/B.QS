@@ -19,6 +19,59 @@ arrow keys select actions, Enter activates them, and Escape dismisses the menu.
 
 ---
 
+## Displays
+
+Open **Displays** from the Deskbar launcher (search for “Displays”). Select a
+monitor to change its resolution, refresh rate, UI scale/DPI, position, enabled
+state, or primary status. The primary display contains the Deskbar. Windows can
+span displays; maximize and fullscreen use the window's display, and a Wayland
+client can explicitly choose its fullscreen output.
+
+Positions use logical desktop pixels and may be negative. **Arrange left to
+right** lays out enabled displays without overlap. UI DPI controls text and
+control scaling: 96 DPI is 100%, 144 DPI is 150%, and 192 DPI is 200%. Physical
+monitor DPI is shown separately when the connector reports its dimensions.
+
+**Apply** previews the entire setup for 15 seconds. **Keep changes** saves it;
+**Revert**, Escape, closing the panel, or letting the timer expire restores the
+previous setup. At least one display must stay enabled. B.QS rejects unsupported
+mode/refresh combinations and overlapping display rectangles. Confirmed settings
+are stored in `~/.config/BQS/B.QS.conf` (`BQS_SETTINGS_FILE` overrides the path),
+and restored only when they match the connected displays and available modes.
+
+For local development, each nested display has its own window:
+
+```sh
+./build/bqs --outputs 2 --size 1000x760 --display-settings
+```
+
+Nested resolution changes resize the corresponding host window; its host session
+controls the physical monitor refresh. Resizing a host window updates the virtual
+display and moves subsequent displays to keep them apart. Closing a nested output
+moves its windows onto a remaining display. Closing the last enabled output exits
+B.QS.
+
+With `--kms`, conventional DRM drivers use a separate GBM swap chain and page
+flips for each connected connector, with compatible, distinct CRTCs. Connect the
+monitors before starting B.QS: physical connector hotplug currently requires a
+restart. Wildcat retains its existing native-swap backend and the single output
+currently exposed by its driver. Multi-output native DRM scanout and the new
+Wildcat display settings still need hardware validation; local testing uses
+nested outputs and leaves the Blade available for other work.
+
+The headless suite includes display validation, failed-modeset recovery,
+persistence, timeout reversion, geometry, placement, and settings-widget checks.
+The graphical integration test runs a real Wayland client across two outputs,
+including framebuffer comparisons:
+
+```sh
+cmake --build build
+ctest --test-dir build --output-on-failure
+QT_QPA_PLATFORM=xcb dbus-run-session -- ./build/tests/tst_multidisplay
+```
+
+---
+
 ## Project Goals
 
 - **BeOS/Haiku & KDE Inspired Shell**  

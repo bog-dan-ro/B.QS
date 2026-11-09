@@ -1,4 +1,5 @@
 #include "shell/Shell.hpp"
+#include "shell/DisplaySettingsView.hpp"
 
 #include "decorations/BeLook.hpp"
 #include "shell/MenuView.hpp"
@@ -24,12 +25,14 @@
 #include <QKeyEvent>
 #include <QMouseEvent>
 #include <QTimer>
+#include <limits>
 
 namespace bqs::shell {
 namespace {
 
 //! Menu item ids at or above zero index into the session's application list.
 constexpr int kQuitItemId = -2;
+constexpr int kDisplaysItemId = std::numeric_limits<int>::max();
 constexpr int kShowAllWindowsItemId = -3;
 constexpr int kHideAllWindowsItemId = -4;
 constexpr int kCloseApplicationItemId = -5;
@@ -152,12 +155,64 @@ Shell::Shell(wm::WindowManager *windowManager, const QString &waylandSocket, QOb
 
 void Shell::setOutputSize(const QSize &size)
 {
-    if (m_outputSize == size)
-        return;
+    setOutputGeometry(QRect(QPoint(), size));
+}
 
-    m_outputSize = size;
-    m_deskbar->setMaxWidth((std::max)(Deskbar::kDeskbarMinWidth, size.width() / 2));
+void Shell::setOutputGeometry(const QRect &geometry)
+{
+    if (m_outputGeometry == geometry)
+        return;
+    m_outputGeometry = geometry;
+    m_outputSize = geometry.size();
+    m_deskbar->setMaxWidth((std::max)(Deskbar::kDeskbarMinWidth, geometry.width() / 2));
     relayout();
+}
+
+void Shell::setDisplayManager(platform::DisplayManager *manager)
+{
+    m_displayManager = manager;
+    m_displaySettings = new DisplaySettingsView(manager);
+    m_displaySettings->hide();
+    connect(this, &QObject::destroyed, m_displaySettings, &QObject::deleteLater);
+    connect(m_displaySettings, &DisplaySettingsView::closeRequested, this, &Shell::closeDisplaySettings);
+    connect(m_displaySettings, &ShellWidget::damaged, this, [this](const QRegion &region) {
+        if (m_displaySettingsVisible)
+            addDamage(region.translated(m_displaySettingsGeometry.topLeft()));
+    });
+    reloadMenu();
+}
+
+void Shell::openDisplaySettings()
+{
+    if (!m_displaySettings)
+        return;
+    closeMenu();
+    closeAudioManager();
+    closeNotificationManager();
+    hideToolTip();
+    m_displaySettingsVisible = true;
+    m_displaySettings->refresh();
+    m_displaySettings->show();
+    relayout();
+    m_displaySettings->setFocus();
+    addDamage(m_displaySettingsGeometry);
+}
+
+void Shell::closeDisplaySettings()
+{
+    if (!m_displaySettingsVisible)
+        return;
+    if (m_displayManager->previewPending()) {
+        QString error;
+        if (!m_displayManager->revert(&error))
+            return;
+    }
+    m_displaySettingsVisible = false;
+    m_displaySettings->hide();
+    m_keyboardTarget = nullptr;
+    m_pointerTarget = nullptr;
+    m_pointerLayer = nullptr;
+    addDamage(m_displaySettingsGeometry);
 }
 
 QColor Shell::desktopColor() const
@@ -181,6 +236,8 @@ QList<Shell::Layer> Shell::layers() const
         result.append({ m_audioManager, m_audioManagerGeometry });
     if (m_notificationManagerVisible)
         result.append({ m_notificationManager, m_notificationManagerGeometry });
+    if (m_displaySettingsVisible)
+        result.append({m_displaySettings, m_displaySettingsGeometry});
     if (m_toolTipVisible)
         result.append({ m_toolTip, m_toolTipGeometry, true, false });
     return result;
@@ -193,6 +250,9 @@ bool Shell::handlePointerPress(const QPoint &position, Qt::MouseButton button)
     hideStatusToolTip();
     QPoint local;
     ShellWidget *layer = layerAt(position, &local);
+
+    if (m_displaySettingsVisible && layer != m_displaySettings)
+        return true;
 
     if (m_menuVisible && layer != m_menu) {
         // A click that dismisses a menu is swallowed, so it cannot also land in
@@ -216,6 +276,8 @@ bool Shell::handlePointerPress(const QPoint &position, Qt::MouseButton button)
     QWidget *child = layer->childAt(local);
     m_pointerTarget = child ? child : static_cast<QWidget *>(layer);
     m_keyboardTarget = m_pointerTarget;
+    if (m_displaySettingsVisible && layer == m_displaySettings && m_pointerTarget->focusPolicy() != Qt::NoFocus)
+        m_pointerTarget->setFocus(Qt::MouseFocusReason);
     deliverMouse(m_pointerTarget, QEvent::MouseButtonPress, m_pointerTarget->mapFrom(layer, local), position, button,
                  button);
     return true;
@@ -237,7 +299,9 @@ bool Shell::handlePointerMove(const QPoint &position)
     // If a widget has grabbed the pointer (e.g. scrollbar, button, view),
     // it MUST receive the drag move events.
     if (m_pointerTarget && m_pointerLayer) {
-        const QRect layerGeom = (m_pointerLayer == m_menu) ? m_menuGeometry
+        const QRect layerGeom = (m_pointerLayer == m_displaySettings) ? m_displaySettingsGeometry
+                              : (m_pointerLayer == m_notificationManager) ? m_notificationManagerGeometry
+                              : (m_pointerLayer == m_menu) ? m_menuGeometry
                               : (m_pointerLayer == m_audioManager) ? m_audioManagerGeometry
                               : m_deskbarGeometry;
         QPoint layerLocal = position - layerGeom.topLeft();
@@ -284,7 +348,8 @@ bool Shell::handlePointerRelease(const QPoint &position, Qt::MouseButton button)
         m_pointerTarget = nullptr;
         m_pointerLayer = nullptr;
 
-        const QRect layerGeometry = (pointerLayer == m_menu) ? m_menuGeometry
+        const QRect layerGeometry = (pointerLayer == m_displaySettings) ? m_displaySettingsGeometry
+                                  : (pointerLayer == m_menu) ? m_menuGeometry
                                   : (pointerLayer == m_audioManager) ? m_audioManagerGeometry
                                   : (pointerLayer == m_notificationManager) ? m_notificationManagerGeometry
                                   : m_deskbarGeometry;
@@ -354,6 +419,15 @@ bool Shell::handleDesktopPress(const QPoint &position, Qt::MouseButton button)
 
 bool Shell::handleKeyPress(QKeyEvent *event)
 {
+    if (m_displaySettingsVisible) {
+        if (event->key() == Qt::Key_Escape) {
+            closeDisplaySettings();
+        } else {
+            QWidget *target = m_displaySettings->focusWidget();
+            QCoreApplication::sendEvent(target ? target : m_displaySettings, event);
+        }
+        return true;
+    }
     if (m_menuVisible)
         return m_menu->handleKey(event);
     if (event->key() == Qt::Key_Menu
@@ -381,6 +455,15 @@ bool Shell::handleKeyPress(QKeyEvent *event)
     }
 
     return false;
+}
+
+bool Shell::handleKeyRelease(QKeyEvent *event)
+{
+    if (!m_displaySettingsVisible)
+        return false;
+    QWidget *target = m_displaySettings->focusWidget();
+    QCoreApplication::sendEvent(target ? target : m_displaySettings, event);
+    return true;
 }
 
 bool Shell::isPointerGrabbed() const
@@ -428,7 +511,7 @@ void Shell::relayout()
 
     const QRect previousDeskbar = m_deskbarGeometry;
     const int width = qMin(m_deskbar->preferredWidth(), m_outputSize.width());
-    m_deskbarGeometry = QRect(m_outputSize.width() - width, 0, width, m_outputSize.height());
+    m_deskbarGeometry = QRect(m_outputGeometry.right() + 1 - width, m_outputGeometry.top(), width, m_outputSize.height());
     m_deskbar->resize(m_deskbarGeometry.size());
     if (previousDeskbar != m_deskbarGeometry)
         m_damage |= QRegion(previousDeskbar) | QRegion(m_deskbarGeometry);
@@ -436,7 +519,15 @@ void Shell::relayout()
     // The Deskbar floats above the window stack, so a zoomed window stops at its
     // edge instead of disappearing underneath it.
     m_windowManager->setAvailableFrameRect(
-            QRect(0, 0, m_outputSize.width() - m_deskbarGeometry.width(), m_outputSize.height()));
+            QRect(m_outputGeometry.topLeft(), QSize(m_outputSize.width() - m_deskbarGeometry.width(), m_outputSize.height())));
+
+    if (m_displaySettingsVisible) {
+        m_damage |= m_displaySettingsGeometry;
+        const QSize size = m_displaySettings->sizeHint().boundedTo(m_outputGeometry.size());
+        m_displaySettingsGeometry = QRect(m_outputGeometry.center() - QPoint(size.width() / 2, size.height() / 2), size);
+        m_displaySettings->resize(size);
+        m_damage |= m_displaySettingsGeometry;
+    }
 
     if (m_menuVisible) {
         if (!m_runningApplicationMenuId.isEmpty())
@@ -630,15 +721,16 @@ void Shell::showMenuItems(const QList<MenuItem> &items, const QPoint &anchor, Me
 
 void Shell::positionMenu()
 {
+    const QRect screen = m_windowManager->outputGeometryAt(m_menuAnchor);
     const QSize preferred = m_menu->preferredSize();
-    const QSize size = m_menu->mode() == MenuView::Mode::Popup ? preferred.boundedTo(m_outputSize) : preferred;
+    const QSize size = m_menu->mode() == MenuView::Mode::Popup ? preferred.boundedTo(screen.size()) : preferred.boundedTo(screen.size());
     m_menu->resize(size);
 
     QPoint topLeft = m_menuAnchor;
-    if (m_menuCorner == MenuCorner::TopRight || topLeft.x() + size.width() > m_outputSize.width())
+    if (m_menuCorner == MenuCorner::TopRight || topLeft.x() + size.width() > (screen.right() + 1))
         topLeft.setX(m_menuAnchor.x() - size.width());
-    topLeft.setX(qBound(0, topLeft.x(), qMax(0, m_outputSize.width() - size.width())));
-    topLeft.setY(qBound(0, topLeft.y(), qMax(0, m_outputSize.height() - size.height())));
+    topLeft.setX(qBound(screen.left(), topLeft.x(), qMax(screen.left(), screen.right() + 1 - size.width())));
+    topLeft.setY(qBound(screen.top(), topLeft.y(), qMax(screen.top(), screen.bottom() + 1 - size.height())));
 
     m_damage |= QRegion(m_menuGeometry);
     m_menuGeometry = QRect(topLeft, size);
@@ -656,15 +748,16 @@ void Shell::openCustomMenu(const QList<MenuItem> &items, const QPoint &anchor, s
 
 void Shell::showToolTip(const QIcon &icon, const QString &title, const QString &subTitle, const QPoint &anchor)
 {
+    const QRect screen = m_windowManager->outputGeometryAt(anchor);
     if (m_menuVisible)
         return;
     m_toolTip->setContent(icon, title, subTitle);
     const QSize size = m_toolTip->preferredSize();
     QPoint topLeft = anchor + QPoint(12, 18);
-    if (topLeft.x() + size.width() > m_outputSize.width())
+    if (topLeft.x() + size.width() > screen.right() + 1)
         topLeft.setX(anchor.x() - size.width() - 8);
-    topLeft.setX(qBound(0, topLeft.x(), qMax(0, m_outputSize.width() - size.width())));
-    topLeft.setY(qBound(0, topLeft.y(), qMax(0, m_outputSize.height() - size.height())));
+    topLeft.setX(qBound(screen.left(), topLeft.x(), qMax(screen.left(), screen.right() + 1 - size.width())));
+    topLeft.setY(qBound(screen.top(), topLeft.y(), qMax(screen.top(), screen.bottom() + 1 - size.height())));
     const QRect geometry(topLeft, size);
     if (m_toolTipVisible && geometry == m_toolTipGeometry)
         return;
@@ -734,10 +827,8 @@ void Shell::openAudioManager(const QPoint &anchor)
 
     int x = m_deskbarGeometry.left() - size.width() - 2;
     int y = anchor.y();
-    if (x < 0)
-        x = 0;
-    if (y + size.height() > m_outputSize.height())
-        y = qMax(0, m_outputSize.height() - size.height());
+    x = qBound(m_outputGeometry.left(), x, qMax(m_outputGeometry.left(), m_outputGeometry.right() + 1 - size.width()));
+    y = qBound(m_outputGeometry.top(), y, qMax(m_outputGeometry.top(), m_outputGeometry.bottom() + 1 - size.height()));
 
     m_damage |= QRegion(m_audioManagerGeometry);
     m_audioManagerGeometry = QRect(QPoint(x, y), size);
@@ -786,10 +877,8 @@ void Shell::openNotificationManager(const QPoint &anchor)
 
     int x = m_deskbarGeometry.left() - size.width() - 2;
     int y = anchor.y();
-    if (x < 0)
-        x = 0;
-    if (y + size.height() > m_outputSize.height())
-        y = qMax(0, m_outputSize.height() - size.height());
+    x = qBound(m_outputGeometry.left(), x, qMax(m_outputGeometry.left(), m_outputGeometry.right() + 1 - size.width()));
+    y = qBound(m_outputGeometry.top(), y, qMax(m_outputGeometry.top(), m_outputGeometry.bottom() + 1 - size.height()));
 
     m_damage |= QRegion(m_notificationManagerGeometry);
     m_notificationManagerGeometry = QRect(QPoint(x, y), size);
@@ -839,6 +928,11 @@ void Shell::activateMenuItem(int id)
 
     if (dbusMenu) {
         dbusMenu->trigger(id);
+        return;
+    }
+
+    if (id == kDisplaysItemId) {
+        openDisplaySettings();
         return;
     }
 
@@ -913,6 +1007,11 @@ void Shell::reloadMenu()
 {
     m_launcherPrepared = false;
     m_menuItems.clear();
+    if (m_displayManager)
+        m_menuItems.append(MenuItem::launcher(tr("Displays"), tr("Resolution, refresh rate, layout and UI DPI"),
+                                             kDisplaysItemId, {QStringLiteral("Settings")},
+                                             {tr("screen"), tr("monitor"), tr("dpi")},
+                                             QIcon::fromTheme(QStringLiteral("preferences-desktop-display"))));
     const QList<ApplicationEntry> &applications = m_session->applications();
     for (int index = 0; index < applications.size(); ++index) {
         const ApplicationEntry &application = applications.at(index);

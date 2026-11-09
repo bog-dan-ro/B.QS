@@ -1,0 +1,269 @@
+#include "platform/DisplayManager.hpp"
+#include "compositor/SurfaceView.hpp"
+#include "platform/backend/DrmMode.hpp"
+#include "shell/DisplaySettingsView.hpp"
+#include "shell/ShellWidget.hpp"
+#include "wm/ShellSurface.hpp"
+#include "wm/Window.hpp"
+#include "wm/WindowManager.hpp"
+
+#include <QCheckBox>
+#include <QLabel>
+#include <QListWidget>
+#include <QPushButton>
+#include <QSignalSpy>
+#include <QSpinBox>
+#include <QTemporaryDir>
+#include <QTest>
+#include <QWaylandCompositor>
+#include <QWaylandOutput>
+
+using namespace bqs::platform;
+
+namespace {
+QList<bqs::platform::Display> twoDisplays()
+{
+    const QWaylandOutputMode mode({1280, 800}, 60000);
+    const QList<QWaylandOutputMode> modes = {mode, {{1280, 800}, 59940}, {{800, 600}, 75000}};
+    return {{{QStringLiteral("DP-1"), mode, {}, 96, true, true}, {}, {340, 210}, modes},
+            {{QStringLiteral("HDMI-1"), mode, {1280, 0}, 96, true, false}, {}, {340, 210}, modes}};
+}
+
+class TestSurface final : public bqs::wm::ShellSurface
+{
+public:
+    QWaylandSurface *surface() const override { return nullptr; }
+    QString title() const override { return QStringLiteral("Display test window"); }
+    QRect windowGeometry() const override { return {0, 0, 320, 200}; }
+    void configure(const QSize &, bool, bool, bool, bool) override { }
+    void requestClose() override { }
+    void fullscreen(bool active) { emit fullscreenRequested(active); }
+    void maximize(bool active = true) { emit maximizeRequested(active); }
+};
+}
+
+class DisplaysTest final : public QObject
+{
+    Q_OBJECT
+private Q_SLOTS:
+    void initTestCase() { bqs::shell::ShellWidget::disableBackingStoreBlits(); }
+    void validation();
+    void timedRevertAndPersistence();
+    void backendFailureRollsBack();
+    void geometryAndPointerGaps();
+    void hostResizeKeepsOutputsApart();
+    void placementFullscreenAndRemoval();
+    void settingsControls();
+    void crtcMatchingAndRefresh();
+};
+
+void DisplaysTest::validation()
+{
+    DisplayManager manager;
+    manager.setDisplays(twoDisplays());
+    const auto original = manager.configurations();
+    QString error;
+    QVERIFY(DisplayManager::validate(manager.displays(), original, &error));
+    const auto invalid = [&](const auto &edit) {
+        auto candidate = original;
+        edit(candidate);
+        error.clear();
+        const bool valid = DisplayManager::validate(manager.displays(), candidate, &error);
+        return !valid && !error.isEmpty();
+    };
+    QVERIFY(invalid([](auto &c) { for (auto &d : c) { d.enabled = false; d.primary = false; } }));
+    QVERIFY(invalid([](auto &c) { c[1].primary = true; }));
+    QVERIFY(invalid([](auto &c) { c[0].primary = false; }));
+    QVERIFY(invalid([](auto &c) { c[0].enabled = false; }));
+    QVERIFY(invalid([](auto &c) { c[1].position = {100, 0}; }));
+    QVERIFY(invalid([](auto &c) { c[1].mode = QWaylandOutputMode({1280, 800}, 60001); }));
+    QVERIFY(invalid([](auto &c) { c[1].dpi = 0; }));
+    QVERIFY(invalid([](auto &c) { c[1].id = c[0].id; }));
+    QVERIFY(invalid([](auto &c) { c.removeLast(); }));
+    QVERIFY(invalid([](auto &c) { c[1].position = {40000, 0}; }));
+}
+
+void DisplaysTest::crtcMatchingAndRefresh()
+{
+    QCOMPARE(bqs::assignCrtcs({{10, 20}, {10}}), QList<uint32_t>({20, 10}));
+    QCOMPARE(bqs::assignCrtcs({{10}, {10}}), QList<uint32_t>({10, 0}));
+    QCOMPARE(bqs::assignCrtcs({{30}, {}, {10, 20}, {10}}), QList<uint32_t>({30, 0, 20, 10}));
+    drmModeModeInfo mode = {};
+    mode.hdisplay = 1920;
+    mode.vdisplay = 1080;
+    mode.clock = 148352;
+    mode.htotal = 2200;
+    mode.vtotal = 1125;
+    QCOMPARE(bqs::waylandMode(mode).refreshRate(), 59940);
+    mode.flags = DRM_MODE_FLAG_INTERLACE;
+    QCOMPARE(bqs::waylandMode(mode).refreshRate(), 119880);
+}
+
+void DisplaysTest::timedRevertAndPersistence()
+{
+    QTemporaryDir temporary;
+    const QString path = temporary.filePath(QStringLiteral("displays.ini"));
+    DisplayManager manager(nullptr, path);
+    manager.setDisplays(twoDisplays());
+    auto hardware = manager.configurations();
+    const auto original = hardware;
+    manager.setApplyHandler([&](const auto &c, QString *) { hardware = c; return true; });
+    auto candidate = original;
+    candidate[1].dpi = 144;
+    candidate[1].position = {-853, -200};
+    QString error;
+    QVERIFY2(manager.preview(candidate, &error, 40), qPrintable(error));
+    QCOMPARE(hardware, candidate);
+    QVERIFY(manager.previewPending());
+    QTRY_VERIFY_WITH_TIMEOUT(!manager.previewPending(), 1000);
+    QCOMPARE(manager.configurations(), original);
+    QCOMPARE(hardware, original);
+    QVERIFY2(manager.preview(candidate, &error), qPrintable(error));
+    QVERIFY(manager.confirm(&error));
+    QVERIFY(!manager.previewPending());
+    DisplayManager restored(nullptr, path);
+    restored.setDisplays(twoDisplays());
+    restored.setApplyHandler([&](const auto &c, QString *) { hardware = c; return true; });
+    QVERIFY2(restored.restoreSaved(&error), qPrintable(error));
+    QCOMPARE(restored.configurations(), candidate);
+    auto disconnected = twoDisplays();
+    disconnected.removeLast();
+    restored.setDisplays(disconnected);
+    QVERIFY(!restored.restoreSaved(&error));
+    QCOMPARE(restored.configurations(), DisplayManager::Configurations({disconnected.first().configuration}));
+}
+
+void DisplaysTest::backendFailureRollsBack()
+{
+    DisplayManager manager;
+    manager.setDisplays(twoDisplays());
+    const auto original = manager.configurations();
+    auto hardware = original;
+    int calls = 0;
+    manager.setApplyHandler([&](const auto &c, QString *error) {
+        ++calls;
+        hardware = c;
+        if (c[1].dpi == 192) {
+            if (error)
+                *error = QStringLiteral("Simulated modeset rejection");
+            return false;
+        }
+        return true;
+    });
+    auto candidate = original;
+    candidate[1].dpi = 192;
+    QString error;
+    QSignalSpy repaint(&manager, &DisplayManager::changed);
+    QVERIFY(!manager.preview(candidate, &error));
+    QCOMPARE(repaint.size(), 1);
+    QCOMPARE(calls, 2);
+    QCOMPARE(hardware, original);
+    QCOMPARE(manager.configurations(), original);
+    QVERIFY(!manager.previewPending());
+    QCOMPARE(error, QStringLiteral("Simulated modeset rejection"));
+}
+
+void DisplaysTest::geometryAndPointerGaps()
+{
+    auto displays = twoDisplays();
+    displays[0].configuration.position = {-1280, -800};
+    displays[1].configuration.position = {0, 100};
+    displays[1].configuration.dpi = 192;
+    DisplayManager manager;
+    manager.setDisplays(displays);
+    QCOMPARE(manager.primaryGeometry(), QRect(-1280, -800, 1280, 800));
+    QCOMPARE(manager.desktopGeometry(), QRect(-1280, -800, 1920, 1300));
+    QCOMPARE(manager.constrainPointer({200, 200}), QPoint(200, 200));
+    QCOMPARE(manager.constrainPointer({800, 200}), QPoint(639, 200));
+    QCOMPARE(manager.constrainPointer({0, 50}), QPoint(0, 100));
+    QCOMPARE(manager.geometryAt({0, 50}), QRect(0, 100, 640, 400));
+}
+
+void DisplaysTest::hostResizeKeepsOutputsApart()
+{
+    auto displays = twoDisplays();
+    displays[0].resizable = true;
+    DisplayManager manager;
+    manager.setDisplays(displays);
+    manager.updateMode(QStringLiteral("DP-1"), QWaylandOutputMode({1600, 900}, 60000));
+    QCOMPARE(manager.configurations()[1].position, QPoint(1600, 0));
+    QString error;
+    QVERIFY2(DisplayManager::validate(manager.displays(), manager.configurations(), &error), qPrintable(error));
+}
+
+void DisplaysTest::placementFullscreenAndRemoval()
+{
+    QWaylandCompositor compositor;
+    QWaylandOutput first(&compositor, nullptr);
+    QWaylandOutput second(&compositor, nullptr);
+    const bqs::deco::Decoration decoration(QGuiApplication::font());
+    bqs::wm::WindowManager manager(&decoration);
+    manager.setOutputs({{&first, {-800, 0, 800, 600}, {-800, 0, 700, 600}},
+                        {&second, {0, 0, 1024, 768}, {0, 0, 1024, 768}}}, &first);
+    manager.setAvailableFrameRect({-800, 0, 700, 600});
+    manager.pointerMove({400, 200});
+    auto *surface = new TestSurface;
+    auto *window = manager.addWindow(surface);
+    manager.updateForFrame();
+    manager.updateViewOutputs();
+    QVERIFY(window->position().x() >= 0);
+    QCOMPARE(window->view()->output(), &second);
+    surface->fullscreen(true);
+    QCOMPARE(window->clientRect(), QRect(0, 0, 1024, 768));
+    manager.setOutputs({{&first, {-800, 0, 800, 600}, {-800, 0, 700, 600}},
+                        {&second, {100, -500, 640, 480}, {100, -500, 640, 480}}}, &first);
+    QCOMPARE(window->clientRect(), QRect(100, -500, 640, 480));
+    surface->fullscreen(false);
+    surface->maximize();
+    QCOMPARE(window->frameRect(), QRect(100, -500, 640, 480));
+    manager.setOutputs({{&first, {-800, 0, 800, 600}, {-800, 0, 700, 600}}}, &first);
+    QCOMPARE(window->view()->output(), &first);
+    QCOMPARE(window->frameRect(), QRect(-800, 0, 700, 600));
+    manager.setAvailableFrameRect({-800, 0, 650, 600});
+    QCOMPARE(window->frameRect(), QRect(-800, 0, 650, 600));
+    surface->maximize(false);
+    manager.updateForFrame();
+    QVERIFY(window->tabRect().intersects(QRect(-800, 0, 800, 600)));
+    surface->fullscreen(true);
+    manager.setOutputs({{&first, {100, 200, 640, 480}, {100, 200, 640, 480}}}, &first);
+    surface->fullscreen(false);
+    manager.updateForFrame();
+    QVERIFY(window->tabRect().intersects(QRect(100, 200, 640, 480)));
+}
+
+void DisplaysTest::settingsControls()
+{
+    QTemporaryDir temporary;
+    DisplayManager manager(nullptr, temporary.filePath(QStringLiteral("settings.ini")));
+    manager.setDisplays(twoDisplays());
+    manager.setApplyHandler([](const auto &, QString *) { return true; });
+    bqs::shell::DisplaySettingsView view(&manager);
+    view.resize(view.sizeHint());
+    view.show();
+    auto *list = view.findChild<QListWidget *>(QStringLiteral("displayList"));
+    auto *dpi = view.findChild<QSpinBox *>(QStringLiteral("displayDpi"));
+    auto *primary = view.findChild<QCheckBox *>(QStringLiteral("displayPrimary"));
+    auto *apply = view.findChild<QPushButton *>(QStringLiteral("applyDisplays"));
+    auto *revert = view.findChild<QPushButton *>(QStringLiteral("revertDisplays"));
+    auto *keep = view.findChild<QPushButton *>(QStringLiteral("keepDisplays"));
+    QVERIFY(list && dpi && primary && apply && revert && keep);
+    list->setCurrentRow(1);
+    dpi->setValue(144);
+    QTest::mouseClick(primary, Qt::LeftButton, Qt::NoModifier, QPoint(8, primary->height() / 2));
+    QTest::mouseClick(apply, Qt::LeftButton);
+    QVERIFY(manager.previewPending());
+    QCOMPARE(manager.configurations()[1].dpi, 144);
+    QVERIFY(manager.configurations()[1].primary);
+    QVERIFY(!manager.configurations()[0].primary);
+    QVERIFY(keep->isVisible());
+    QTest::mouseClick(revert, Qt::LeftButton);
+    QVERIFY(!manager.previewPending());
+    QCOMPARE(manager.configurations()[1].dpi, 96);
+    // A composited settings panel must paint its header and footer, too.
+    const QImage image = view.backingImage(1.0);
+    QCOMPARE(image.pixelColor(4, 4).alpha(), 255);
+    QCOMPARE(image.pixelColor(4, image.height() - 4).alpha(), 255);
+}
+
+QTEST_MAIN(DisplaysTest)
+#include "tst_displays.moc"

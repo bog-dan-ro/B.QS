@@ -1,9 +1,11 @@
 #pragma once
 
 #include "decorations/BeDecoration.hpp"
+#include "platform/DisplayManager.hpp"
 
 #include <QPointer>
 #include <QRegion>
+#include <QSet>
 #include <QWaylandCompositor>
 #include <QWaylandOutputMode>
 
@@ -15,6 +17,7 @@ class QWaylandOutput;
 class QWaylandSeat;
 class QWaylandXdgDecorationManagerV1;
 class QWaylandXdgOutputV1;
+class QWaylandXdgOutputManagerV1;
 class QWaylandXdgPopup;
 class QWaylandXdgShell;
 class QWaylandXdgSurface;
@@ -26,6 +29,7 @@ struct wl_protocol_logger;
 namespace bqs {
 
 class Gl13Renderer;
+class FractionalScaleManager;
 class LinuxDmabuf;
 class PointerConstraints;
 class SurfaceView;
@@ -101,6 +105,11 @@ public:
     bool requestOutputMode(const QSize &size);
     void initialize();
 
+    platform::DisplayManager *displayManager() const { return m_displayManager; }
+    void addOutput(const platform::Display &display, QWindow *window = nullptr);
+    void removeOutput(const QString &id);
+    void renderOutput(Gl13Renderer *renderer, const QString &id);
+
     void render(Gl13Renderer *renderer, const QSize &logicalSize, qreal devicePixelRatio);
 
     void handleMousePress(const QPoint &position, Qt::MouseButton button);
@@ -154,6 +163,24 @@ private:
     void handlePopupCreated(QWaylandXdgPopup *popup, QWaylandXdgSurface *xdgSurface);
     void forwardPointerMove(const QPoint &position);
     void updateKeyboardState(QKeyEvent *event, bool pressed);
+    void syncOutputs();
+    void renderFrame(Gl13Renderer *renderer, const QString &id);
+    qreal surfaceScale(QWaylandSurface *surface) const;
+
+    struct OutputState
+    {
+        QPointer<QWindow> window;
+        QWaylandOutput *output = nullptr;
+        QWaylandXdgOutputV1 *xdgOutput = nullptr;
+        QRegion pendingDamage;
+        QList<QRegion> damageHistory;
+        QRect lastGeometry;
+        int fullRepaintFrames = 4;
+    };
+    QHash<QString, OutputState> m_outputs;
+    platform::DisplayManager *m_displayManager = nullptr;
+    QWaylandXdgOutputManagerV1 *m_xdgOutputManager = nullptr;
+    std::unique_ptr<FractionalScaleManager> m_fractionalScale;
 
     QPointer<QWindow> m_window;
     QSize m_configuredOutputSize;
@@ -175,9 +202,8 @@ private:
     wm::WindowManager *m_windowManager = nullptr;
     shell::Shell *m_shell = nullptr;
     QPointer<SurfaceView> m_pointerGrab;
-    QList<QRegion> m_damageHistory;
-    QSize m_lastOutputSize;
     quint64 m_frameCount = 0;
+    QSet<quint32> m_shellKeys;
     bool m_forceFullRepaint = false;
     std::function<QWaylandOutputMode(const QSize &)> m_outputModeSetter;
     std::function<DirectPresentationResult(const platform::DmabufDescription &)> m_directPresenter;
@@ -189,7 +215,6 @@ private:
     bool m_clientHidCursor = false;
     bool m_exclusiveRefused = false;
     bool m_debugDamage = false;
-    int m_fullRepaintFrames = 0;
     int m_bufferAgeBias = 0;
     bool m_ownsInput = false;
     bool m_pointerConsumed = false;

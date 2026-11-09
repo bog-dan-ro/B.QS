@@ -77,11 +77,18 @@ int nextPowerOfTwo(int value)
 
 Gl13Renderer::~Gl13Renderer()
 {
+    releaseResources();
+}
+
+void Gl13Renderer::releaseResources()
+{
     if (!m_initialized)
         return;
 
     for (Texture &texture : m_textures)
         destroyTexture(texture);
+    m_textures.clear();
+    m_initialized = false;
 }
 
 bool Gl13Renderer::initialize()
@@ -139,23 +146,25 @@ void Gl13Renderer::noteBufferAge(int age)
 }
 
 void Gl13Renderer::beginFrame(const QSize &logicalSize, qreal devicePixelRatio, const QColor &clearColor,
-                              const QRegion &repaint, bool clearBackdrop)
+                              const QRegion &repaint, bool clearBackdrop, const QPoint &origin,
+                              const QSize &pixelSize)
 {
     if (!m_initialized)
         return;
 
     ++m_frameIndex;
     m_logicalSize = logicalSize;
+    m_origin = origin;
     m_devicePixelRatio = devicePixelRatio;
-    m_repaint = repaint & QRegion(QRect(QPoint(0, 0), logicalSize));
+    m_repaint = repaint & QRegion(QRect(origin, logicalSize));
     m_clip = QRect();
 
-    const QSize framebufferSize = (QSizeF(logicalSize) * devicePixelRatio).toSize();
+    const QSize framebufferSize = pixelSize.isEmpty() ? (QSizeF(logicalSize) * devicePixelRatio).toSize() : pixelSize;
     glViewport(0, 0, framebufferSize.width(), framebufferSize.height());
 
     glMatrixMode(GL_PROJECTION);
     glLoadIdentity();
-    glOrtho(0.0, logicalSize.width(), logicalSize.height(), 0.0, -1.0, 1.0);
+    glOrtho(origin.x(), origin.x() + logicalSize.width(), origin.y() + logicalSize.height(), origin.y(), -1.0, 1.0);
     glMatrixMode(GL_MODELVIEW);
     glLoadIdentity();
 
@@ -267,8 +276,11 @@ void Gl13Renderer::syncSurface(SurfaceView *view)
         return;
 
     Texture &texture = textureFor(view);
-    if (!view->advance())
+    view->advance();
+    const quint64 revision = view->bufferRevision();
+    if (texture.ready && texture.revision == revision)
         return;
+    const bool consecutive = texture.ready && texture.revision + 1 == revision;
 
     const QWaylandBufferRef buffer = view->currentBuffer();
     if (!buffer.hasContent()) {
@@ -280,6 +292,7 @@ void Gl13Renderer::syncSurface(SurfaceView *view)
         // imported as a texture rather than read back and uploaded.
         if (!importBuffer(texture, buffer))
             destroyTexture(texture);
+        texture.revision = revision;
         return;
     }
 
@@ -302,7 +315,8 @@ void Gl13Renderer::syncSurface(SurfaceView *view)
             && (view->surface()->bufferScale() != 1
                 || view->surface()->destinationSize() != buffer.size()
                 || view->surface()->sourceGeometry() != QRectF(QPointF(0, 0), QSizeF(buffer.size())));
-    uploadImage(texture, image, false, scaled ? QRegion() : view->currentDamage());
+    uploadImage(texture, image, false, scaled || !consecutive ? QRegion() : view->currentDamage());
+    texture.revision = revision;
     texture.originTopLeft = buffer.origin() == QWaylandSurface::OriginTopLeft;
 }
 
@@ -632,10 +646,11 @@ void Gl13Renderer::setScissor(const QRect &rect)
     // clip is rounded outwards: rounding it to the nearest pixel would shave a
     // column off the content and leave a seam at fractional scale factors.
     const qreal scale = m_devicePixelRatio;
-    const int left = qFloor(rect.x() * scale);
-    const int right = qCeil((rect.x() + rect.width()) * scale);
-    const int bottom = qFloor((m_logicalSize.height() - rect.y() - rect.height()) * scale);
-    const int top = qCeil((m_logicalSize.height() - rect.y()) * scale);
+    const QRect local = rect.translated(-m_origin);
+    const int left = qFloor(local.x() * scale);
+    const int right = qCeil((local.x() + local.width()) * scale);
+    const int bottom = qFloor((m_logicalSize.height() - local.y() - local.height()) * scale);
+    const int top = qCeil((m_logicalSize.height() - local.y()) * scale);
     glScissor(left, bottom, right - left, top - bottom);
 }
 

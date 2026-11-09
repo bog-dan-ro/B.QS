@@ -4,6 +4,7 @@
 #include "platform/CursorTheme.hpp"
 
 #include <QCursor>
+#include <algorithm>
 #include <QPixmap>
 #include <QEvent>
 #include <QKeyEvent>
@@ -12,8 +13,8 @@
 
 namespace bqs {
 
-NestedWindow::NestedWindow(Compositor *compositor)
-    : QOpenGLWindow(QOpenGLWindow::NoPartialUpdate), m_compositor(compositor)
+NestedWindow::NestedWindow(Compositor *compositor, const QString &outputId)
+    : QOpenGLWindow(QOpenGLWindow::NoPartialUpdate), m_compositor(compositor), m_outputId(outputId)
 {
     Q_ASSERT(m_compositor);
     /*
@@ -23,15 +24,46 @@ NestedWindow::NestedWindow(Compositor *compositor)
      * An idle compositor still requests no frames at all.
      */
     m_compositor->setFullRepaint(true);
+    setMinimumSize({320, 240});
     connect(m_compositor, &Compositor::renderRequested, this, &NestedWindow::requestUpdate);
     connect(m_compositor, &Compositor::cursorShapeChanged, this, [this] {
         updateCursor(mapToOutput(mapFromGlobal(QCursor::pos())));
     });
 }
 
+NestedWindow::~NestedWindow()
+{
+    // The renderer owns GL resources and must die while its context is current.
+    if (m_rendererReady)
+        makeCurrent();
+}
+
+bool NestedWindow::applyConfiguration(const platform::DisplayConfiguration &configuration)
+{
+    if (configuration.id != m_outputId)
+        return false;
+    if (configuration.enabled) {
+        resize((QSizeF(configuration.mode.size()) / devicePixelRatio()).toSize());
+        show();
+        requestUpdate();
+    } else {
+        hide();
+    }
+    return true;
+}
+
 bool NestedWindow::event(QEvent *event)
 {
     switch (event->type()) {
+    case QEvent::Close:
+        if (std::count_if(m_compositor->displayManager()->displays().cbegin(),
+                          m_compositor->displayManager()->displays().cend(),
+                          [](const auto &d) { return d.configuration.enabled; }) > 1) {
+            m_compositor->removeOutput(m_outputId);
+        } else {
+            emit m_compositor->quitRequested();
+        }
+        break;
     case QEvent::Leave:
         m_compositor->clearPointerFocus();
         break;
@@ -66,7 +98,19 @@ void NestedWindow::paintGL()
      * shell and the frames look the same here as they will on the real output,
      * and a host running at a fractional scale factor changes nothing.
      */
-    m_compositor->render(&m_renderer, outputSize(), 1.0);
+    if (m_outputId.isEmpty()) {
+        m_compositor->render(&m_renderer, outputSize(), 1.0);
+    } else {
+        auto *manager = m_compositor->displayManager();
+        for (const auto &c : manager->configurations()) {
+            if (c.id == m_outputId) {
+                manager->updateMode(m_outputId, QWaylandOutputMode(outputSize(), c.mode.refreshRate()));
+                break;
+            }
+        }
+        m_compositor->renderOutput(&m_renderer, m_outputId);
+    }
+    emit frameRendered();
 }
 
 QSize NestedWindow::outputSize() const
@@ -76,6 +120,10 @@ QSize NestedWindow::outputSize() const
 
 QPoint NestedWindow::mapToOutput(const QPointF &position) const
 {
+    for (const auto &c : m_compositor->displayManager()->configurations()) {
+        if (c.id == m_outputId)
+            return c.position + (position * devicePixelRatio() / c.scale()).toPoint();
+    }
     return (position * devicePixelRatio()).toPoint();
 }
 

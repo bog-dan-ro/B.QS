@@ -630,7 +630,8 @@ void XWaylandManager::handleClientMessage(xcb_client_message_event_t *event)
                 const bool maximized =
                         action == kStateAdd || (action == kStateToggle && !entry->managedWindow->isMaximized());
                 if (action == kStateRemove || action == kStateAdd || action == kStateToggle) {
-                    entry->managedWindow->setMaximized(maximized, m_windowManager->availableFrameRect());
+                    entry->managedWindow->setMaximized(maximized, m_windowManager->availableFrameRectAt(
+                            entry->managedWindow->clientRect().center()));
                     break;
                 }
             }

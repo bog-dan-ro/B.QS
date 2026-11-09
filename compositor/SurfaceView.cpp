@@ -119,6 +119,7 @@ bool SurfaceView::advance()
     if (!QWaylandView::advance())
         return false;
     m_latchedDamage = m_pendingDamage;
+    ++m_bufferRevision;
     m_pendingDamage = QRegion();
     return true;
 }

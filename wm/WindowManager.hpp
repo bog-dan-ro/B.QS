@@ -58,6 +58,17 @@ public:
      * waits for one - Xwayland does - commits a single buffer and then stops.
      */
     void setOutput(QWaylandOutput *output);
+    struct Output
+    {
+        QWaylandOutput *output = nullptr;
+        QRect geometry;
+        QRect available;
+        bool operator==(const Output &) const = default;
+    };
+    void setOutputs(const QList<Output> &outputs, QWaylandOutput *primary);
+    QRect outputGeometryAt(const QPoint &point) const;
+    QRect availableFrameRectAt(const QPoint &point) const;
+    void updateViewOutputs();
     void setOutputSize(const QSize &size);
     QSize outputSize() const;
     //! The area windows may be placed and zoomed into, i.e. minus the Deskbar.
@@ -151,11 +162,15 @@ private:
     void finishInteraction();
     void placePendingWindows();
     void updatePopupPositions();
+    void ensureWindowReachable(Window *window);
     SurfaceView *viewForXdgSurface(QWaylandXdgSurface *xdgSurface) const;
     QPoint constrainFramePosition(Window *window, const QPoint &clientTopLeft) const;
 
     const deco::Decoration *m_decoration = nullptr;
     QWaylandOutput *m_output = nullptr;
+    QList<Output> m_outputs;
+    QHash<SurfaceView *, QSet<QWaylandOutput *>> m_extraOutputs;
+    QHash<SurfaceView *, int> m_preferredScales;
     std::function<bool(const QSize &)> m_outputModeRequester;
     QSize m_outputSize;
     QRect m_availableFrameRect;

@@ -86,6 +86,7 @@ public:
     void bufferCommitted(const QWaylandBufferRef &buffer, const QRegion &damage) override;
     bool advance() override;
     QRegion currentDamage() override;
+    quint64 bufferRevision() const { return m_bufferRevision; }
 
 private:
     QRect m_windowGeometry;
@@ -94,6 +95,7 @@ private:
     QRegion m_pendingDamage;
     //! What the latched buffer changed relative to the one latched before it.
     QRegion m_latchedDamage;
+    quint64 m_bufferRevision = 0;
 };
 
 } // namespace bqs

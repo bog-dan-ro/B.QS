@@ -5,9 +5,11 @@
 #include "wm/Window.hpp"
 
 #include <QDebug>
+#include <limits>
 #include <QWaylandOutput>
 #include <QWaylandSurface>
 #include <QWaylandXdgShell>
+#include <wayland-server-protocol.h>
 
 namespace bqs::wm {
 namespace {
@@ -42,6 +44,132 @@ void WindowManager::setOutput(QWaylandOutput *output)
     m_output = output;
 }
 
+void WindowManager::setOutputs(const QList<Output> &outputs, QWaylandOutput *primary)
+{
+    if (m_outputs == outputs && m_output == primary)
+        return;
+    const QList<Output> previous = m_outputs;
+    if (m_output != primary)
+        m_availableFrameRect = {};
+    m_outputs = outputs;
+    m_output = primary;
+    QRect bounds;
+    for (const auto &output : outputs)
+        bounds |= output.geometry;
+    m_outputSize = bounds.size();
+    for (Window *window : m_knownWindows) {
+        if (!window->isPlaced())
+            continue;
+        QRect target = outputGeometryAt(window->clientRect().center());
+        for (const auto &output : outputs) {
+            if (output.output && output.output == window->view()->output()) {
+                target = output.geometry;
+                for (const auto &old : previous) {
+                    if (old.output == output.output) {
+                        window->translateForOutput(output.geometry.topLeft() - old.geometry.topLeft());
+                        if (old.geometry != output.geometry && output.output == primary)
+                            m_availableFrameRect = {};
+                        break;
+                    }
+                }
+                break;
+            }
+        }
+        if (window->isFullscreen()) {
+            window->setFullscreen(true, target);
+        } else if (window->isMaximized()) {
+            window->updateMaximizedGeometry(availableFrameRectAt(target.center()));
+        } else {
+            ensureWindowReachable(window);
+        }
+    }
+    updateViewOutputs();
+    for (const auto &output : previous)
+        m_damage |= output.geometry;
+    m_damage |= bounds;
+    emit damaged();
+}
+
+QRect WindowManager::outputGeometryAt(const QPoint &point) const
+{
+    QRect result(QPoint(), m_outputSize);
+    qint64 distance = std::numeric_limits<qint64>::max();
+    for (const auto &output : m_outputs) {
+        const QRect rect = output.geometry;
+        const QPoint nearest(qBound(rect.left(), point.x(), rect.right()), qBound(rect.top(), point.y(), rect.bottom()));
+        const QPoint delta = nearest - point;
+        const qint64 d = qint64(delta.x()) * delta.x() + qint64(delta.y()) * delta.y();
+        if (d < distance) {
+            result = rect;
+            distance = d;
+        }
+    }
+    return result;
+}
+
+QRect WindowManager::availableFrameRectAt(const QPoint &point) const
+{
+    const QRect geometry = outputGeometryAt(point);
+    for (const auto &output : m_outputs) {
+        if (output.geometry == geometry)
+            return output.output == m_output && m_availableFrameRect.isValid() ? m_availableFrameRect : output.available;
+    }
+    return availableFrameRect();
+}
+
+void WindowManager::updateViewOutputs()
+{
+    const auto assign = [this](SurfaceView *view, const QRect &rect) {
+        QWaylandOutput *primary = m_output;
+        int largest = 0;
+        int preferredScale = 1;
+        QSet<QWaylandOutput *> entered;
+        for (const auto &output : m_outputs) {
+            const QRect intersection = output.geometry & rect;
+            const int area = intersection.width() * intersection.height();
+            if (!intersection.isEmpty() && output.output) {
+                preferredScale = qMax(preferredScale, output.output->scaleFactor());
+                entered.insert(output.output);
+                if (area > largest) {
+                    largest = area;
+                    primary = output.output;
+                }
+            }
+        }
+        if (QWaylandSurface *surface = view->surface()) {
+            if (surface->resource() && wl_resource_get_version(surface->resource()) >= 6
+                && m_preferredScales.value(view) != preferredScale) {
+                // wl_surface v6 clients use this event in preference to
+                // wl_output.scale, including when an output's DPI changes.
+                wl_surface_send_preferred_buffer_scale(surface->resource(), preferredScale);
+                m_preferredScales[view] = preferredScale;
+            }
+        }
+        entered.remove(primary);
+        if (m_extraOutputs.contains(view) && view->output() == primary && m_extraOutputs.value(view) == entered)
+            return;
+        if (view->surface()) {
+            for (auto *output : m_extraOutputs.value(view))
+                output->surfaceLeave(view->surface());
+        }
+        view->setOutput(primary);
+        if (view->surface()) {
+            for (auto *output : entered)
+                output->surfaceEnter(view->surface());
+        }
+        if (!m_extraOutputs.contains(view))
+            connect(view, &QObject::destroyed, this, [this, view] {
+                m_extraOutputs.remove(view);
+                m_preferredScales.remove(view);
+            });
+        m_extraOutputs[view] = entered;
+    };
+    for (Window *window : m_knownWindows)
+        assign(window->view(), window->clientRect());
+    for (SurfaceView *popup : m_popups)
+        assign(popup, popup->surfaceRect());
+}
+
 void WindowManager::setOutputSize(const QSize &size)
 {
     m_outputSize = size;
@@ -58,6 +186,10 @@ void WindowManager::setAvailableFrameRect(const QRect &rect)
         return;
 
     m_availableFrameRect = rect;
+    for (Window *window : m_knownWindows) {
+        if (window->isMaximized() && window->view()->output() == m_output)
+            window->updateMaximizedGeometry(rect);
+    }
     emit damaged();
 }
 
@@ -121,10 +253,16 @@ void WindowManager::applyFullscreen(Window *window, bool fullscreen)
      */
     static const bool modesetEnabled = qEnvironmentVariableIntValue("BQS_FULLSCREEN_MODESET") > 0;
 
-    if (m_outputModeRequester && modesetEnabled)
+    if (m_outputModeRequester && modesetEnabled && m_outputs.size() <= 1)
         m_outputModeRequester(fullscreen ? window->committedSize() : QSize());
 
-    const QRect output(QPoint(0, 0), m_outputSize);
+    QRect output = outputGeometryAt(window->isPlaced() ? window->clientRect().center() : m_pointerPosition);
+    if (QWaylandOutput *requested = window->shellSurface()->requestedFullscreenOutput()) {
+        for (const auto &candidate : m_outputs) {
+            if (candidate.output == requested)
+                output = candidate.geometry;
+        }
+    }
 
     qInfo() << "B.QS fullscreen" << fullscreen << "for" << window->title()
             << "at" << window->committedSize() << "-> output" << output;
@@ -180,7 +318,7 @@ Window *WindowManager::addWindow(ShellSurface *shellSurface)
     connect(shellSurface, &ShellSurface::resizeRequested, this,
             [this, window](Qt::Edges edges) { beginResize(window, m_pointerPosition, edges); });
     connect(shellSurface, &ShellSurface::maximizeRequested, this,
-            [this, window](bool maximized) { window->setMaximized(maximized, availableFrameRect()); });
+            [this, window](bool maximized) { window->setMaximized(maximized, availableFrameRectAt(window->clientRect().center())); });
     connect(shellSurface, &ShellSurface::minimizeRequested, this, [this, window] { setMinimized(window, true); });
     connect(shellSurface, &ShellSurface::fullscreenRequested, this,
             [this, window](bool fullscreen) {
@@ -818,7 +956,7 @@ bool WindowManager::pointerRelease(const QPoint &position, Qt::MouseButton butto
         if (m_grabRegion == deco::Region::CloseButton)
             window->sendClose();
         else if (m_grabRegion == deco::Region::ZoomButton)
-            window->setMaximized(!window->isMaximized(), availableFrameRect());
+            window->setMaximized(!window->isMaximized(), availableFrameRectAt(window->clientRect().center()));
     }
 
     finishInteraction();
@@ -847,6 +985,8 @@ void WindowManager::updateForFrame()
     }
 
     placePendingWindows();
+    for (Window *window : std::as_const(m_creationOrder))
+        ensureWindowReachable(window);
     updatePopupPositions();
 
     // Minimized windows still need the configure that removes activation.
@@ -998,7 +1138,7 @@ void WindowManager::placePendingWindows()
         const bool decorated = window->isDecorated();
         const QMargins margins = decorated ? m_decoration->margins() : QMargins();
         const QSize frameSize = decorated ? m_decoration->frameSizeFor(committed) : committed;
-        const QRect available = availableFrameRect();
+        const QRect available = availableFrameRectAt(parentOf(window) ? parentOf(window)->clientRect().center() : m_pointerPosition);
 
         Window *parent = parentOf(window);
         if (parent && parent->isPlaced()) {
@@ -1051,6 +1191,20 @@ void WindowManager::updatePopupPositions()
     }
 }
 
+void WindowManager::ensureWindowReachable(Window *window)
+{
+    if (m_outputs.isEmpty() || !window->isPlaced() || window->isFullscreen() || window->isMaximized()
+        || window == m_grabWindow)
+        return;
+    const QRect tab = window->isDecorated() ? window->tabRect() : window->clientRect();
+    for (const auto &output : m_outputs) {
+        const QRect visible = output.geometry & tab;
+        if (visible.width() >= qMin(kMinimumVisible, tab.width()) && visible.height() > 0)
+            return;
+    }
+    window->setPosition(constrainFramePosition(window, window->position()));
+}
+
 SurfaceView *WindowManager::viewForXdgSurface(QWaylandXdgSurface *xdgSurface) const
 {
     if (!xdgSurface)
@@ -1074,10 +1228,11 @@ QPoint WindowManager::constrainFramePosition(Window *window, const QPoint &clien
     const QSize frameSize = decorated ? m_decoration->frameSizeFor(window->size()) : window->size();
     QPoint frameTopLeft = clientTopLeft - QPoint(margins.left(), margins.top());
 
-    const int maximumX = m_outputSize.width() - kMinimumVisible;
-    const int minimumX = kMinimumVisible - frameSize.width();
+    const QRect output = outputGeometryAt(m_interaction == Interaction::Move ? m_pointerPosition : clientTopLeft);
+    const int maximumX = output.right() + 1 - kMinimumVisible;
+    const int minimumX = output.left() + kMinimumVisible - frameSize.width();
     frameTopLeft.setX(qBound(qMin(minimumX, maximumX), frameTopLeft.x(), maximumX));
-    frameTopLeft.setY(qBound(0, frameTopLeft.y(), qMax(0, m_outputSize.height() - kMinimumVisible)));
+    frameTopLeft.setY(qBound(output.top(), frameTopLeft.y(), qMax(output.top(), output.bottom() + 1 - kMinimumVisible)));
 
     return frameTopLeft + QPoint(margins.left(), margins.top());
 }

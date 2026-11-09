@@ -14,6 +14,8 @@ class QKeyEvent;
 
 namespace bqs {
 
+namespace platform { class DisplayManager; }
+
 namespace wm {
 class Window;
 class WindowManager;
@@ -22,6 +24,7 @@ class WindowManager;
 namespace shell {
 
 class AudioManagerView;
+class DisplaySettingsView;
 class Deskbar;
 class DBusMenuModel;
 struct MenuItem;
@@ -60,6 +63,12 @@ public:
     Shell(wm::WindowManager *windowManager, const QString &waylandSocket, QObject *parent = nullptr);
 
     void setOutputSize(const QSize &size);
+    void setOutputGeometry(const QRect &geometry);
+    void setDisplayManager(platform::DisplayManager *manager);
+    void openDisplaySettings();
+    void closeDisplaySettings();
+    bool displaySettingsVisible() const { return m_displaySettingsVisible; }
+    bool handleKeyRelease(QKeyEvent *event);
     QColor desktopColor() const;
     //! Pass the XWayland display on to the applications the shell launches.
     void setX11Display(const QString &display);
@@ -133,6 +142,11 @@ private:
     ToolTipView *m_toolTip = nullptr;
     AudioManagerView *m_audioManager = nullptr;
     NotificationManagerView *m_notificationManager = nullptr;
+    platform::DisplayManager *m_displayManager = nullptr;
+    DisplaySettingsView *m_displaySettings = nullptr;
+    bool m_displaySettingsVisible = false;
+    QRect m_displaySettingsGeometry;
+    QRect m_outputGeometry;
 
     QSize m_outputSize;
     QRect m_deskbarGeometry;

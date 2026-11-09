@@ -26,6 +26,7 @@ public:
     QWaylandSurface *parentSurface() const override;
     bool isModal() const override;
     bool isDecorated() const override;
+    QWaylandOutput *requestedFullscreenOutput() const override;
 
     void configure(const QSize &size, bool active, bool maximized, bool fullscreen,
                    bool resizing) override;
@@ -34,6 +35,7 @@ public:
 
 private:
     QPointer<QWaylandXdgToplevel> m_toplevel;
+    QPointer<QWaylandOutput> m_fullscreenOutput;
     QSize m_configuredSize;
     QList<QWaylandXdgToplevel::State> m_configuredStates;
     bool m_configureSent = false;

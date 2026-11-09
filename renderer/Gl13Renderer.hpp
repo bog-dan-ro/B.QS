@@ -45,6 +45,8 @@ public:
     ~Gl13Renderer();
 
     bool initialize();
+    //! Release textures while the backend still has this renderer's context current.
+    void releaseResources();
     const RendererCaps &caps() const;
     /*!
      * Record the buffer age the platform reported, once.
@@ -66,7 +68,8 @@ public:
      * draw then has to materialize.
      */
     void beginFrame(const QSize &logicalSize, qreal devicePixelRatio, const QColor &clearColor,
-                    const QRegion &repaint, bool clearBackdrop = true);
+                    const QRegion &repaint, bool clearBackdrop = true, const QPoint &origin = {},
+                    const QSize &pixelSize = {});
     void endFrame();
 
     void setClip(const QRect &rect);
@@ -154,6 +157,7 @@ private:
     RendererCaps m_caps;
     QHash<const void *, Texture> m_textures;
     QSize m_logicalSize;
+    QPoint m_origin;
     qreal m_devicePixelRatio = 1.0;
     QRegion m_repaint;
     QRect m_clip;

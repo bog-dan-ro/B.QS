@@ -1,6 +1,7 @@
 #pragma once
 
 #include "renderer/Gl13Renderer.hpp"
+#include "platform/DisplayManager.hpp"
 
 #include <QOpenGLWindow>
 
@@ -13,7 +14,14 @@ class NestedWindow final : public QOpenGLWindow
     Q_OBJECT
 
 public:
-    explicit NestedWindow(Compositor *compositor);
+    explicit NestedWindow(Compositor *compositor, const QString &outputId = {});
+    ~NestedWindow() override;
+    bool applyConfiguration(const platform::DisplayConfiguration &configuration);
+    const QString &outputId() const { return m_outputId; }
+
+Q_SIGNALS:
+    //! The current back buffer is complete, before the host swaps it.
+    void frameRendered();
 
 protected:
     bool event(QEvent *event) override;
@@ -33,6 +41,7 @@ private:
     void updateCursor(const QPoint &position);
 
     Compositor *m_compositor = nullptr;
+    QString m_outputId;
     Gl13Renderer m_renderer;
     bool m_rendererReady = false;
     Qt::CursorShape m_cursorShape = Qt::ArrowCursor;

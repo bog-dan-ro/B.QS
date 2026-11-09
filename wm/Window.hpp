@@ -43,6 +43,8 @@ public:
 
     QPoint position() const;
     void setPosition(const QPoint &position);
+    //! Move the window and its saved normal geometry with a relocated display.
+    void translateForOutput(const QPoint &delta);
 
     //! The size the frame is drawn at; equal to the committed size when idle.
     QSize size() const;
@@ -59,6 +61,7 @@ public:
     void setActive(bool active);
 
     bool isMaximized() const;
+    void updateMaximizedGeometry(const QRect &availableFrameRect);
     void setMaximized(bool maximized, const QRect &availableFrameRect);
 
     bool isFullscreen() const;

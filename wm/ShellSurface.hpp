@@ -7,6 +7,7 @@
 #include <QString>
 
 class QWaylandSurface;
+class QWaylandOutput;
 
 namespace bqs::wm {
 
@@ -44,6 +45,7 @@ public:
     virtual bool isModal() const { return false; }
     //! Whether the window manager should provide frame decorations.
     virtual bool isDecorated() const { return true; }
+    virtual QWaylandOutput *requestedFullscreenOutput() const { return nullptr; }
 
     /*!
      * Tell the client which geometry and state the window manager decided on.

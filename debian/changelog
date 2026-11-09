@@ -1,3 +1,9 @@
+bqs (0.2.8-1) unstable; urgency=medium
+
+  * Add multiple display support and display settings.
+
+ -- BogDan <bogdan@dragon.licentia.eu>  Mon, 09 Nov 2026 11:26:55 +0200
+
 bqs (0.2.7-1) unstable; urgency=medium
 
   * Enable direct presentation by default.

@@ -1,3 +1,9 @@
+bqs (0.2.9-1) unstable; urgency=medium
+
+  * Package dual-head fixes.
+
+ -- BogDan Vatra <bogdan@kde.org>  Sat, 14 Nov 2026 13:38:23 +0200
+
 bqs (0.2.8-1) unstable; urgency=medium
 
   * Add multiple display support and display settings.

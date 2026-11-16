@@ -8,6 +8,8 @@
 #include <QSize>
 #include <QString>
 
+#include <array>
+
 class QSocketNotifier;
 class QTimer;
 
@@ -16,6 +18,8 @@ class QTimer;
 
 struct gbm_device;
 struct gbm_surface;
+struct gbm_bo;
+struct wl_event_source;
 
 namespace bqs {
 
@@ -105,12 +109,15 @@ private:
     void destroyCursor();
     void restoreMode();
     void scheduleFrame();
+    void queueFrame(int delay, bool waylandIdle);
     void renderFrame();
     void armVblank();
     void handleDrmEvents();
     void vblankArrived();
     DirectPresentationResult presentDirect(const platform::DmabufDescription &description);
     void revokeDirect(const platform::DmabufDescription *description);
+    gbm_bo *importDirectBuffer(const platform::DmabufDescription &description, bool *cached);
+    void clearDirectBuffers();
 
     Compositor *m_compositor = nullptr;
     DrmDesktop *m_desktop = nullptr;
@@ -145,6 +152,8 @@ private:
     Qt::CursorShape m_cursorShape = Qt::CustomCursor;
 
     bool m_frameScheduled = false;
+    QTimer *m_frameTimer = nullptr;
+    wl_event_source *m_idleFrameSource = nullptr;
     bool m_running = false;
 
     /*
@@ -179,6 +188,17 @@ private:
     bool m_frameDeferred = false;
     bool m_scanoutLeaseSupported = false;
     bool m_scanoutLeaseActive = false;
+    struct DirectBuffer
+    {
+        gbm_bo *bo = nullptr;
+        int fd = -1;
+        quint64 device = 0;
+        quint64 inode = 0;
+        QSize size;
+        quint32 stride = 0;
+    };
+    std::array<DirectBuffer, 4> m_directBuffers;
+    unsigned m_nextDirectBuffer = 0;
     qint64 m_frameFinishNs = 0;
     qint64 m_frameCopyNs = 0;
     QSize m_timingSize;

@@ -20,6 +20,7 @@
 #include <sys/mman.h>
 #include <xf86drm.h>
 #include <drm_fourcc.h>
+#include <wayland-server-core.h>
 #ifdef BQS_HAVE_WILDCAT_DRM
 #include <wildcat_drm.h>
 #endif
@@ -28,6 +29,7 @@
 #include <cstring>
 #include <fcntl.h>
 #include <sys/ioctl.h>
+#include <sys/stat.h>
 #include <unistd.h>
 
 namespace bqs {
@@ -91,6 +93,17 @@ KmsBackend::KmsBackend(Compositor *compositor, QObject *parent)
     : QObject(parent), m_compositor(compositor)
 {
     Q_ASSERT(m_compositor);
+    m_frameTimer = new QTimer(this);
+    m_frameTimer->setSingleShot(true);
+    connect(m_frameTimer, &QTimer::timeout, this, [this] {
+        if (!m_frameScheduled)
+            return;
+        if (m_idleFrameSource) {
+            wl_event_source_remove(m_idleFrameSource);
+            m_idleFrameSource = nullptr;
+        }
+        renderFrame();
+    });
     const int timing = qEnvironmentVariableIntValue("BQS_PRESENT_TIMING");
     m_tracePresentation = timing != 0;
     m_traceSlowFrames = timing == 2;
@@ -98,6 +111,14 @@ KmsBackend::KmsBackend(Compositor *compositor, QObject *parent)
 
 KmsBackend::~KmsBackend()
 {
+    m_running = false;
+    if (m_session)
+        disconnect(m_session, nullptr, this, nullptr);
+    m_frameTimer->stop();
+    if (m_idleFrameSource) {
+        wl_event_source_remove(m_idleFrameSource);
+        m_idleFrameSource = nullptr;
+    }
     delete m_desktop;
     m_desktop = nullptr;
     /*
@@ -112,7 +133,6 @@ KmsBackend::~KmsBackend()
     m_seat = nullptr;
 
     revokeDirect(nullptr);
-    m_running = false;
     m_compositor->setDirectPresenter({});
     m_compositor->setDirectPresentationRevoker({});
 
@@ -838,6 +858,7 @@ void KmsBackend::handleSessionActive(bool active)
         m_running = false;
         m_master = false;
         m_scanoutLeaseActive = false;
+        clearDirectBuffers();
         return;
     }
 
@@ -869,9 +890,91 @@ void KmsBackend::scheduleFrame()
         return;
     }
 
+    queueFrame(0, m_scanoutLeaseActive);
+}
+
+void KmsBackend::queueFrame(int delay, bool waylandIdle)
+{
     // Several damage reports in one event-loop pass become one frame.
     m_frameScheduled = true;
-    QTimer::singleShot(0, this, &KmsBackend::renderFrame);
+    if (waylandIdle) {
+        // Consume the committed buffer at the end of Wayland dispatch. Qt
+        // flushes clients immediately afterwards, so sync replies, buffer
+        // releases and frame callbacks travel together instead of waking the
+        // producer before the leased frame has been presented.
+        m_idleFrameSource = wl_event_loop_add_idle(
+                wl_display_get_event_loop(m_compositor->display()),
+                [](void *data) {
+                    auto *backend = static_cast<KmsBackend *>(data);
+                    // Wayland destroys this source after the callback.
+                    backend->m_idleFrameSource = nullptr;
+                    backend->renderFrame();
+                }, this);
+        if (m_idleFrameSource)
+            return;
+    }
+    // Qt dispatches Wayland again in aboutToBlock(), including after Qt-only
+    // damage. A timer is needed only outside the lease or if add_idle fails.
+    m_frameTimer->start(delay);
+}
+
+gbm_bo *KmsBackend::importDirectBuffer(const platform::DmabufDescription &description,
+                                      bool *cached)
+{
+    *cached = false;
+    struct stat identity = {};
+    const bool cacheable = m_scanoutLeaseActive
+            && fstat(description.planes[0].fd, &identity) == 0;
+    if (cacheable) {
+        for (const DirectBuffer &buffer : m_directBuffers) {
+            if (buffer.bo && buffer.device == quint64(identity.st_dev)
+                && buffer.inode == quint64(identity.st_ino) && buffer.size == description.size
+                && buffer.stride == description.planes[0].stride) {
+                *cached = true;
+                return buffer.bo;
+            }
+        }
+    }
+
+    // GBM owns the GEM handle together with Mesa's other imports on this fd.
+    // Raw PRIME import/GEM_CLOSE can invalidate an existing EGL import.
+    gbm_import_fd_data import = {};
+    import.fd = description.planes[0].fd;
+    import.width = description.size.width();
+    import.height = description.size.height();
+    import.stride = description.planes[0].stride;
+    import.format = description.format;
+    gbm_bo *bo = gbm_bo_import(m_gbm, GBM_BO_IMPORT_FD, &import, GBM_BO_USE_RENDERING);
+    if (!bo || !cacheable)
+        return bo;
+
+    // Pin the dma-buf identity as well as its GBM import. Retaining the fd
+    // prevents inode/fd reuse from confusing a later, unrelated wl_buffer.
+    const int fd = fcntl(description.planes[0].fd, F_DUPFD_CLOEXEC, 0);
+    if (fd < 0)
+        return bo;
+    DirectBuffer &buffer = m_directBuffers[m_nextDirectBuffer];
+    m_nextDirectBuffer = (m_nextDirectBuffer + 1) % m_directBuffers.size();
+    if (buffer.bo)
+        gbm_bo_destroy(buffer.bo);
+    if (buffer.fd >= 0)
+        close(buffer.fd);
+    buffer = {bo, fd, quint64(identity.st_dev), quint64(identity.st_ino),
+              description.size, description.planes[0].stride};
+    *cached = true;
+    return bo;
+}
+
+void KmsBackend::clearDirectBuffers()
+{
+    for (DirectBuffer &buffer : m_directBuffers) {
+        if (buffer.bo)
+            gbm_bo_destroy(buffer.bo);
+        if (buffer.fd >= 0)
+            close(buffer.fd);
+        buffer = {};
+    }
+    m_nextDirectBuffer = 0;
 }
 
 DirectPresentationResult KmsBackend::presentDirect(
@@ -901,15 +1004,8 @@ DirectPresentationResult KmsBackend::presentDirect(
         return DirectPresentationResult::Failed;
     }
 
-    // GBM manages the imported handle's lifetime with Mesa. A raw PRIME import
-    // followed by GEM_CLOSE can close an existing EGL import's same-file handle.
-    gbm_import_fd_data import = {};
-    import.fd = description.planes[0].fd;
-    import.width = description.size.width();
-    import.height = description.size.height();
-    import.stride = description.planes[0].stride;
-    import.format = description.format;
-    gbm_bo *bo = gbm_bo_import(m_gbm, GBM_BO_IMPORT_FD, &import, GBM_BO_USE_RENDERING);
+    bool cached = false;
+    gbm_bo *bo = importDirectBuffer(description, &cached);
     if (!bo)
         return DirectPresentationResult::Failed;
     const uint32_t handle = gbm_bo_get_handle(bo).u32;
@@ -924,8 +1020,8 @@ DirectPresentationResult KmsBackend::presentDirect(
         present.size = sizeof(present);
         present.op = DRM_WILDCAT_SCANOUT_LEASE_PRESENT;
         present.src_gem_handle = handle;
-        present.width = import.width;
-        present.height = import.height;
+        present.width = description.size.width();
+        present.height = description.size.height();
         present.format = DRM_WILDCAT_FORMAT_XRGB8888;
         result = scanoutLeaseIoctl(m_fd, &present);
         error = errno;
@@ -963,8 +1059,8 @@ DirectPresentationResult KmsBackend::presentDirect(
         drm_wildcat_present_copy copy = {};
         copy.size = sizeof(copy);
         copy.src_gem_handle = handle;
-        copy.width = import.width;
-        copy.height = import.height;
+        copy.width = description.size.width();
+        copy.height = description.size.height();
 
         // Land any pending desktop commands before bypassing its GL draw path.
         glFinish();
@@ -996,8 +1092,8 @@ DirectPresentationResult KmsBackend::presentDirect(
                 acquire.size = sizeof(acquire);
                 acquire.op = DRM_WILDCAT_SCANOUT_LEASE_ACQUIRE;
                 acquire.src_gem_handle = handle;
-                acquire.width = import.width;
-                acquire.height = import.height;
+                acquire.width = description.size.width();
+                acquire.height = description.size.height();
                 acquire.format = DRM_WILDCAT_FORMAT_XRGB8888;
                 if (scanoutLeaseIoctl(m_fd, &acquire) == 0) {
                     m_scanoutLeaseActive = true;
@@ -1027,8 +1123,8 @@ DirectPresentationResult KmsBackend::presentDirect(
                 uint32_t pixel = 0;
                 drm_wildcat_readback read = {};
                 read.size = sizeof(read);
-                read.x = (i % 3 + 1) * import.width / 4;
-                read.y = (i / 3 + 1) * import.height / 4;
+                read.x = (i % 3 + 1) * description.size.width() / 4;
+                read.y = (i / 3 + 1) * description.size.height() / 4;
                 read.width = read.height = 1;
                 read.data = reinterpret_cast<uintptr_t>(&pixel);
                 read.data_size = sizeof(pixel);
@@ -1040,7 +1136,8 @@ DirectPresentationResult KmsBackend::presentDirect(
             qInfo() << "B.QS direct copy pixels before EGL swap" << frame << pixels;
         }
     }
-    gbm_bo_destroy(bo);
+    if (!cached)
+        gbm_bo_destroy(bo);
     if (result) {
         static bool reported = false;
         if (!reported) {
@@ -1061,8 +1158,10 @@ DirectPresentationResult KmsBackend::presentDirect(
 void KmsBackend::revokeDirect(const platform::DmabufDescription *description)
 {
 #ifdef DRM_WILDCAT_FEATURE_SCANOUT_LEASE
-    if (!m_scanoutLeaseActive || m_fd < 0)
+    if (!m_scanoutLeaseActive || m_fd < 0) {
+        clearDirectBuffers();
         return;
+    }
 
     gbm_bo *bo = nullptr;
     drm_wildcat_scanout_lease revoke = {};
@@ -1089,6 +1188,7 @@ void KmsBackend::revokeDirect(const platform::DmabufDescription *description)
 #else
     Q_UNUSED(description);
 #endif
+    clearDirectBuffers();
 }
 
 void KmsBackend::renderFrame()
@@ -1137,9 +1237,12 @@ void KmsBackend::renderFrame()
     }
 
     if (m_frameDeferred && m_running && !m_frameScheduled) {
-        m_frameScheduled = true;
-        QTimer::singleShot(1, this, &KmsBackend::renderFrame);
-    } else if (m_vblankPacing && m_running) {
+        queueFrame(1, false);
+    } else if (m_vblankPacing && m_running
+               && !(m_frameDirect && m_scanoutLeaseActive)) {
+        // A leased producer reaches FRAME only after draining the preceding
+        // held flip. The kernel already paces it; an extra compositor vblank
+        // event and watchdog are needed only for the composited/copy path.
         armVblank();
     }
 }

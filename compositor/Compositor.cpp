@@ -455,60 +455,6 @@ void Compositor::renderFrame(Gl13Renderer *renderer, const QString &id)
     for (auto &target : m_outputs)
         target.pendingDamage |= sceneDamage;
     QRegion damage = std::exchange(state.pendingDamage, QRegion());
-    if (outputRect != state.lastGeometry) {
-        state.lastGeometry = outputRect;
-        state.fullRepaintFrames = kFullRepaintFrames;
-    }
-    if (state.fullRepaintFrames > 0) {
-        --state.fullRepaintFrames;
-        damage = QRegion(outputRect);
-        state.damageHistory.clear();
-    }
-    damage &= QRegion(outputRect);
-
-    /*
-     * The back buffer being drawn into still holds the frame from `age` swaps
-     * ago, so this frame has to repaint its own damage plus the damage of the
-     * age - 1 frames in between. Without a buffer age there is nothing to base
-     * that on, and the whole output is repainted.
-     */
-    /*
-     * The backend's bias covers a presentation path that rotates through more
-     * buffers than EGL admits to; BQS_AGE_EXTRA adds to it for measuring.
-     */
-    int age = m_forceFullRepaint ? 0 : platform::queryBufferAge();
-    if (age > 0)
-        age += m_bufferAgeBias + qEnvironmentVariableIntValue("BQS_AGE_EXTRA");
-    if (++m_frameCount > 2)
-        renderer->noteBufferAge(age);
-    QRegion repaint = damage;
-    if (age <= 0 || age - 1 > state.damageHistory.size()) {
-        /*
-         * Either the age is unknown, or the buffer is older than anything
-         * remembered about it. Stopping at the end of the history instead would
-         * leave whatever is older than that unpainted, which shows as stale
-         * fragments and as flicker when the age varies from frame to frame -
-         * the XVR-1200 reports 2 and 4 in consecutive frames.
-         */
-        repaint = QRegion(outputRect);
-    } else {
-        for (int index = 0; index < age - 1; ++index)
-            repaint |= state.damageHistory.at(index);
-    }
-
-    state.damageHistory.prepend(damage);
-    while (state.damageHistory.size() > kDamageHistoryDepth)
-        state.damageHistory.removeLast();
-
-    if (repaint.rectCount() > kMaximumRepaintRects)
-        repaint = QRegion(repaint.boundingRect());
-
-    if (m_debugDamage) {
-        qInfo().noquote() << "B.QS frame" << m_frameCount + 1 << "age" << age << "damage"
-                          << damage.boundingRect() << damage.rectCount() << "rects, repaint"
-                          << repaint.boundingRect() << repaint.rectCount() << "rects";
-    }
-
     if (output)
         output->frameStarted();
 
@@ -516,17 +462,9 @@ void Compositor::renderFrame(Gl13Renderer *renderer, const QString &id)
     // surface which is not composited this frame still releases its buffers.
     const QList<wm::Window *> &windows = m_windowManager->windows();
     for (wm::Window *window : windows)
-        renderer->syncSurface(window->view());
+        window->view()->advance();
     for (SurfaceView *popup : m_windowManager->popups())
-        renderer->syncSurface(popup);
-
-    /*
-     * Occlusion, walked from the front: a window whose whole decoration and
-     * client area is already covered by opaque pixels above it is not drawn at
-     * all. Only what B.QS can prove is opaque counts - its own frame, and a
-     * client buffer without an alpha channel.
-     */
-    const QList<shell::Shell::Layer> layers = m_shell->layers();
+        popup->advance();
 
     /*
      * A FULLSCREEN CLIENT GETS THE GLASS TO ITSELF.
@@ -618,6 +556,60 @@ void Compositor::renderFrame(Gl13Renderer *renderer, const QString &id)
             return;
         }
     }
+    if (outputRect != state.lastGeometry) {
+        state.lastGeometry = outputRect;
+        state.fullRepaintFrames = kFullRepaintFrames;
+    }
+    if (state.fullRepaintFrames > 0) {
+        --state.fullRepaintFrames;
+        damage = QRegion(outputRect);
+        state.damageHistory.clear();
+    }
+    damage &= QRegion(outputRect);
+
+    /*
+     * The back buffer being drawn into still holds the frame from `age` swaps
+     * ago, so this frame has to repaint its own damage plus the damage of the
+     * age - 1 frames in between. Without a buffer age there is nothing to base
+     * that on, and the whole output is repainted.
+     */
+    /*
+     * The backend's bias covers a presentation path that rotates through more
+     * buffers than EGL admits to; BQS_AGE_EXTRA adds to it for measuring.
+     */
+    int age = m_forceFullRepaint ? 0 : platform::queryBufferAge();
+    if (age > 0)
+        age += m_bufferAgeBias + qEnvironmentVariableIntValue("BQS_AGE_EXTRA");
+    if (++m_frameCount > 2)
+        renderer->noteBufferAge(age);
+    QRegion repaint = damage;
+    if (age <= 0 || age - 1 > state.damageHistory.size()) {
+        /*
+         * Either the age is unknown, or the buffer is older than anything
+         * remembered about it. Stopping at the end of the history instead would
+         * leave whatever is older than that unpainted, which shows as stale
+         * fragments and as flicker when the age varies from frame to frame -
+         * the XVR-1200 reports 2 and 4 in consecutive frames.
+         */
+        repaint = QRegion(outputRect);
+    } else {
+        for (int index = 0; index < age - 1; ++index)
+            repaint |= state.damageHistory.at(index);
+    }
+
+    state.damageHistory.prepend(damage);
+    while (state.damageHistory.size() > kDamageHistoryDepth)
+        state.damageHistory.removeLast();
+
+    if (repaint.rectCount() > kMaximumRepaintRects)
+        repaint = QRegion(repaint.boundingRect());
+
+    if (m_debugDamage) {
+        qInfo().noquote() << "B.QS frame" << m_frameCount + 1 << "age" << age << "damage"
+                          << damage.boundingRect() << damage.rectCount() << "rects, repaint"
+                          << repaint.boundingRect() << repaint.rectCount() << "rects";
+    }
+
     if (m_directPresentationActive) {
         if (qEnvironmentVariableIntValue("BQS_DIRECT_TRACE") == 1) {
             qInfo() << "B.QS direct eligibility lost: exclusive" << (exclusive != nullptr)
@@ -639,6 +631,22 @@ void Compositor::renderFrame(Gl13Renderer *renderer, const QString &id)
         requestFullRepaint();
     }
 
+    // Direct presentation consumes the dma-buf without sampling a GL texture.
+    // Import only when compositing, after revoking any lease so its displayed
+    // image is preserved for the texture fallback. All views were advanced
+    // above even if they are hidden, so their old buffers are still released.
+    for (wm::Window *window : windows)
+        renderer->syncSurface(window->view());
+    for (SurfaceView *popup : m_windowManager->popups())
+        renderer->syncSurface(popup);
+
+    /*
+     * Occlusion, walked from the front: a window whose whole decoration and
+     * client area is already covered by opaque pixels above it is not drawn at
+     * all. Only what B.QS can prove is opaque counts - its own frame, and a
+     * client buffer without an alpha channel.
+     */
+    const QList<shell::Shell::Layer> layers = m_shell->layers();
     QRegion covered;
     if (!exclusive) {
         for (const shell::Shell::Layer &layer : layers) {

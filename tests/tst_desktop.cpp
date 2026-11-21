@@ -83,6 +83,7 @@ private Q_SLOTS:
     }
     void placementPersistenceAndFailure();
     void iconWatchAndCache();
+    void labelsOnBackdrop();
     void settingsAndChooser();
     void showDesktopAndRouting();
     void chooserThroughShell();
@@ -137,6 +138,33 @@ void DesktopTest::placementPersistenceAndFailure()
     QVERIFY(desktop.apply(options, &error));
     QVERIFY(desktop.wallpaper().isNull());
     QCOMPARE(desktop.backdrop({8, 8}).pixelColor(4, 4), QColor(Qt::blue));
+}
+
+void DesktopTest::labelsOnBackdrop()
+{
+    // Tracker draws an icon's name straight onto the desktop; only a selected
+    // name gets a box, in the text colour, with the text inverted.
+    QTemporaryDir dir;
+    QVERIFY(QDir().mkpath(dir.filePath("Desktop")));
+    QFile file(dir.filePath("Desktop/a-rather-long-file-name.txt"));
+    QVERIFY(file.open(QIODevice::WriteOnly));
+    file.close();
+    Desktop desktop(dir.filePath("config.ini"), dir.filePath("Desktop"));
+    DesktopView view(&desktop, true);
+    view.resize(800, 600);
+    view.show();
+    QCOMPARE(desktop.icons().size(), 2);
+    const QRect cell = view.iconRect(1);
+    // The name is wider than the icon, so this corner is label padding.
+    QVERIFY(cell.width() > 32);
+    const QPoint padding(cell.left(), cell.bottom());
+    QCOMPARE(view.backingImage(1.0).pixelColor(padding), desktop.options().color);
+    QKeyEvent down(QEvent::KeyPress, Qt::Key_Down, Qt::NoModifier);
+    QVERIFY(view.handleKey(&down));
+    QVERIFY(view.handleKey(&down));
+    QCoreApplication::processEvents();
+    // White, not black: the default desktop blue is dark.
+    QCOMPARE(view.backingImage(1.0).pixelColor(padding), QColor(Qt::white));
 }
 
 void DesktopTest::iconWatchAndCache()

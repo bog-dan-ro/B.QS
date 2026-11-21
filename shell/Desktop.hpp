@@ -61,6 +61,7 @@ class DesktopView final : public ShellWidget
     Q_OBJECT
 public:
     explicit DesktopView(Desktop *desktop, bool primary);
+    //! Where icon \a index is drawn and hit: its picture and its label together.
     QRect iconRect(int index) const;
     void press(const QPoint &position);
     bool handleKey(QKeyEvent *event);
@@ -74,10 +75,19 @@ protected:
     void resizeEvent(QResizeEvent *event) override;
 
 private:
+    struct Cell
+    {
+        QRect icon;
+        QRect label;
+        QStringList lines;
+    };
     void select(int index);
+    void layoutIcons();
+    int rows() const;
     Desktop *m_desktop;
     bool m_primary;
     QImage m_backdrop;
+    QList<Cell> m_cells;
     int m_selected = -1;
     int m_lastClicked = -1;
     QElapsedTimer m_clickTime;

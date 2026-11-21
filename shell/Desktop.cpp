@@ -14,6 +14,7 @@
 #include <QSettings>
 #include <QStandardPaths>
 #include <QStyle>
+#include <QTextLayout>
 #include <array>
 
 namespace bqs::shell {
@@ -74,6 +75,61 @@ QIcon fileIcon(const QFileInfo &file, bool home = false)
         icon = QApplication::style()->standardIcon(standard);
     }
     return icon.pixmap(32, 32).isNull() ? fallbackFileIcon(kind) : icon;
+}
+
+// Haiku's desktop: a 32 px icon, its label 4 px below it, and nothing behind
+// the text. The column pitch leaves room for two lines of a long name.
+constexpr int kIconSize = 32;
+constexpr int kColumnWidth = 96;
+constexpr int kLabelWidth = kColumnWidth - 8;
+constexpr int kLabelGap = 4;
+constexpr int kMargin = 12;
+
+/*!
+ * At most two lines that fit \a width: word-wrapped, with what does not fit
+ * elided on the second. A name with no place to break - most file names - is
+ * one line elided in the middle, the way Tracker truncates, so that both the
+ * start and the extension stay readable.
+ */
+QStringList wrapLabel(const QString &text, const QFont &font, int width)
+{
+    const QFontMetrics metrics(font);
+    if (metrics.horizontalAdvance(text) <= width)
+        return {text};
+    QTextLayout layout(text, font);
+    QTextOption option;
+    option.setWrapMode(QTextOption::WordWrap);
+    layout.setTextOption(option);
+    layout.beginLayout();
+    QList<QTextLine> lines;
+    for (QTextLine line = layout.createLine(); line.isValid(); line = layout.createLine()) {
+        line.setLineWidth(width);
+        lines.append(line);
+    }
+    layout.endLayout();
+    if (lines.isEmpty() || lines.first().naturalTextWidth() > width)
+        return {metrics.elidedText(text, Qt::ElideMiddle, width)};
+    const QString first = text.mid(lines.first().textStart(), lines.first().textLength()).trimmed();
+    const QString rest = text.mid(lines.first().textStart() + lines.first().textLength()).trimmed();
+    return {first, metrics.elidedText(rest, Qt::ElideMiddle, width)};
+}
+
+//! White text on a dark backdrop, black on a light one (ITU-R BT.601 luma).
+QColor labelColor(const QImage &backdrop, const QRect &area, const QColor &fallback)
+{
+    qint64 luma = 0;
+    qint64 samples = 0;
+    const QRect clipped = area & backdrop.rect();
+    for (int y = clipped.top(); y <= clipped.bottom(); y += 2) {
+        for (int x = clipped.left(); x <= clipped.right(); x += 2) {
+            const QRgb pixel = backdrop.pixel(x, y);
+            luma += 299 * qRed(pixel) + 587 * qGreen(pixel) + 114 * qBlue(pixel);
+            ++samples;
+        }
+    }
+    const int mean = samples ? int(luma / samples / 1000)
+                             : (299 * fallback.red() + 587 * fallback.green() + 114 * fallback.blue()) / 1000;
+    return mean > 150 ? QColor(Qt::black) : QColor(Qt::white);
 }
 
 } // namespace
@@ -173,7 +229,7 @@ void Desktop::refreshIcons()
         m_watcher.addPath(m_directory);
     // An unset Desktop location must not accidentally enumerate the process cwd.
     const auto files = m_directory.isEmpty() ? QFileInfoList()
-        : QDir(m_directory).entryInfoList(QDir::Files | QDir::Dirs | QDir::NoDotAndDotDot, QDir::DirsFirst | QDir::Name);
+        : QDir(m_directory).entryInfoList(QDir::Files | QDir::Dirs | QDir::NoDotAndDotDot, QDir::DirsFirst | QDir::Name | QDir::IgnoreCase | QDir::LocaleAware);
     for (const QFileInfo &file : files) {
         Icon icon;
         icon.name = file.fileName();
@@ -222,21 +278,55 @@ DesktopView::DesktopView(Desktop *desktop, bool primary) : m_desktop(desktop), m
     connect(desktop, &Desktop::changed, this, [this] {
         m_backdrop = QImage();
         m_selected = -1;
+        layoutIcons();
         invalidate();
         update();
     });
     connect(desktop, &Desktop::iconsChanged, this, [this] {
         m_selected = -1;
         m_lastClicked = -1;
+        layoutIcons();
         invalidate();
         update();
     });
+    layoutIcons();
+}
+
+int DesktopView::rows() const
+{
+    const int pitch = kIconSize + kLabelGap + 2 * fontMetrics().lineSpacing() + 12;
+    return qMax(1, (height() - 2 * kMargin + 12) / pitch);
+}
+
+void DesktopView::layoutIcons()
+{
+    m_cells.clear();
+    if (!m_primary || !m_desktop->options().icons)
+        return;
+    const QFontMetrics metrics = fontMetrics();
+    const int pitch = kIconSize + kLabelGap + 2 * metrics.lineSpacing() + 12;
+    const int count = rows();
+    for (int index = 0; index < m_desktop->icons().size(); ++index) {
+        const QPoint origin(kMargin + (index / count) * kColumnWidth, kMargin + (index % count) * pitch);
+        Cell cell;
+        cell.icon = QRect(origin.x() + (kColumnWidth - kIconSize) / 2, origin.y(), kIconSize, kIconSize);
+        cell.lines = wrapLabel(m_desktop->icons().at(index).name, font(), kLabelWidth);
+        int width = 0;
+        for (const QString &line : std::as_const(cell.lines))
+            width = qMax(width, metrics.horizontalAdvance(line));
+        // Two pixels either side for the inverted selection box.
+        width += 4;
+        cell.label = QRect(cell.icon.center().x() + 1 - (width + 1) / 2, cell.icon.bottom() + 1 + kLabelGap, width,
+                           int(cell.lines.size()) * metrics.lineSpacing() + 1);
+        m_cells.append(cell);
+    }
 }
 
 QRect DesktopView::iconRect(int index) const
 {
-    const int rows = qMax(1, (height() - 16) / 88);
-    return {12 + (index / rows) * 100, 12 + (index % rows) * 88, 92, 80};
+    if (index < 0 || index >= m_cells.size())
+        return {};
+    return m_cells.at(index).icon | m_cells.at(index).label;
 }
 
 void DesktopView::select(int index)
@@ -277,7 +367,7 @@ bool DesktopView::handleKey(QKeyEvent *event)
     if (!m_primary || !m_desktop->options().icons || m_desktop->icons().isEmpty())
         return false;
     int next = m_selected;
-    const int rows = qMax(1, (height() - 16) / 88);
+    const int rows = this->rows();
     switch (event->key()) {
     case Qt::Key_Return: case Qt::Key_Enter: activateSelection(); return true;
     case Qt::Key_Down: ++next; break;
@@ -304,47 +394,52 @@ void DesktopView::activateSelection()
 void DesktopView::resizeEvent(QResizeEvent *event)
 {
     m_backdrop = QImage();
+    layoutIcons();
     ShellWidget::resizeEvent(event);
 }
 
 void DesktopView::paintEvent(QPaintEvent *)
 {
     QPainter painter(this);
-    if (!m_desktop->wallpaper().isNull()) {
-        if (m_backdrop.isNull())
+    if (m_backdrop.isNull()) {
+        if (!m_desktop->wallpaper().isNull()) {
             m_backdrop = m_desktop->backdrop(size());
-        painter.drawImage(QPoint(), m_backdrop);
-    } else {
-        painter.fillRect(rect(), m_desktop->options().color);
-    }
-    if (!m_primary || !m_desktop->options().icons)
-        return;
-    for (int i = 0; i < m_desktop->icons().size(); ++i) {
-        const QRect cell = iconRect(i);
-        if (!cell.intersects(rect()))
-            continue;
-        if (i == m_selected) {
-            painter.fillRect(cell, palette().highlight());
-            painter.setPen(palette().highlightedText().color());
-            painter.drawRect(cell.adjusted(0, 0, -1, -1));
-        }
-        const auto &icon = m_desktop->icons().at(i);
-        const QRect iconArea(cell.x() + 30, cell.y() + 4, 32, 32);
-        if (icon.icon.isNull()) {
-            painter.fillRect(iconArea.adjusted(3, 3, -3, -3), look::activeTab());
-            painter.setPen(look::frameLine());
-            painter.drawRect(iconArea.adjusted(3, 3, -3, -3));
         } else {
-            icon.icon.paint(&painter, iconArea);
+            m_backdrop = QImage(size(), QImage::Format_RGBA8888_Premultiplied);
+            m_backdrop.fill(m_desktop->options().color);
         }
-        // Opaque labels stay readable on both light and dark wallpaper.
-        const QRect label = cell.adjusted(2, 40, -2, -2);
-        painter.fillRect(label, i == m_selected ? palette().highlight() : palette().base());
-        painter.setPen(i == m_selected ? palette().highlightedText().color() : palette().text().color());
-        painter.save();
-        painter.setClipRect(label, Qt::IntersectClip);
-        painter.drawText(label, Qt::AlignHCenter | Qt::AlignTop | Qt::TextWordWrap, icon.name);
-        painter.restore();
+    }
+    painter.drawImage(QPoint(), m_backdrop);
+    if (m_cells.isEmpty())
+        return;
+
+    const QFontMetrics metrics = fontMetrics();
+    for (int i = 0; i < m_cells.size() && i < m_desktop->icons().size(); ++i) {
+        const Cell &cell = m_cells.at(i);
+        if (!(cell.icon | cell.label).intersects(rect()))
+            continue;
+        const auto &icon = m_desktop->icons().at(i);
+        const bool selected = i == m_selected;
+        if (icon.icon.isNull()) {
+            painter.fillRect(cell.icon.adjusted(3, 3, -3, -3), look::activeTab());
+            painter.setPen(look::frameLine());
+            painter.drawRect(cell.icon.adjusted(3, 3, -4, -4));
+        } else {
+            icon.icon.paint(&painter, cell.icon, Qt::AlignCenter, selected ? QIcon::Selected : QIcon::Normal);
+        }
+        // Tracker draws the name straight onto the desktop, in whichever of
+        // black and white reads against it; a selected name is inverted.
+        const QColor text = labelColor(m_backdrop, cell.label, m_desktop->options().color);
+        const QColor back = text == Qt::white ? QColor(Qt::black) : QColor(Qt::white);
+        if (selected)
+            painter.fillRect(cell.label, text);
+        painter.setPen(selected ? back : text);
+        int y = cell.label.top();
+        for (const QString &line : cell.lines) {
+            painter.drawText(QRect(cell.label.left(), y, cell.label.width(), metrics.lineSpacing()),
+                             Qt::AlignHCenter | Qt::AlignTop, line);
+            y += metrics.lineSpacing();
+        }
     }
 }
 

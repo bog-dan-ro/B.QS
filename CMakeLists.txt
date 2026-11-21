@@ -40,6 +40,8 @@ pkg_check_modules(Libdrm REQUIRED IMPORTED_TARGET libdrm)
 pkg_check_modules(Gbm REQUIRED IMPORTED_TARGET gbm)
 # ... and reads the input devices itself, since there is no X server to do it.
 pkg_check_modules(Libinput REQUIRED IMPORTED_TARGET libinput libudev)
+# ... and translates those keys through the seat's xkb state for the shell.
+pkg_check_modules(Xkbcommon REQUIRED IMPORTED_TARGET xkbcommon)
 # ... and takes its seat - the card, the evdev nodes and the VT - from logind,
 # seatd, or libseat's builtin backend; see platform/SeatSession.hpp.
 pkg_check_modules(Libseat REQUIRED IMPORTED_TARGET libseat)

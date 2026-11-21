@@ -29,6 +29,7 @@
 #include <QWaylandSeat>
 #include <QWaylandXdgToplevel>
 
+#include <QtGui/private/qxkbcommon_p.h>
 #include <QtWaylandCompositor/private/qwaylandkeyboard_p.h>
 #include <QtWaylandCompositor/private/qwaylandxdgoutputv1_p.h>
 
@@ -984,25 +985,59 @@ void Compositor::updateKeyboardState(QKeyEvent *event, bool pressed)
     state_->updateModifierState(event->nativeScanCode(), state);
 }
 
+/*!
+ * Give a key B.QS read from evdev itself its Qt key, text and modifiers.
+ *
+ * A platform plugin does this for nested B.QS. On KMS the input backend only
+ * knows scan codes, so the shell saw no letters at all: the launcher's search
+ * field stayed empty and Super+D had no Super. Translate through the seat's own
+ * xkb state - the keymap clients are given - before that state takes the key,
+ * which is the order Qt's platform plugins use.
+ */
+std::unique_ptr<QKeyEvent> Compositor::translateKey(const QKeyEvent *event, bool pressed) const
+{
+    QWaylandKeyboard *keyboard = defaultSeat() ? defaultSeat()->keyboard() : nullptr;
+    if (!m_ownsInput || !keyboard)
+        return nullptr;
+    xkb_state *state = QWaylandKeyboardPrivate::get(keyboard)->xkbState();
+    if (!state)
+        return nullptr;
+
+    const xkb_keycode_t code = event->nativeScanCode();
+    const xkb_keysym_t keysym = xkb_state_key_get_one_sym(state, code);
+    if (keysym == XKB_KEY_NoSymbol)
+        return nullptr;
+    const Qt::KeyboardModifiers modifiers = QXkbCommon::modifiers(state, keysym);
+    const int key = QXkbCommon::keysymToQtKey(keysym, modifiers, state, code);
+    const QString text = pressed ? QXkbCommon::lookupString(state, code) : QString();
+    return std::make_unique<QKeyEvent>(pressed ? QEvent::KeyPress : QEvent::KeyRelease, key, modifiers,
+                                       event->nativeScanCode(), keysym, event->nativeModifiers(), text,
+                                       event->isAutoRepeat());
+}
+
 void Compositor::handleKeyPress(QKeyEvent *event)
 {
-    updateKeyboardState(event, true);
-    if (m_shell->handleKeyPress(event)) {
-        m_shellKeys.insert(event->nativeScanCode());
+    const std::unique_ptr<QKeyEvent> translated = translateKey(event, true);
+    QKeyEvent *key = translated ? translated.get() : event;
+    updateKeyboardState(key, true);
+    if (m_shell->handleKeyPress(key)) {
+        m_shellKeys.insert(key->nativeScanCode());
         return;
     }
 
-    defaultSeat()->sendKeyPressEvent(event->nativeScanCode());
+    defaultSeat()->sendKeyPressEvent(key->nativeScanCode());
 }
 
 void Compositor::handleKeyRelease(QKeyEvent *event)
 {
-    updateKeyboardState(event, false);
-    if (m_shellKeys.remove(event->nativeScanCode())) {
-        m_shell->handleKeyRelease(event);
+    const std::unique_ptr<QKeyEvent> translated = translateKey(event, false);
+    QKeyEvent *key = translated ? translated.get() : event;
+    updateKeyboardState(key, false);
+    if (m_shellKeys.remove(key->nativeScanCode())) {
+        m_shell->handleKeyRelease(key);
         return;
     }
-    defaultSeat()->sendKeyReleaseEvent(event->nativeScanCode());
+    defaultSeat()->sendKeyReleaseEvent(key->nativeScanCode());
 }
 
 void Compositor::clearPointerFocus()

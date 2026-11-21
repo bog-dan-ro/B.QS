@@ -71,6 +71,8 @@ target_link_libraries(bqs_compositor
         Qt6::Gui
         Qt6::WaylandCompositor
         Qt6::WaylandCompositorPrivate
+        Qt6::GuiPrivate
+        PkgConfig::Xkbcommon
         PkgConfig::Libdrm
         PkgConfig::WaylandServer
         PkgConfig::Xcb

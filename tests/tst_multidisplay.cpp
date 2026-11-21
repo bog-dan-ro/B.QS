@@ -143,7 +143,65 @@ private Q_SLOTS:
     void extendedDesktop();
     void wallpaperOnBothDisplays();
     void desktopMouseWorkflow();
+    void kmsKeysReachLauncherSearch();
 };
+
+/*
+ * On KMS B.QS reads evdev itself and knows only scan codes. The shell must
+ * still see letters, capitals and modifiers, or the launcher cannot be
+ * searched and Super+D does nothing (both seen on the blade).
+ */
+void MultiDisplayTest::kmsKeysReachLauncherSearch()
+{
+    bqs::Compositor compositor;
+    compositor.setSocketName(QStringLiteral("bqs-kms-keys-%1").arg(QCoreApplication::applicationPid()).toUtf8());
+    compositor.setOwnsInput(true);
+    bqs::NestedWindow window(&compositor, QStringLiteral("Kms-keys"));
+    const QWaylandOutputMode mode({1024, 768}, 60000);
+    window.resize(mode.size());
+    compositor.addOutput({{QStringLiteral("Kms-keys"), mode, {}, 96, true, true},
+                          QStringLiteral("KMS key test"), {}, {mode}, true}, &window);
+    window.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&window));
+    auto *shell = compositor.findChild<bqs::shell::Shell *>();
+    QVERIFY(shell);
+
+    // What LibinputSeat delivers: the X11 scan code (evdev + 8) and nothing else.
+    const auto key = [&compositor](quint32 evdev, bool pressed) {
+        QKeyEvent event(pressed ? QEvent::KeyPress : QEvent::KeyRelease, Qt::Key_unknown, Qt::NoModifier,
+                        evdev + 8, evdev, 0);
+        if (pressed)
+            compositor.handleKeyPress(&event);
+        else
+            compositor.handleKeyRelease(&event);
+    };
+    const auto tap = [&key](quint32 evdev) {
+        key(evdev, true);
+        key(evdev, false);
+    };
+    constexpr quint32 kKeyD = 32, kKeyE = 18, kKeyLeftShift = 42, kKeyDown = 108, kKeyEnter = 28;
+
+    compositor.handleMousePress({400, 400}, Qt::RightButton);
+    compositor.handleMouseRelease({400, 400}, Qt::RightButton, Qt::NoButton);
+    bqs::shell::MenuView *menu = nullptr;
+    for (const auto &layer : shell->layers()) {
+        if (auto *candidate = qobject_cast<bqs::shell::MenuView *>(layer.widget))
+            menu = candidate;
+    }
+    QVERIFY(menu);
+    // The desktop menu's first item opens the launcher.
+    tap(kKeyDown);
+    tap(kKeyEnter);
+    auto *search = menu->findChild<QLineEdit *>(QStringLiteral("searchEdit"));
+    QVERIFY(search);
+    QVERIFY(search->text().isEmpty());
+    tap(kKeyD);
+    key(kKeyLeftShift, true);
+    tap(kKeyE);
+    key(kKeyLeftShift, false);
+    tap(kKeyE);
+    QCOMPARE(search->text(), QStringLiteral("dEe"));
+}
 
 void MultiDisplayTest::desktopMouseWorkflow()
 {

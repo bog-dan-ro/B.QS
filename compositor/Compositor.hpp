@@ -1,5 +1,7 @@
 #pragma once
 
+#include <memory>
+
 #include "decorations/BeDecoration.hpp"
 #include "platform/DisplayManager.hpp"
 
@@ -163,6 +165,7 @@ private:
     void handlePopupCreated(QWaylandXdgPopup *popup, QWaylandXdgSurface *xdgSurface);
     void forwardPointerMove(const QPoint &position);
     void updateKeyboardState(QKeyEvent *event, bool pressed);
+    std::unique_ptr<QKeyEvent> translateKey(const QKeyEvent *event, bool pressed) const;
     void syncOutputs();
     void renderFrame(Gl13Renderer *renderer, const QString &id);
     qreal surfaceScale(QWaylandSurface *surface) const;

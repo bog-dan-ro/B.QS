@@ -107,9 +107,10 @@ With `--kms`, conventional DRM drivers use a separate GBM swap chain and page
 flips for each connected connector, with compatible, distinct CRTCs. Connect the
 monitors before starting B.QS: physical connector hotplug currently requires a
 restart. Wildcat retains its existing native-swap backend and the single output
-currently exposed by its driver. Multi-output native DRM scanout and the new
-Wildcat display settings still need hardware validation; local testing uses
-nested outputs and leaves the Blade available for other work.
+currently exposed by its driver; on it, Displays changes the resolution (about a
+second of black), reverts on its timer, and keeps what Keep confirms.
+Multi-output native DRM scanout still needs hardware validation; local testing
+uses nested outputs and leaves the Blade available for other work.
 
 The headless suite includes display validation, failed-modeset recovery,
 persistence, timeout reversion, geometry, placement, and settings-widget checks.

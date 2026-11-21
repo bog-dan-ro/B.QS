@@ -3,7 +3,6 @@
 #include <QString>
 
 class QApplication;
-class QSpinBox;
 
 namespace bqs::preferences {
 
@@ -17,8 +16,5 @@ namespace bqs::preferences {
  * exits: B.QS raises the existing window instead.
  */
 bool setUpPreferencesApplication(QApplication &app, const QString &desktopId, const QString &name);
-
-//! Wide enough for the longest value with its prefix and suffix, buttons included.
-void fitSpinBox(QSpinBox *spin);
 
 } // namespace bqs::preferences

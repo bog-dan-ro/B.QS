@@ -167,8 +167,6 @@ ScreenWindow::ScreenWindow(ScreenBackend *backend, QWidget *parent) : QWidget(pa
         spin->setRange(-32768, 32768);
     m_x->setPrefix(tr("X: "));
     m_y->setPrefix(tr("Y: "));
-    for (QSpinBox *spin : {m_dpi, m_x, m_y})
-        fitSpinBox(spin);
     position->addWidget(m_x);
     position->addWidget(m_y);
     form->addRow(tr("Position:"), position);

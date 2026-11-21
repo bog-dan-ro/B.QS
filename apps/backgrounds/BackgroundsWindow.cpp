@@ -129,7 +129,6 @@ BackgroundsWindow::BackgroundsWindow(DesktopBackend *backend, QWidget *parent)
         m_channelValues[i] = new QSpinBox(controls);
         m_channelValues[i]->setRange(0, 255);
         m_channelValues[i]->setObjectName(QStringLiteral("backgroundsChannel%1").arg(i));
-        fitSpinBox(m_channelValues[i]);
         row->addWidget(m_channels[i], 1);
         row->addWidget(m_channelValues[i]);
         channels->addRow(channelNames[i], row);

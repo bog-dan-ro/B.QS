@@ -341,6 +341,32 @@ void drawSliderGroove(QPainter *painter, const QRect &rect, const QPalette &pale
     painter->restore();
 }
 
+/*
+ * A spin box is Haiku's BSpinner: a text field in an inset frame, with the -
+ * and + buttons side by side at its trailing end. The buttons are a little
+ * narrower than the box is high.
+ */
+int spinButtonWidth(int height)
+{
+    return std::min(18, std::max(9, height * 3 / 5));
+}
+
+/*
+ * What a spin box keeps around its text field, for a box of the given height:
+ * the frame, a pixel of air before the text, and the buttons after it.
+ * subControlRect() places the field with these margins and sizeFromContents()
+ * adds them to the text QAbstractSpinBox measured, so that its widest value
+ * always fits. Left to right; visualRect() mirrors the field.
+ */
+QMargins spinFieldMargins(const QStyleOptionSpinBox &spin, int height)
+{
+    const int frame = spin.frame ? kFrameWidth : 0;
+    const int lead = frame + (spin.frame ? 1 : 0);
+    const bool buttons = spin.buttonSymbols != QAbstractSpinBox::NoButtons;
+    const int trail = buttons ? 2 * spinButtonWidth(height) + 2 : lead;
+    return QMargins(lead, frame, trail, frame);
+}
+
 } // namespace
 
 void BQSStyle::polish(QPalette &palette)
@@ -489,8 +515,25 @@ QSize BQSStyle::sizeFromContents(ContentsType type, const QStyleOption *option, 
         size.setHeight(std::max(size.height(), kRadioSize + 2));
         break;
     case CT_LineEdit:
+        // A frameless edit lives inside another control - a spin box, an
+        // editable combo box, an item editor - which decides the height.
+        if (const auto *frame = qstyleoption_cast<const QStyleOptionFrame *>(option);
+            !frame || frame->lineWidth > 0) {
+            size.setHeight(std::max(size.height(), kControlHeight));
+        }
+        break;
     case CT_SpinBox:
-        size.setHeight(std::max(size.height(), kControlHeight));
+        // contentsSize is the widest text, measured by QAbstractSpinBox, at the
+        // height of its frameless edit. Add back exactly what subControlRect()
+        // takes for the frame and the buttons: QCommonStyle reserves room for
+        // one stacked button, and ours are two, side by side.
+        if (const auto *spin = qstyleoption_cast<const QStyleOptionSpinBox *>(option)) {
+            const int height = std::max(contentsSize.height() + 2 * (spin->frame ? kFrameWidth : 0), kControlHeight);
+            const QMargins margins = spinFieldMargins(*spin, height);
+            size = QSize(contentsSize.width() + margins.left() + margins.right(), height);
+        } else {
+            size.setHeight(std::max(size.height(), kControlHeight));
+        }
         break;
     case CT_ComboBox:
         size += QSize(28, 5);
@@ -679,28 +722,21 @@ QRect BQSStyle::subControlRect(ComplexControl control, const QStyleOptionComplex
         const auto *spin = qstyleoption_cast<const QStyleOptionSpinBox *>(option);
         if (!spin)
             return QCommonStyle::subControlRect(control, option, subControl, widget);
-        if (spin->buttonSymbols == QAbstractSpinBox::NoButtons) {
-            if (subControl == SC_SpinBoxEditField)
-                return spin->rect.adjusted(3, 3, -3, -3);
-            if (subControl == SC_SpinBoxFrame)
-                return spin->rect;
-            return QRect();
-        }
-        const int buttonWidth = std::min(18, std::max(9, spin->rect.height() * 3 / 5));
-        QRect up(spin->rect.right() - buttonWidth + 1, spin->rect.top(), buttonWidth, spin->rect.height());
-        QRect down(up.left() - buttonWidth, spin->rect.top(), buttonWidth, spin->rect.height());
-        up = visualRect(spin->direction, spin->rect, up);
-        down = visualRect(spin->direction, spin->rect, down);
-        if (subControl == SC_SpinBoxUp)
-            return up;
-        if (subControl == SC_SpinBoxDown)
-            return down;
-        if (subControl == SC_SpinBoxEditField) {
-            QRect edit = spin->rect.adjusted(3, 3, -(buttonWidth * 2 + 2), -3);
-            return visualRect(spin->direction, spin->rect, edit);
-        }
         if (subControl == SC_SpinBoxFrame)
             return spin->rect;
+        if (subControl == SC_SpinBoxEditField) {
+            const QRect edit = spin->rect.marginsRemoved(spinFieldMargins(*spin, spin->rect.height()));
+            return visualRect(spin->direction, spin->rect, edit);
+        }
+        if (spin->buttonSymbols == QAbstractSpinBox::NoButtons)
+            return QRect();
+        const int buttonWidth = spinButtonWidth(spin->rect.height());
+        QRect up(spin->rect.right() - buttonWidth + 1, spin->rect.top(), buttonWidth, spin->rect.height());
+        QRect down(up.left() - buttonWidth, spin->rect.top(), buttonWidth, spin->rect.height());
+        if (subControl == SC_SpinBoxUp)
+            return visualRect(spin->direction, spin->rect, up);
+        if (subControl == SC_SpinBoxDown)
+            return visualRect(spin->direction, spin->rect, down);
     }
 
     return QCommonStyle::subControlRect(control, option, subControl, widget);
@@ -749,8 +785,17 @@ void BQSStyle::drawPrimitive(PrimitiveElement element, const QStyleOption *optio
         painter->restore();
         return;
     }
-    case PE_FrameLineEdit:
     case PE_PanelLineEdit:
+        // A frameless edit is only its background; the spin box or combo box
+        // around it has the frame. Framing it again drew a second sunken
+        // border inside every spin box.
+        if (const auto *frame = qstyleoption_cast<const QStyleOptionFrame *>(option);
+            frame && frame->lineWidth == 0) {
+            painter->fillRect(option->rect, option->palette.brush(QPalette::Base));
+            return;
+        }
+        [[fallthrough]];
+    case PE_FrameLineEdit:
         drawInsetFrame(painter, option->rect, option->palette.color(QPalette::Window), option->state & State_HasFocus,
                        option->palette.brush(QPalette::Base));
         return;
@@ -1230,8 +1275,11 @@ void BQSStyle::drawComplexControl(ComplexControl control, const QStyleOptionComp
             QCommonStyle::drawComplexControl(control, option, painter, widget);
             return;
         }
-        drawInsetFrame(painter, spin->rect, spin->palette.color(QPalette::Window), spin->state & State_HasFocus,
-                       spin->palette.brush(QPalette::Base));
+        if (spin->frame)
+            drawInsetFrame(painter, spin->rect, spin->palette.color(QPalette::Window), spin->state & State_HasFocus,
+                           spin->palette.brush(QPalette::Base));
+        else
+            painter->fillRect(spin->rect, spin->palette.brush(QPalette::Base));
         if (spin->buttonSymbols == QAbstractSpinBox::NoButtons)
             return;
         const auto drawSpinButton = [&](SubControl subControl, bool plus) {

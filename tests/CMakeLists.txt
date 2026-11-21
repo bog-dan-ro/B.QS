@@ -51,6 +51,21 @@ set_tests_properties(displays PROPERTIES
     ENVIRONMENT "QT_QPA_PLATFORM=offscreen"
 )
 
+if(TARGET BQS::Style)
+    qt_add_executable(tst_style
+        tst_style.cpp
+    )
+    target_link_libraries(tst_style
+        PRIVATE
+            BQS::Style
+            Qt6::Test
+    )
+    add_test(NAME style COMMAND tst_style)
+    set_tests_properties(style PROPERTIES
+        ENVIRONMENT "QT_QPA_PLATFORM=offscreen"
+    )
+endif()
+
 # This integration test opens real OpenGL windows. Run it explicitly inside a
 # graphical session; the ordinary headless CTest suite remains usable over SSH.
 qt_add_executable(tst_multidisplay

@@ -1,9 +1,9 @@
 [Desktop Entry]
 Type=Application
-Name=Screen
+Name=Displays
 GenericName=Display Settings
 Comment=Resolution, refresh rate, layout and UI scale
-Exec=bqs-screen
+Exec=bqs-display-settings
 Icon=preferences-desktop-display
 Categories=Qt;Settings;HardwareSettings;
 Keywords=display;monitor;resolution;dpi;

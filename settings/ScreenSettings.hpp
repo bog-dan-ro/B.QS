@@ -9,7 +9,7 @@
 namespace bqs::settings {
 
 /*!
- * Displays as the Screen preferences see them.
+ * Displays as the Displays preferences see them.
  *
  * These mirror platform::DisplayConfiguration and platform::Display without
  * QtWaylandCompositor's QWaylandOutputMode, so that a preference application

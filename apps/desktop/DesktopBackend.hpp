@@ -8,7 +8,7 @@
 
 namespace bqs::preferences {
 
-//! Where Backgrounds reads and applies the desktop settings.
+//! Where Desktop reads and applies the desktop settings.
 class DesktopBackend : public QObject
 {
     Q_OBJECT

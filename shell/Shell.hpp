@@ -71,14 +71,14 @@ public:
     void setOutputGeometry(const QRect &geometry);
     void setDisplayManager(platform::DisplayManager *manager);
     /*!
-     * Start the Screen preferences, or bring its window forward when it is
-     * already running. Screen is a client of its own; see SettingsService.
+     * Start the Displays preferences, or bring its window forward when it is
+     * already running. Displays is a client of its own; see SettingsService.
      */
     void openDisplaySettings();
     bool handleKeyRelease(QKeyEvent *event);
     QColor desktopColor() const;
     DesktopView *desktopView(const QRect &output);
-    //! Start the Backgrounds preferences, or bring its window forward.
+    //! Start the Desktop preferences, or bring its window forward.
     void openDesktopSettings();
     //! Pass the XWayland display on to the applications the shell launches.
     void setX11Display(const QString &display);

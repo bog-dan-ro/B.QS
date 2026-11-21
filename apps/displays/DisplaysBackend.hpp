@@ -7,8 +7,8 @@
 
 namespace bqs::preferences {
 
-//! Where Screen reads the displays and asks for a configuration.
-class ScreenBackend : public QObject
+//! Where Displays reads the displays and asks for a configuration.
+class DisplaysBackend : public QObject
 {
     Q_OBJECT
 public:
@@ -30,11 +30,11 @@ Q_SIGNALS:
 };
 
 //! B.QS over the session bus: org.bqs.Displays.
-class BusScreenBackend final : public ScreenBackend
+class BusDisplaysBackend final : public DisplaysBackend
 {
     Q_OBJECT
 public:
-    explicit BusScreenBackend(QObject *parent = nullptr);
+    explicit BusDisplaysBackend(QObject *parent = nullptr);
 
     bool isConnected() const override;
     QList<settings::Screen> screens() override;

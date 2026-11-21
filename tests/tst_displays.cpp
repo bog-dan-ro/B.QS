@@ -1,8 +1,8 @@
 #include "platform/DisplayManager.hpp"
 #include "compositor/SurfaceView.hpp"
 #include "platform/backend/DrmMode.hpp"
-#include "apps/screen/ScreenBackend.hpp"
-#include "apps/screen/ScreenWindow.hpp"
+#include "apps/displays/DisplaysBackend.hpp"
+#include "apps/displays/DisplaysWindow.hpp"
 #include "settings/SettingsBus.hpp"
 #include "shell/SettingsService.hpp"
 #include "shell/ShellWidget.hpp"
@@ -238,7 +238,7 @@ void DisplaysTest::placementFullscreenAndRemoval()
 }
 
 /*
- * The Screen preferences, end to end: its window and session-bus backend in
+ * The Displays preferences, end to end: its window and session-bus backend in
  * this process, B.QS's DisplayService exported on a private bus.
  */
 void DisplaysTest::settingsControls()
@@ -252,7 +252,7 @@ void DisplaysTest::settingsControls()
     QVERIFY(bqs::shell::exportSettingsService(&service, bqs::settings::bus::displaysPath));
     const auto withdraw = qScopeGuard([] { bqs::shell::withdrawSettingsService(bqs::settings::bus::displaysPath); });
 
-    bqs::preferences::BusScreenBackend backend;
+    bqs::preferences::BusDisplaysBackend backend;
     QVERIFY(backend.isConnected());
     const auto screens = backend.screens();
     QCOMPARE(screens.size(), 2);
@@ -260,15 +260,15 @@ void DisplaysTest::settingsControls()
     QCOMPARE(screens[1].modes.size(), 3);
     QCOMPARE(screens[1].physicalSize, QSize(340, 210));
 
-    bqs::preferences::ScreenWindow view(&backend);
+    bqs::preferences::DisplaysWindow view(&backend);
     view.show();
-    auto *display = view.findChild<QComboBox *>(QStringLiteral("screenDisplay"));
-    auto *dpi = view.findChild<QSpinBox *>(QStringLiteral("screenDpi"));
-    auto *primary = view.findChild<QCheckBox *>(QStringLiteral("screenPrimary"));
-    auto *resolution = view.findChild<QComboBox *>(QStringLiteral("screenResolution"));
-    auto *apply = view.findChild<QPushButton *>(QStringLiteral("screenApply"));
-    auto *revert = view.findChild<QPushButton *>(QStringLiteral("screenRevert"));
-    auto *keep = view.findChild<QPushButton *>(QStringLiteral("screenKeep"));
+    auto *display = view.findChild<QComboBox *>(QStringLiteral("displaysDisplay"));
+    auto *dpi = view.findChild<QSpinBox *>(QStringLiteral("displaysDpi"));
+    auto *primary = view.findChild<QCheckBox *>(QStringLiteral("displaysPrimary"));
+    auto *resolution = view.findChild<QComboBox *>(QStringLiteral("displaysResolution"));
+    auto *apply = view.findChild<QPushButton *>(QStringLiteral("displaysApply"));
+    auto *revert = view.findChild<QPushButton *>(QStringLiteral("displaysRevert"));
+    auto *keep = view.findChild<QPushButton *>(QStringLiteral("displaysKeep"));
     QVERIFY(display && dpi && primary && resolution && apply && revert && keep);
     QVERIFY(!apply->isEnabled());
     QCOMPARE(resolution->count(), 2);
@@ -303,13 +303,13 @@ void DisplaysTest::settingsControls()
     QCOMPARE(manager.configurations()[1].mode.size(), QSize(1280, 800));
 
     // An impossible layout is refused by B.QS, and the window says why.
-    bqs::preferences::ScreenWindow again(&backend);
-    auto *x = again.findChild<QSpinBox *>(QStringLiteral("screenX"));
-    again.findChild<QComboBox *>(QStringLiteral("screenDisplay"))->setCurrentIndex(1);
+    bqs::preferences::DisplaysWindow again(&backend);
+    auto *x = again.findChild<QSpinBox *>(QStringLiteral("displaysX"));
+    again.findChild<QComboBox *>(QStringLiteral("displaysDisplay"))->setCurrentIndex(1);
     x->setValue(0);
-    QTest::mouseClick(again.findChild<QPushButton *>(QStringLiteral("screenApply")), Qt::LeftButton);
+    QTest::mouseClick(again.findChild<QPushButton *>(QStringLiteral("displaysApply")), Qt::LeftButton);
     QVERIFY(!manager.previewPending());
-    QVERIFY(again.findChild<QLabel *>(QStringLiteral("screenStatus"))->text().contains(QStringLiteral("overlap")));
+    QVERIFY(again.findChild<QLabel *>(QStringLiteral("displaysStatus"))->text().contains(QStringLiteral("overlap")));
 }
 
 QTEST_MAIN(DisplaysTest)

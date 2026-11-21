@@ -124,7 +124,7 @@ if(BQS_BUILD_STYLE_GALLERY)
     add_subdirectory(tools/stylegallery)
 endif()
 
-# The preference applications: Backgrounds and Screen. After the style, which
+# The preference applications: Desktop and Displays. After the style, which
 # they link when it is built.
 add_subdirectory(apps)
 

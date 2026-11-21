@@ -1,4 +1,4 @@
-#include "apps/backgrounds/DesktopBackend.hpp"
+#include "apps/desktop/DesktopBackend.hpp"
 
 #include "settings/ScreenSettings.hpp"
 #include "settings/SettingsBus.hpp"

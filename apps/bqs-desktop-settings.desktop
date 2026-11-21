@@ -1,9 +1,9 @@
 [Desktop Entry]
 Type=Application
-Name=Backgrounds
+Name=Desktop
 GenericName=Desktop Settings
 Comment=Desktop color, wallpaper, icons and icon theme
-Exec=bqs-backgrounds
+Exec=bqs-desktop-settings
 Icon=preferences-desktop-wallpaper
 Categories=Qt;Settings;DesktopSettings;
 Keywords=desktop;wallpaper;background;icons;theme;

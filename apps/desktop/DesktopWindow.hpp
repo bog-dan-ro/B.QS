@@ -23,15 +23,15 @@ namespace bqs::preferences {
 class DesktopBackend;
 
 /*!
- * Backgrounds: the desktop colour, wallpaper and icons, after Haiku's
+ * Desktop: the desktop colour, wallpaper and icons, after Haiku's
  * preferences of the same name (reference/haiku/prefs-1.png). Nothing changes
  * until Apply; Revert returns to what is applied.
  */
-class BackgroundsWindow final : public QWidget
+class DesktopWindow final : public QWidget
 {
     Q_OBJECT
 public:
-    explicit BackgroundsWindow(DesktopBackend *backend, QWidget *parent = nullptr);
+    explicit DesktopWindow(DesktopBackend *backend, QWidget *parent = nullptr);
 
     //! What Apply would send.
     settings::DesktopSettings draft() const;

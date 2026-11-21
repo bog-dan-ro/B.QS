@@ -243,7 +243,7 @@ void Shell::setDisplayManager(platform::DisplayManager *manager)
 
 void Shell::openDisplaySettings()
 {
-    launchPreferences(QStringLiteral("bqs-screen"), tr("Screen"));
+    launchPreferences(QStringLiteral("bqs-display-settings"), tr("Displays"));
 }
 
 /*!
@@ -306,7 +306,7 @@ DesktopView *Shell::desktopView(const QRect &output)
 
 void Shell::openDesktopSettings()
 {
-    launchPreferences(QStringLiteral("bqs-backgrounds"), tr("Backgrounds"));
+    launchPreferences(QStringLiteral("bqs-desktop-settings"), tr("Desktop"));
 }
 
 void Shell::openUrl(const QUrl &url)
@@ -350,7 +350,7 @@ void Shell::openDesktopMenu(const QPoint &position)
 {
     const QList<MenuItem> items = {
         MenuItem::action(tr("Applications…"), 0),
-        MenuItem::action(tr("Backgrounds…"), 1),
+        MenuItem::action(tr("Desktop Settings…"), 1),
         MenuItem::action(tr("Open Desktop folder"), 2),
         MenuItem::action(tr("Open Home"), 3),
         MenuItem::action(tr("Terminal"), 4),
@@ -1194,14 +1194,14 @@ void Shell::reloadMenu()
 {
     m_launcherPrepared = false;
     m_menuItems.clear();
-    // The preference applications keep Haiku's names; the keywords find them
-    // by what they set.
-    m_menuItems.append(MenuItem::launcher(tr("Backgrounds"), tr("Desktop color, wallpaper, icons and icon theme"),
+    // The preference applications are named for what they set; the keywords
+    // find them by the details.
+    m_menuItems.append(MenuItem::launcher(tr("Desktop"), tr("Desktop color, wallpaper, icons and icon theme"),
                                          kDesktopItemId, {QStringLiteral("Settings")},
                                          {tr("desktop"), tr("wallpaper"), tr("background"), tr("icons"), tr("theme")},
                                          themedIcon({QStringLiteral("preferences-desktop-wallpaper")})));
     if (m_displayManager)
-        m_menuItems.append(MenuItem::launcher(tr("Screen"), tr("Resolution, refresh rate, layout and UI scale"),
+        m_menuItems.append(MenuItem::launcher(tr("Displays"), tr("Resolution, refresh rate, layout and UI scale"),
                                              kDisplaysItemId, {QStringLiteral("Settings")},
                                              {tr("display"), tr("displays"), tr("monitor"), tr("resolution"), tr("dpi")},
                                              themedIcon({QStringLiteral("preferences-desktop-display")})));

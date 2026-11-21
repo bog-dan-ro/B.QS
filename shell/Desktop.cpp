@@ -377,7 +377,7 @@ void DesktopView::paintEvent(QPaintEvent *)
         const QColor back = text == Qt::white ? QColor(Qt::black) : QColor(Qt::white);
         if (selected)
             painter.fillRect(cell.label, text);
-        // Backgrounds' "Icon label outline": a halo in the opposite colour, for
+        // The Desktop preferences' "Icon label outline": a halo in the opposite colour, for
         // names over a busy wallpaper.
         const bool outline = !selected && m_desktop->options().iconLabelOutline;
         int y = cell.label.top();

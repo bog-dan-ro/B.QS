@@ -6,14 +6,14 @@
 qt_add_library(bqs_preferences STATIC
     common/PreferencesApplication.cpp
     common/PreferencesApplication.hpp
-    backgrounds/BackgroundsWindow.cpp
-    backgrounds/BackgroundsWindow.hpp
-    backgrounds/DesktopBackend.cpp
-    backgrounds/DesktopBackend.hpp
-    screen/ScreenBackend.cpp
-    screen/ScreenBackend.hpp
-    screen/ScreenWindow.cpp
-    screen/ScreenWindow.hpp
+    desktop/DesktopWindow.cpp
+    desktop/DesktopWindow.hpp
+    desktop/DesktopBackend.cpp
+    desktop/DesktopBackend.hpp
+    displays/DisplaysBackend.cpp
+    displays/DisplaysBackend.hpp
+    displays/DisplaysWindow.cpp
+    displays/DisplaysWindow.hpp
 )
 add_library(BQS::Preferences ALIAS bqs_preferences)
 
@@ -38,7 +38,7 @@ if(TARGET BQS::Style)
     target_compile_definitions(bqs_preferences PUBLIC BQS_HAVE_STYLE)
 endif()
 
-foreach(app bqs-backgrounds bqs-screen)
+foreach(app bqs-desktop-settings bqs-display-settings)
     qt_add_executable(${app} ${app}.cpp)
     target_link_libraries(${app} PRIVATE BQS::Preferences)
     # Beside bqs in the build tree, as they are installed: B.QS looks for

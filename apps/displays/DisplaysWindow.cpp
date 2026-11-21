@@ -1,7 +1,7 @@
-#include "apps/screen/ScreenWindow.hpp"
+#include "apps/displays/DisplaysWindow.hpp"
 
 #include "apps/common/PreferencesApplication.hpp"
-#include "apps/screen/ScreenBackend.hpp"
+#include "apps/displays/DisplaysBackend.hpp"
 #include "decorations/BeLook.hpp"
 #include "shell/applications/ApplicationIcon.hpp"
 
@@ -26,14 +26,14 @@ namespace bqs::preferences {
  * The displays as they are arranged, scaled to fit; click one to edit it.
  * The primary display is the one drawn with a Deskbar.
  */
-class ScreenLayout final : public QWidget
+class DisplayLayout final : public QWidget
 {
     Q_OBJECT
 public:
-    explicit ScreenLayout(QWidget *parent) : QWidget(parent)
+    explicit DisplayLayout(QWidget *parent) : QWidget(parent)
     {
         setMinimumSize(240, 120);
-        setObjectName(QStringLiteral("screenLayout"));
+        setObjectName(QStringLiteral("displaysLayout"));
     }
 
     void setConfigurations(const QList<settings::ScreenConfiguration> &configurations, int selected)
@@ -112,9 +112,9 @@ private:
     int m_selected = -1;
 };
 
-ScreenWindow::ScreenWindow(ScreenBackend *backend, QWidget *parent) : QWidget(parent), m_backend(backend)
+DisplaysWindow::DisplaysWindow(DisplaysBackend *backend, QWidget *parent) : QWidget(parent), m_backend(backend)
 {
-    setWindowTitle(tr("Screen"));
+    setWindowTitle(tr("Displays"));
     setWindowIcon(shell::themedIcon({QStringLiteral("preferences-desktop-display")}));
     auto *root = new QVBoxLayout(this);
     m_editor = new QWidget(this);
@@ -123,10 +123,10 @@ ScreenWindow::ScreenWindow(ScreenBackend *backend, QWidget *parent) : QWidget(pa
 
     auto *displayBox = new QGroupBox(tr("Display info"), m_editor);
     auto *displayLayout = new QVBoxLayout(displayBox);
-    m_layout = new ScreenLayout(displayBox);
+    m_layout = new DisplayLayout(displayBox);
     displayLayout->addWidget(m_layout, 1);
     m_displays = new QComboBox(displayBox);
-    m_displays->setObjectName(QStringLiteral("screenDisplay"));
+    m_displays->setObjectName(QStringLiteral("displaysDisplay"));
     m_displays->setAccessibleName(tr("Display to edit"));
     displayLayout->addWidget(m_displays);
     m_information = new QLabel(displayBox);
@@ -138,21 +138,21 @@ ScreenWindow::ScreenWindow(ScreenBackend *backend, QWidget *parent) : QWidget(pa
     auto *form = new QFormLayout(options);
     auto *checks = new QHBoxLayout;
     m_enabled = new QCheckBox(tr("&Enabled"), options);
-    m_enabled->setObjectName(QStringLiteral("screenEnabled"));
+    m_enabled->setObjectName(QStringLiteral("displaysEnabled"));
     m_primary = new QCheckBox(tr("&Primary"), options);
-    m_primary->setObjectName(QStringLiteral("screenPrimary"));
+    m_primary->setObjectName(QStringLiteral("displaysPrimary"));
     m_primary->setToolTip(tr("The primary display holds the Deskbar and the desktop icons."));
     checks->addWidget(m_enabled);
     checks->addWidget(m_primary);
     form->addRow(checks);
     m_resolutions = new QComboBox(options);
-    m_resolutions->setObjectName(QStringLiteral("screenResolution"));
+    m_resolutions->setObjectName(QStringLiteral("displaysResolution"));
     form->addRow(tr("&Resolution:"), m_resolutions);
     m_rates = new QComboBox(options);
-    m_rates->setObjectName(QStringLiteral("screenRefresh"));
+    m_rates->setObjectName(QStringLiteral("displaysRefresh"));
     form->addRow(tr("Re&fresh rate:"), m_rates);
     m_dpi = new QSpinBox(options);
-    m_dpi->setObjectName(QStringLiteral("screenDpi"));
+    m_dpi->setObjectName(QStringLiteral("displaysDpi"));
     m_dpi->setRange(96, 384);
     m_dpi->setSingleStep(24);
     m_dpi->setSuffix(tr(" DPI"));
@@ -161,8 +161,8 @@ ScreenWindow::ScreenWindow(ScreenBackend *backend, QWidget *parent) : QWidget(pa
     auto *position = new QHBoxLayout;
     m_x = new QSpinBox(options);
     m_y = new QSpinBox(options);
-    m_x->setObjectName(QStringLiteral("screenX"));
-    m_y->setObjectName(QStringLiteral("screenY"));
+    m_x->setObjectName(QStringLiteral("displaysX"));
+    m_y->setObjectName(QStringLiteral("displaysY"));
     for (QSpinBox *spin : {m_x, m_y})
         spin->setRange(-32768, 32768);
     m_x->setPrefix(tr("X: "));
@@ -171,22 +171,22 @@ ScreenWindow::ScreenWindow(ScreenBackend *backend, QWidget *parent) : QWidget(pa
     position->addWidget(m_y);
     form->addRow(tr("Position:"), position);
     auto *arrange = new QPushButton(tr("Arrange &left to right"), options);
-    arrange->setObjectName(QStringLiteral("screenArrange"));
+    arrange->setObjectName(QStringLiteral("displaysArrange"));
     form->addRow(arrange);
     editor->addWidget(options, 1);
     root->addWidget(m_editor, 1);
 
     m_status = new QLabel(this);
-    m_status->setObjectName(QStringLiteral("screenStatus"));
+    m_status->setObjectName(QStringLiteral("displaysStatus"));
     m_status->setWordWrap(true);
     root->addWidget(m_status);
     auto *buttons = new QHBoxLayout;
     m_revert = new QPushButton(tr("&Revert"), this);
-    m_revert->setObjectName(QStringLiteral("screenRevert"));
+    m_revert->setObjectName(QStringLiteral("displaysRevert"));
     m_keep = new QPushButton(tr("&Keep"), this);
-    m_keep->setObjectName(QStringLiteral("screenKeep"));
+    m_keep->setObjectName(QStringLiteral("displaysKeep"));
     m_apply = new QPushButton(tr("&Apply"), this);
-    m_apply->setObjectName(QStringLiteral("screenApply"));
+    m_apply->setObjectName(QStringLiteral("displaysApply"));
     m_apply->setDefault(true);
     buttons->addWidget(m_revert);
     buttons->addStretch(1);
@@ -194,17 +194,17 @@ ScreenWindow::ScreenWindow(ScreenBackend *backend, QWidget *parent) : QWidget(pa
     buttons->addWidget(m_apply);
     root->addLayout(buttons);
 
-    connect(m_layout, &ScreenLayout::selected, m_displays, &QComboBox::setCurrentIndex);
-    connect(m_displays, &QComboBox::currentIndexChanged, this, &ScreenWindow::selectDisplay);
+    connect(m_layout, &DisplayLayout::selected, m_displays, &QComboBox::setCurrentIndex);
+    connect(m_displays, &QComboBox::currentIndexChanged, this, &DisplaysWindow::selectDisplay);
     connect(m_resolutions, &QComboBox::currentIndexChanged, this, [this] {
         populateRates();
         store();
     });
-    connect(m_rates, &QComboBox::currentIndexChanged, this, &ScreenWindow::store);
+    connect(m_rates, &QComboBox::currentIndexChanged, this, &DisplaysWindow::store);
     for (QSpinBox *spin : {m_dpi, m_x, m_y})
-        connect(spin, &QSpinBox::valueChanged, this, &ScreenWindow::store);
-    connect(m_enabled, &QCheckBox::toggled, this, &ScreenWindow::store);
-    connect(m_primary, &QCheckBox::toggled, this, &ScreenWindow::store);
+        connect(spin, &QSpinBox::valueChanged, this, &DisplaysWindow::store);
+    connect(m_enabled, &QCheckBox::toggled, this, &DisplaysWindow::store);
+    connect(m_primary, &QCheckBox::toggled, this, &DisplaysWindow::store);
     connect(arrange, &QPushButton::clicked, this, [this] {
         int x = 0;
         for (auto &configuration : m_draft) {
@@ -232,15 +232,15 @@ ScreenWindow::ScreenWindow(ScreenBackend *backend, QWidget *parent) : QWidget(pa
         }
         updatePreviewState();
     });
-    connect(m_backend, &ScreenBackend::changed, this, [this] {
+    connect(m_backend, &DisplaysBackend::changed, this, [this] {
         if (!m_backend->previewPending())
             refresh();
     });
-    connect(m_backend, &ScreenBackend::previewChanged, this, &ScreenWindow::updatePreviewState);
-    connect(m_backend, &ScreenBackend::recoveryFailed, m_status, &QLabel::setText);
+    connect(m_backend, &DisplaysBackend::previewChanged, this, &DisplaysWindow::updatePreviewState);
+    connect(m_backend, &DisplaysBackend::recoveryFailed, m_status, &QLabel::setText);
     m_countdown = new QTimer(this);
     m_countdown->setInterval(500);
-    connect(m_countdown, &QTimer::timeout, this, &ScreenWindow::updatePreviewState);
+    connect(m_countdown, &QTimer::timeout, this, &DisplaysWindow::updatePreviewState);
 
     refresh();
     updatePreviewState();
@@ -248,7 +248,7 @@ ScreenWindow::ScreenWindow(ScreenBackend *backend, QWidget *parent) : QWidget(pa
         m_status->setText(tr("B.QS is not running, so there are no displays to configure."));
 }
 
-void ScreenWindow::closeEvent(QCloseEvent *event)
+void DisplaysWindow::closeEvent(QCloseEvent *event)
 {
     // Closing the window must not keep a configuration nobody confirmed.
     if (m_backend->previewPending())
@@ -256,7 +256,7 @@ void ScreenWindow::closeEvent(QCloseEvent *event)
     QWidget::closeEvent(event);
 }
 
-void ScreenWindow::refresh()
+void DisplaysWindow::refresh()
 {
     m_updating = true;
     const int selected = qMax(0, m_displays->currentIndex());
@@ -275,7 +275,7 @@ void ScreenWindow::refresh()
     selectDisplay();
 }
 
-void ScreenWindow::selectDisplay()
+void DisplaysWindow::selectDisplay()
 {
     const int index = m_displays->currentIndex();
     if (m_updating || index < 0 || index >= m_draft.size())
@@ -315,7 +315,7 @@ void ScreenWindow::selectDisplay()
     m_layout->setConfigurations(m_draft, index);
 }
 
-void ScreenWindow::populateRates()
+void DisplaysWindow::populateRates()
 {
     const int index = m_displays->currentIndex();
     if (m_updating || index < 0 || index >= m_draft.size() || m_resolutions->currentIndex() < 0)
@@ -335,7 +335,7 @@ void ScreenWindow::populateRates()
     m_updating = false;
 }
 
-void ScreenWindow::store()
+void DisplaysWindow::store()
 {
     const int index = m_displays->currentIndex();
     if (m_updating || index < 0 || index >= m_draft.size() || m_resolutions->currentIndex() < 0
@@ -369,7 +369,7 @@ void ScreenWindow::store()
     updatePreviewState();
 }
 
-void ScreenWindow::updatePreviewState()
+void DisplaysWindow::updatePreviewState()
 {
     const bool pending = m_backend->previewPending();
     m_editor->setEnabled(!pending && !m_screens.isEmpty());
@@ -395,4 +395,4 @@ void ScreenWindow::updatePreviewState()
 
 } // namespace bqs::preferences
 
-#include "ScreenWindow.moc"
+#include "DisplaysWindow.moc"

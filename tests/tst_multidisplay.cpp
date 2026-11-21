@@ -3,7 +3,7 @@
 #include "platform/backend/NestedWindow.hpp"
 #include "shell/Shell.hpp"
 #include "shell/Desktop.hpp"
-#include "apps/backgrounds/DesktopBackend.hpp"
+#include "apps/desktop/DesktopBackend.hpp"
 #include "shell/MenuView.hpp"
 #include "shell/ShellWidget.hpp"
 #include "wm/Window.hpp"
@@ -314,24 +314,24 @@ void MultiDisplayTest::wallpaperOnBothDisplays()
     QVERIFY(menu);
     auto *search = menu->findChild<QLineEdit *>(QStringLiteral("searchEdit"));
     auto *applications = menu->findChild<QListView *>(QStringLiteral("appView"));
-    // Searching for what it sets finds the Backgrounds preferences.
+    // Searching for what it sets finds the Desktop preferences.
     search->setText(QStringLiteral("wallpaper"));
-    const auto backgroundsAction = [applications] {
+    const auto desktopAction = [applications] {
         for (int row = 0; row < applications->model()->rowCount(); ++row) {
             const auto index = applications->model()->index(row, 0);
-            if (index.data().toString() == QLatin1String("Backgrounds"))
+            if (index.data().toString() == QLatin1String("Desktop"))
                 return index;
         }
         return QModelIndex();
     };
-    QTRY_VERIFY(backgroundsAction().isValid());
+    QTRY_VERIFY(desktopAction().isValid());
     QSignalSpy requested(shell, &bqs::shell::Shell::preferencesRequested);
     QTest::mouseClick(applications->viewport(), Qt::LeftButton, Qt::NoModifier,
-                     applications->visualRect(backgroundsAction()).center());
+                     applications->visualRect(desktopAction()).center());
     QCOMPARE(requested.size(), 1);
-    QCOMPARE(requested.first().first().toString(), QStringLiteral("bqs-backgrounds"));
+    QCOMPARE(requested.first().first().toString(), QStringLiteral("bqs-desktop-settings"));
 
-    // What Backgrounds sends on Apply, over the session bus when there is one.
+    // What Desktop sends on Apply, over the session bus when there is one.
     bqs::preferences::BusDesktopBackend backend;
     auto settings = backend.isConnected() ? backend.settings()
                                           : shell->findChild<bqs::shell::Desktop *>()->options();
@@ -451,12 +451,12 @@ void MultiDisplayTest::extendedDesktop()
     QVERIFY(search && applications);
     search->setText(QStringLiteral("resolution"));
     QTRY_COMPARE(applications->model()->rowCount(), 1);
-    QCOMPARE(applications->model()->index(0, 0).data().toString(), QStringLiteral("Screen"));
+    QCOMPARE(applications->model()->index(0, 0).data().toString(), QStringLiteral("Displays"));
     QSignalSpy requested(shell, &bqs::shell::Shell::preferencesRequested);
     QTest::mouseClick(applications->viewport(), Qt::LeftButton, Qt::NoModifier,
                      applications->visualRect(applications->model()->index(0, 0)).center());
     QCOMPARE(requested.size(), 1);
-    QCOMPARE(requested.first().first().toString(), QStringLiteral("bqs-screen"));
+    QCOMPARE(requested.first().first().toString(), QStringLiteral("bqs-display-settings"));
 
     // One actual wl_shm buffer must stay current in two independent GL contexts.
     window->setPosition({450, 150});
@@ -520,7 +520,7 @@ void MultiDisplayTest::extendedDesktop()
     QTRY_COMPARE(report[QStringLiteral("windowRatio")].toDouble(), 1.5);
     qInfo().noquote() << "Mixed DPI Wayland outputs:" << QJsonDocument(report).toJson(QJsonDocument::Compact);
     QTRY_COMPARE(colorAt(right, {300, 220}), QColor(QStringLiteral("#3355dd")));
-    // What Screen does when its window closes with the preview unconfirmed.
+    // What Displays does when its window closes with the preview unconfirmed.
     QVERIFY2(manager->revert(&error), qPrintable(error));
     QVERIFY(!manager->previewPending());
     QTRY_COMPARE(window->clientRect(), QRect(640, 0, 640, 480));

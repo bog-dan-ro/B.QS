@@ -13,20 +13,20 @@ class QTimer;
 
 namespace bqs::preferences {
 
-class ScreenBackend;
-class ScreenLayout;
+class DisplaysBackend;
+class DisplayLayout;
 
 /*!
- * Screen: resolution, refresh rate, UI scale and the layout of the displays,
+ * Displays: resolution, refresh rate, UI scale and the layout of the displays,
  * after Haiku's preferences of the same name. Apply previews a configuration;
  * B.QS reverts it after a few seconds unless Keep confirms it, so a mode that
  * shows nothing undoes itself.
  */
-class ScreenWindow final : public QWidget
+class DisplaysWindow final : public QWidget
 {
     Q_OBJECT
 public:
-    explicit ScreenWindow(ScreenBackend *backend, QWidget *parent = nullptr);
+    explicit DisplaysWindow(DisplaysBackend *backend, QWidget *parent = nullptr);
 
     //! What Apply would send.
     QList<settings::ScreenConfiguration> draft() const { return m_draft; }
@@ -41,10 +41,10 @@ private:
     void store();
     void updatePreviewState();
 
-    ScreenBackend *m_backend;
+    DisplaysBackend *m_backend;
     QList<settings::Screen> m_screens;
     QList<settings::ScreenConfiguration> m_draft;
-    ScreenLayout *m_layout = nullptr;
+    DisplayLayout *m_layout = nullptr;
     QComboBox *m_displays = nullptr;
     QLabel *m_information = nullptr;
     QCheckBox *m_enabled = nullptr;

@@ -12,7 +12,7 @@ The desktop has a background colour or image and icons for Home and the files in
 your XDG Desktop folder, on the primary display, drawn the way Haiku's Tracker
 draws them: a 32 px icon with its name straight on the backdrop. Double-click an
 icon, or click the desktop and use the arrows and Enter. Right-click the desktop,
-or press Menu / Shift+F10 there, for the desktop menu: Applications, Backgrounds,
+or press Menu / Shift+F10 there, for the desktop menu: Applications, Desktop Settings,
 the Desktop folder, Home, Terminal and Show Desktop. **Super+D** hides the
 visible windows; pressing it again restores them and their focus. **Print**
 saves a screenshot of every display to your Pictures folder.
@@ -22,13 +22,14 @@ saves a screenshot of every display to your Pictures folder.
 Settings are applications of their own, as in Haiku - windows with a tab, in
 the Deskbar, stacked like any other:
 
-- **Backgrounds** (`bqs-backgrounds`): background colour, image (Centered,
+- **Desktop** (`bqs-desktop-settings`): background colour, image (Centered,
   Stretched or Scale to fit), icon label outline, desktop icons on or off, the
   icon theme, and "Add to Desktop" for an installed application. Nothing
   changes until Apply; Revert returns to what is applied.
-- **Screen** (`bqs-screen`): resolution, refresh rate, UI scale and the layout
-  of the displays. Apply previews the configuration, and B.QS reverts it after
-  15 seconds unless Keep confirms it - also when Screen is closed or crashes.
+- **Displays** (`bqs-display-settings`): resolution, refresh rate, UI scale and
+  the layout of the displays. Apply previews the configuration, and B.QS
+  reverts it after 15 seconds unless Keep confirms it - also when Displays is
+  closed or crashes.
 
 Find them in the launcher under Settings, or by searching for what they set
 ("wallpaper", "resolution"). B.QS owns the state: the applications read it and
@@ -37,7 +38,7 @@ see `settings/SettingsBus.hpp`), and a second start raises the open window.
 
 Desktop settings live in `~/.config/bqs/desktop.ini`
 (`BQS_DESKTOP_SETTINGS_FILE` overrides it). The icon theme is the one chosen in
-Backgrounds, else `$BQS_ICON_THEME`, else Breeze (the package depends on it),
+Desktop, else `$BQS_ICON_THEME`, else Breeze (the package depends on it),
 Papirus, Oxygen, Adwaita or Tango, whichever is installed. Images are limited to
 16 megapixels; a missing one falls back to the colour. Opaque fullscreen clients
 keep the compositor's exclusive path, which skips the backdrop and icons.
@@ -59,7 +60,7 @@ arrow keys select actions, Enter activates them, and Escape dismisses the menu.
 
 ## Displays
 
-Open **Screen** from the Deskbar launcher (search for “Screen” or “resolution”).
+Open **Displays** from the Deskbar launcher (search for “Displays” or “resolution”).
 Select a monitor - in the layout picture or the list - to change its resolution, refresh rate, UI scale/DPI, position, enabled
 state, or primary status. The primary display contains the Deskbar. Windows can
 span displays; maximize and fullscreen use the window's display, and a Wayland
@@ -71,8 +72,8 @@ control scaling: 96 DPI is 100%, 144 DPI is 150%, and 192 DPI is 200%. Physical
 monitor DPI is shown separately when the connector reports its dimensions.
 
 **Apply** previews the entire setup for 15 seconds. **Keep** saves it; **Revert**,
-closing the Screen window, or letting the timer expire restores the previous
-setup - the timer runs in B.QS, so it fires even if Screen has crashed. At least one display must stay enabled. B.QS rejects unsupported
+closing the Displays window, or letting the timer expire restores the previous
+setup - the timer runs in B.QS, so it fires even if Displays has crashed. At least one display must stay enabled. B.QS rejects unsupported
 mode/refresh combinations and overlapping display rectangles. Confirmed settings
 are stored in `~/.config/BQS/B.QS.conf` (`BQS_SETTINGS_FILE` overrides the path),
 and restored only when they match the connected displays and available modes.
@@ -83,7 +84,7 @@ For local development, each nested display has its own window:
 ./build/bqs --outputs 2 --size 1000x760 --display-settings
 ```
 
-`--display-settings` starts Screen once B.QS is up. Both preference
+`--display-settings` starts Displays once B.QS is up. Both preference
 applications are built next to `bqs` and found there.
 
 Nested resolution changes resize the corresponding host window; its host session

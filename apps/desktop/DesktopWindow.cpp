@@ -1,6 +1,6 @@
-#include "apps/backgrounds/BackgroundsWindow.hpp"
+#include "apps/desktop/DesktopWindow.hpp"
 
-#include "apps/backgrounds/DesktopBackend.hpp"
+#include "apps/desktop/DesktopBackend.hpp"
 #include "apps/common/PreferencesApplication.hpp"
 #include "decorations/BeLook.hpp"
 #include "shell/applications/ApplicationIcon.hpp"
@@ -65,7 +65,7 @@ QString themeDisplayName(const QString &theme)
 
 } // namespace
 
-QStringList BackgroundsWindow::wallpaperFolders()
+QStringList DesktopWindow::wallpaperFolders()
 {
     QStringList folders;
     for (const QString &data : QStandardPaths::standardLocations(QStandardPaths::GenericDataLocation)) {
@@ -76,10 +76,10 @@ QStringList BackgroundsWindow::wallpaperFolders()
     return folders;
 }
 
-BackgroundsWindow::BackgroundsWindow(DesktopBackend *backend, QWidget *parent)
+DesktopWindow::DesktopWindow(DesktopBackend *backend, QWidget *parent)
     : QWidget(parent), m_backend(backend)
 {
-    setWindowTitle(tr("Backgrounds"));
+    setWindowTitle(tr("Desktop"));
     setWindowIcon(shell::themedIcon({QStringLiteral("preferences-desktop-wallpaper")}));
     auto *root = new QVBoxLayout(this);
 
@@ -87,7 +87,7 @@ BackgroundsWindow::BackgroundsWindow(DesktopBackend *backend, QWidget *parent)
     auto *previewBox = new QGroupBox(tr("Preview"), this);
     auto *previewLayout = new QVBoxLayout(previewBox);
     m_preview = new QLabel(previewBox);
-    m_preview->setObjectName(QStringLiteral("backgroundsPreview"));
+    m_preview->setObjectName(QStringLiteral("desktopPreview"));
     m_preview->setAlignment(Qt::AlignCenter);
     m_preview->setMinimumSize(kPreviewWidth + 16, 150);
     previewLayout->addWidget(m_preview, 1);
@@ -96,22 +96,22 @@ BackgroundsWindow::BackgroundsWindow(DesktopBackend *backend, QWidget *parent)
     auto *controls = new QGroupBox(this);
     auto *form = new QFormLayout(controls);
     m_image = new QComboBox(controls);
-    m_image->setObjectName(QStringLiteral("backgroundsImage"));
+    m_image->setObjectName(QStringLiteral("desktopImage"));
     form->addRow(tr("&Image:"), m_image);
     m_placement = new QComboBox(controls);
-    m_placement->setObjectName(QStringLiteral("backgroundsPlacement"));
+    m_placement->setObjectName(QStringLiteral("desktopPlacement"));
     m_placement->addItem(tr("Centered"), int(settings::Placement::Centered));
     m_placement->addItem(tr("Stretched"), int(settings::Placement::Stretched));
     m_placement->addItem(tr("Scale to fit"), int(settings::Placement::Fit));
     form->addRow(tr("&Placement:"), m_placement);
     m_outline = new QCheckBox(tr("Icon label &outline"), controls);
-    m_outline->setObjectName(QStringLiteral("backgroundsOutline"));
+    m_outline->setObjectName(QStringLiteral("desktopOutline"));
     form->addRow(m_outline);
     m_icons = new QCheckBox(tr("Show desktop &icons"), controls);
-    m_icons->setObjectName(QStringLiteral("backgroundsIcons"));
+    m_icons->setObjectName(QStringLiteral("desktopIcons"));
     form->addRow(m_icons);
     m_iconTheme = new QComboBox(controls);
-    m_iconTheme->setObjectName(QStringLiteral("backgroundsIconTheme"));
+    m_iconTheme->setObjectName(QStringLiteral("desktopIconTheme"));
     m_iconTheme->addItem(tr("Default"), QString());
     for (const QString &theme : shell::installedIconThemes())
         m_iconTheme->addItem(themeDisplayName(theme), theme);
@@ -128,7 +128,7 @@ BackgroundsWindow::BackgroundsWindow(DesktopBackend *backend, QWidget *parent)
         m_channels[i]->setMinimumWidth(128);
         m_channelValues[i] = new QSpinBox(controls);
         m_channelValues[i]->setRange(0, 255);
-        m_channelValues[i]->setObjectName(QStringLiteral("backgroundsChannel%1").arg(i));
+        m_channelValues[i]->setObjectName(QStringLiteral("desktopChannel%1").arg(i));
         row->addWidget(m_channels[i], 1);
         row->addWidget(m_channelValues[i]);
         channels->addRow(channelNames[i], row);
@@ -152,26 +152,26 @@ BackgroundsWindow::BackgroundsWindow(DesktopBackend *backend, QWidget *parent)
     auto *shortcuts = new QGroupBox(tr("Desktop shortcut"), this);
     auto *shortcutRow = new QHBoxLayout(shortcuts);
     m_applications = new QComboBox(shortcuts);
-    m_applications->setObjectName(QStringLiteral("backgroundsApplications"));
+    m_applications->setObjectName(QStringLiteral("desktopApplications"));
     m_applications->setAccessibleName(tr("Application to put on the desktop"));
     m_applications->setMinimumContentsLength(24);
     m_addShortcut = new QPushButton(tr("Add to &Desktop"), shortcuts);
-    m_addShortcut->setObjectName(QStringLiteral("backgroundsAddShortcut"));
+    m_addShortcut->setObjectName(QStringLiteral("desktopAddShortcut"));
     shortcutRow->addWidget(m_applications, 1);
     shortcutRow->addWidget(m_addShortcut);
     root->addWidget(shortcuts);
 
     m_status = new QLabel(this);
-    m_status->setObjectName(QStringLiteral("backgroundsStatus"));
+    m_status->setObjectName(QStringLiteral("desktopStatus"));
     m_status->setWordWrap(true);
     root->addWidget(m_status);
 
     auto *buttons = new QHBoxLayout;
     auto *defaults = new QPushButton(tr("De&faults"), this);
     m_revert = new QPushButton(tr("&Revert"), this);
-    m_revert->setObjectName(QStringLiteral("backgroundsRevert"));
+    m_revert->setObjectName(QStringLiteral("desktopRevert"));
     m_apply = new QPushButton(tr("&Apply"), this);
-    m_apply->setObjectName(QStringLiteral("backgroundsApply"));
+    m_apply->setObjectName(QStringLiteral("desktopApply"));
     m_apply->setDefault(true);
     buttons->addWidget(defaults);
     buttons->addWidget(m_revert);
@@ -200,8 +200,8 @@ BackgroundsWindow::BackgroundsWindow(DesktopBackend *backend, QWidget *parent)
         m_status->clear();
         load(m_applied);
     });
-    connect(m_apply, &QPushButton::clicked, this, &BackgroundsWindow::apply);
-    connect(m_addShortcut, &QPushButton::clicked, this, &BackgroundsWindow::addShortcut);
+    connect(m_apply, &QPushButton::clicked, this, &DesktopWindow::apply);
+    connect(m_addShortcut, &QPushButton::clicked, this, &DesktopWindow::addShortcut);
     connect(m_backend, &DesktopBackend::changed, this, [this] {
         // Someone else applied: follow, unless there are edits of our own.
         const bool edited = draft() != m_applied;
@@ -219,10 +219,10 @@ BackgroundsWindow::BackgroundsWindow(DesktopBackend *backend, QWidget *parent)
         m_status->setText(tr("B.QS is not running; changes take effect when it starts."));
     // Reading every installed application is not free on the blade; the
     // window comes first.
-    QTimer::singleShot(0, this, &BackgroundsWindow::loadApplications);
+    QTimer::singleShot(0, this, &DesktopWindow::loadApplications);
 }
 
-settings::DesktopSettings BackgroundsWindow::draft() const
+settings::DesktopSettings DesktopWindow::draft() const
 {
     settings::DesktopSettings settings = m_applied;
     settings.color = QColor(m_channelValues[0]->value(), m_channelValues[1]->value(), m_channelValues[2]->value());
@@ -235,7 +235,7 @@ settings::DesktopSettings BackgroundsWindow::draft() const
     return settings;
 }
 
-void BackgroundsWindow::load(const settings::DesktopSettings &settings)
+void DesktopWindow::load(const settings::DesktopSettings &settings)
 {
     m_loading = true;
     const QColor color = settings.color.isValid() ? settings.color : look::desktop();
@@ -257,7 +257,7 @@ void BackgroundsWindow::load(const settings::DesktopSettings &settings)
     updatePreview();
 }
 
-QList<QPair<QString, QString>> BackgroundsWindow::installedWallpapers(const QSize &screen)
+QList<QPair<QString, QString>> DesktopWindow::installedWallpapers(const QSize &screen)
 {
     // A wallpaper package carries one image per resolution, named "WxH". Offer
     // one: the smallest that covers the screen, else the largest there is.
@@ -303,7 +303,7 @@ QList<QPair<QString, QString>> BackgroundsWindow::installedWallpapers(const QSiz
     return found;
 }
 
-void BackgroundsWindow::populateImages(const QString &current)
+void DesktopWindow::populateImages(const QString &current)
 {
     m_image->clear();
     m_image->addItem(tr("None"), QString());
@@ -316,7 +316,7 @@ void BackgroundsWindow::populateImages(const QString &current)
     m_image->setCurrentIndex(qMax(0, m_image->findData(current)));
 }
 
-void BackgroundsWindow::chooseImage()
+void DesktopWindow::chooseImage()
 {
     const QString previous = draft().image;
     const QString start = previous.isEmpty()
@@ -333,7 +333,7 @@ void BackgroundsWindow::chooseImage()
     updatePreview();
 }
 
-QImage BackgroundsWindow::previewWallpaper(const QString &path, const QSize &screen, const QSize &preview)
+QImage DesktopWindow::previewWallpaper(const QString &path, const QSize &screen, const QSize &preview)
 {
     const QString key = QStringLiteral("%1@%2x%3").arg(path).arg(preview.width()).arg(screen.width());
     const auto cached = m_thumbnails.constFind(key);
@@ -354,7 +354,7 @@ QImage BackgroundsWindow::previewWallpaper(const QString &path, const QSize &scr
     return image;
 }
 
-void BackgroundsWindow::updatePreview()
+void DesktopWindow::updatePreview()
 {
     const settings::DesktopSettings settings = draft();
     QPalette swatch = m_swatch->palette();
@@ -378,14 +378,14 @@ void BackgroundsWindow::updatePreview()
     updateButtons();
 }
 
-void BackgroundsWindow::updateButtons()
+void DesktopWindow::updateButtons()
 {
     const bool edited = draft() != m_applied;
     m_apply->setEnabled(edited);
     m_revert->setEnabled(edited);
 }
 
-void BackgroundsWindow::apply()
+void DesktopWindow::apply()
 {
     const settings::DesktopSettings settings = draft();
     const QString error = m_backend->apply(settings);
@@ -395,7 +395,7 @@ void BackgroundsWindow::apply()
     updateButtons();
 }
 
-void BackgroundsWindow::loadApplications()
+void DesktopWindow::loadApplications()
 {
     m_registry = new shell::ApplicationRegistry(this);
     const auto fill = [this] {
@@ -410,7 +410,7 @@ void BackgroundsWindow::loadApplications()
     fill();
 }
 
-void BackgroundsWindow::addShortcut()
+void DesktopWindow::addShortcut()
 {
     const QString desktopFile = m_applications->currentData().toString();
     QString error;

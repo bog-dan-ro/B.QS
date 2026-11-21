@@ -12,7 +12,7 @@ namespace bqs::shell {
 class Desktop;
 
 /*!
- * org.bqs.Desktop: the desktop settings, for the Backgrounds preferences.
+ * org.bqs.Desktop: the desktop settings, for the Desktop preferences.
  * See settings/SettingsBus.hpp for the interface.
  */
 class DesktopService final : public QObject
@@ -35,10 +35,10 @@ private:
 };
 
 /*!
- * org.bqs.Displays: the connected displays, for the Screen preferences.
+ * org.bqs.Displays: the connected displays, for the Displays preferences.
  *
  * The preview and its timed revert stay in DisplayManager, inside B.QS: a
- * Screen window that crashes, or cannot be seen on the new mode, still gets
+ * Displays window that crashes, or cannot be seen on the new mode, still gets
  * the old configuration back.
  */
 class DisplayService final : public QObject

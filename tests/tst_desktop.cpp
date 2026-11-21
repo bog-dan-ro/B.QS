@@ -1,6 +1,6 @@
 #include "shell/Desktop.hpp"
-#include "apps/backgrounds/BackgroundsWindow.hpp"
-#include "apps/backgrounds/DesktopBackend.hpp"
+#include "apps/desktop/DesktopWindow.hpp"
+#include "apps/desktop/DesktopBackend.hpp"
 #include "settings/SettingsBus.hpp"
 #include "shell/SettingsService.hpp"
 #include "shell/Session.hpp"
@@ -60,7 +60,7 @@ private:
     QString m_applicationId;
 };
 
-//! Backgrounds' view of B.QS, in memory.
+//! The Desktop preferences' view of B.QS, in memory.
 class FakeDesktopBackend final : public bqs::preferences::DesktopBackend
 {
 public:
@@ -95,7 +95,7 @@ private Q_SLOTS:
     void showDesktopAndRouting();
     void preferencesAreApplications();
     void desktopServiceOverBus();
-    void backgroundsWindow();
+    void desktopWindow();
     void wallpaperPackages();
     void iconsWithoutTheme();
 };
@@ -284,7 +284,7 @@ void DesktopTest::showDesktopAndRouting()
 }
 
 /*
- * Backgrounds and Screen are clients with windows of their own, so they get
+ * Desktop and Displays are clients with windows of their own, so they get
  * a tab, a place in the stack and the Deskbar like any other window. The shell
  * starts them, or raises the window of the one that is running.
  */
@@ -303,20 +303,20 @@ void DesktopTest::preferencesAreApplications()
     shell.openDesktopSettings();
     shell.openDisplaySettings();
     QCOMPARE(requested.size(), 2);
-    QCOMPARE(requested[0][0].toString(), QStringLiteral("bqs-backgrounds"));
-    QCOMPARE(requested[1][0].toString(), QStringLiteral("bqs-screen"));
+    QCOMPARE(requested[0][0].toString(), QStringLiteral("bqs-desktop-settings"));
+    QCOMPARE(requested[1][0].toString(), QStringLiteral("bqs-display-settings"));
     QCOMPARE(shell.layers().size(), layers);
 
     auto *other = manager.addWindow(new TestSurface);
-    auto *backgrounds = manager.addWindow(new TestSurface(QStringLiteral("bqs-backgrounds")));
-    manager.setMinimized(backgrounds, true);
+    auto *preferences = manager.addWindow(new TestSurface(QStringLiteral("bqs-desktop-settings")));
+    manager.setMinimized(preferences, true);
     manager.activate(other);
     shell.openDesktopSettings();
-    QVERIFY(!backgrounds->isMinimized());
-    QCOMPARE(manager.activeWindow(), backgrounds);
+    QVERIFY(!preferences->isMinimized());
+    QCOMPARE(manager.activeWindow(), preferences);
 }
 
-//! org.bqs.Desktop, through the same backend class Backgrounds uses.
+//! org.bqs.Desktop, through the backend class the Desktop preferences use.
 void DesktopTest::desktopServiceOverBus()
 {
     QTemporaryDir dir;
@@ -350,20 +350,20 @@ void DesktopTest::desktopServiceOverBus()
     QVERIFY(desktop.options().image.isEmpty());
 }
 
-void DesktopTest::backgroundsWindow()
+void DesktopTest::desktopWindow()
 {
     QTemporaryDir directory;
     const auto environment = isolateDesktop(directory);
     FakeDesktopBackend backend;
-    bqs::preferences::BackgroundsWindow window(&backend);
+    bqs::preferences::DesktopWindow window(&backend);
     window.show();
     QCOMPARE(window.draft(), backend.current);
-    auto *apply = window.findChild<QPushButton *>(QStringLiteral("backgroundsApply"));
-    auto *revert = window.findChild<QPushButton *>(QStringLiteral("backgroundsRevert"));
-    auto *red = window.findChild<QSpinBox *>(QStringLiteral("backgroundsChannel0"));
-    auto *outline = window.findChild<QCheckBox *>(QStringLiteral("backgroundsOutline"));
-    auto *image = window.findChild<QComboBox *>(QStringLiteral("backgroundsImage"));
-    auto *preview = window.findChild<QLabel *>(QStringLiteral("backgroundsPreview"));
+    auto *apply = window.findChild<QPushButton *>(QStringLiteral("desktopApply"));
+    auto *revert = window.findChild<QPushButton *>(QStringLiteral("desktopRevert"));
+    auto *red = window.findChild<QSpinBox *>(QStringLiteral("desktopChannel0"));
+    auto *outline = window.findChild<QCheckBox *>(QStringLiteral("desktopOutline"));
+    auto *image = window.findChild<QComboBox *>(QStringLiteral("desktopImage"));
+    auto *preview = window.findChild<QLabel *>(QStringLiteral("desktopPreview"));
     QVERIFY(apply && revert && red && outline && image && preview);
     // Nothing to apply or revert until something is edited.
     QVERIFY(!apply->isEnabled());
@@ -418,12 +418,12 @@ void DesktopTest::wallpaperPackages()
     };
     // One entry per package, named after it: the smallest image that covers
     // the screen, or the largest when none does.
-    auto found = bqs::preferences::BackgroundsWindow::installedWallpapers({1920, 1080});
+    auto found = bqs::preferences::DesktopWindow::installedWallpapers({1920, 1080});
     QCOMPARE(path(found, QStringLiteral("Pkg")), QStringLiteral("1920x1080.png"));
     QCOMPARE(path(found, QStringLiteral("Loose")), QStringLiteral("Loose.png"));
-    found = bqs::preferences::BackgroundsWindow::installedWallpapers({1600, 1200});
+    found = bqs::preferences::DesktopWindow::installedWallpapers({1600, 1200});
     QCOMPARE(path(found, QStringLiteral("Pkg")), QStringLiteral("3840x2160.png"));
-    found = bqs::preferences::BackgroundsWindow::installedWallpapers({5120, 2880});
+    found = bqs::preferences::DesktopWindow::installedWallpapers({5120, 2880});
     QCOMPARE(path(found, QStringLiteral("Pkg")), QStringLiteral("3840x2160.png"));
 }
 

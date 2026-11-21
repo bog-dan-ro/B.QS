@@ -6,7 +6,7 @@
  * The session-bus interface between B.QS and its preference applications.
  *
  * B.QS owns the desktop and the displays: it validates and applies every change
- * and is the only writer of their settings files. Backgrounds and Screen are
+ * and is the only writer of their settings files. Desktop and Displays are
  * ordinary Wayland clients - windows with a tab, like any other - that read the
  * current state from here and ask for changes.
  *

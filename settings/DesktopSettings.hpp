@@ -11,7 +11,8 @@ namespace bqs::settings {
 enum class Placement { Centered, Stretched, Fit };
 
 /*!
- * The desktop: backdrop colour and image, and the icons on it.
+ * The desktop: backdrop colour and image, and the icon theme B.QS and its
+ * applications use.
  *
  * Stored in ~/.config/bqs/desktop.ini ($BQS_DESKTOP_SETTINGS_FILE overrides).
  */
@@ -20,9 +21,6 @@ struct DesktopSettings
     QColor color;
     QString image;
     Placement placement = Placement::Centered;
-    bool icons = true;
-    //! Tracker's "Icon label outline": a halo for names on a busy wallpaper.
-    bool iconLabelOutline = false;
     //! An installed icon theme, or empty for B.QS's choice.
     QString iconTheme;
 
@@ -40,11 +38,8 @@ struct DesktopSettings
     static DesktopSettings fromVariantMap(const QVariantMap &map);
 };
 
-//! The folder whose files are the desktop icons: $BQS_DESKTOP_DIRECTORY, else XDG's Desktop.
+//! The user's Desktop folder: $BQS_DESKTOP_DIRECTORY, else XDG's.
 QString desktopDirectory();
-
-//! Copy the launcher \a desktopFile into \a directory, where it becomes a desktop icon.
-bool addDesktopShortcut(const QString &desktopFile, const QString &directory, QString *error);
 
 //! Images above this many pixels are refused rather than decoded.
 inline constexpr qint64 kMaximumWallpaperPixels = 16 * 1024 * 1024;

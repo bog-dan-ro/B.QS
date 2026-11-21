@@ -8,12 +8,11 @@ The project combines the lightweight aesthetics and snappy interaction of BeOS/H
 
 ## Desktop
 
-The desktop has a background colour or image and icons for Home and the files in
-your XDG Desktop folder, on the primary display, drawn the way Haiku's Tracker
-draws them: a 32 px icon with its name straight on the backdrop. Double-click an
-icon, or click the desktop and use the arrows and Enter. Right-click the desktop,
-or press Menu / Shift+F10 there, for the desktop menu: Applications, Desktop Settings,
-the Desktop folder, Home, Terminal and Show Desktop. **Super+D** hides the
+The desktop is a background colour or image; applications you want at hand are
+pinned to the Deskbar instead of lying on it (see Pinned applications). Click the
+desktop and right-click it, or press Menu / Shift+F10 there, for the desktop
+menu: Applications, Desktop Settings, the Desktop folder, Home, Terminal and
+Show Desktop. **Super+D** hides the
 visible windows; pressing it again restores them and their focus. **Print**
 saves a screenshot of every display to your Pictures folder.
 
@@ -23,9 +22,8 @@ Settings are applications of their own, as in Haiku - windows with a tab, in
 the Deskbar, stacked like any other:
 
 - **Desktop** (`bqs-desktop-settings`): background colour, image (Centered,
-  Stretched or Scale to fit), icon label outline, desktop icons on or off, the
-  icon theme, and "Add to Desktop" for an installed application. Nothing
-  changes until Apply; Revert returns to what is applied.
+  Stretched or Scale to fit) and the icon theme. Nothing changes until Apply;
+  Revert returns to what is applied.
 - **Displays** (`bqs-display-settings`): resolution, refresh rate, UI scale and
   the layout of the displays. Apply previews the configuration, and B.QS
   reverts it after 15 seconds unless Keep confirms it - also when Displays is
@@ -60,10 +58,10 @@ arrow keys select actions, Enter activates them, and Escape dismisses the menu.
 
 **Pin to Deskbar** keeps an application in the Deskbar whether or not it is
 running: pin it from its running row's menu, or right-click it in the launcher
-(Menu or Shift+F10 on the selected one), whose menu also has Open and **Add to
-Desktop**. Pinned applications come first, in the order they were pinned. A pin
-with nothing running has no window-list arrow and starts the application when
-clicked; once it runs, its windows gather in that same row. Pins are kept in
+(Menu or Shift+F10 on the selected one), whose menu also has Open. Pinned
+applications come first, in the order they were pinned. A pin with nothing
+running has no window-list arrow and starts the application when clicked; once
+it runs, its windows gather in that same row. Pins are kept in
 `~/.config/bqs/deskbar.ini` (`BQS_DESKBAR_SETTINGS_FILE` overrides it). A pin
 for an application that is uninstalled is kept but not shown, and comes back
 with it.

@@ -20,6 +20,7 @@
 #include <QListWidget>
 #include <QPushButton>
 #include <QScopeGuard>
+#include <QSettings>
 #include <QSignalSpy>
 #include <QStandardPaths>
 #include <QTemporaryDir>
@@ -92,14 +93,11 @@ private Q_SLOTS:
         qputenv("BQS_DESKBAR_SETTINGS_FILE", m_pins.filePath(QStringLiteral("deskbar.ini")).toUtf8());
     }
     void placementPersistenceAndFailure();
-    void iconWatchAndCache();
-    void labelsOnBackdrop();
     void showDesktopAndRouting();
     void preferencesAreApplications();
     void desktopServiceOverBus();
     void desktopWindow();
     void wallpaperPackages();
-    void iconsWithoutTheme();
 private:
     QTemporaryDir m_pins;
 };
@@ -111,13 +109,21 @@ void DesktopTest::placementPersistenceAndFailure()
     QImage source(4, 2, QImage::Format_RGBA8888);
     source.fill(Qt::red);
     QVERIFY(source.save(dir.filePath("image.png")));
+    {
+        // What a release with desktop icons saved.
+        QSettings legacy(config, QSettings::IniFormat);
+        legacy.setValue(QStringLiteral("icons"), true);
+        legacy.setValue(QStringLiteral("iconLabelOutline"), true);
+    }
     Desktop desktop(config, dir.filePath("Desktop"));
     auto options = desktop.options();
     options.color = Qt::blue;
     options.image = dir.filePath("image.png");
-    options.icons = false;
     QString error;
     QVERIFY2(desktop.apply(options, &error), qPrintable(error));
+    // Saving drops the icon settings that no longer mean anything.
+    QVERIFY(!QSettings(config, QSettings::IniFormat).contains(QStringLiteral("icons")));
+    QVERIFY(!QSettings(config, QSettings::IniFormat).contains(QStringLiteral("iconLabelOutline")));
     auto image = desktop.backdrop({8, 8});
     QCOMPARE(image.format(), QImage::Format_RGBA8888_Premultiplied);
     QCOMPARE(image.pixelColor(0, 0), QColor(Qt::blue));
@@ -153,113 +159,10 @@ void DesktopTest::placementPersistenceAndFailure()
     QCOMPARE(desktop.backdrop({8, 8}).pixelColor(4, 4), QColor(Qt::blue));
 }
 
-void DesktopTest::labelsOnBackdrop()
-{
-    // Tracker draws an icon's name straight onto the desktop; only a selected
-    // name gets a box, in the text colour, with the text inverted.
-    QTemporaryDir dir;
-    QVERIFY(QDir().mkpath(dir.filePath("Desktop")));
-    QFile file(dir.filePath("Desktop/a-rather-long-file-name.txt"));
-    QVERIFY(file.open(QIODevice::WriteOnly));
-    file.close();
-    Desktop desktop(dir.filePath("config.ini"), dir.filePath("Desktop"));
-    DesktopView view(&desktop, true);
-    view.resize(800, 600);
-    view.show();
-    QCOMPARE(desktop.icons().size(), 2);
-    const QRect cell = view.iconRect(1);
-    // The name is wider than the icon, so this corner is label padding.
-    QVERIFY(cell.width() > 32);
-    const QPoint padding(cell.left(), cell.bottom());
-    QCOMPARE(view.backingImage(1.0).pixelColor(padding), desktop.options().color);
-    QKeyEvent down(QEvent::KeyPress, Qt::Key_Down, Qt::NoModifier);
-    QVERIFY(view.handleKey(&down));
-    QVERIFY(view.handleKey(&down));
-    QCoreApplication::processEvents();
-    // White, not black: the default desktop blue is dark.
-    QCOMPARE(view.backingImage(1.0).pixelColor(padding), QColor(Qt::white));
-
-    // "Icon label outline" rings white text in black; without it there is no
-    // black in the label at all, antialiasing included.
-    const auto blackPixels = [&view](const QRect &area) {
-        const QImage image = view.backingImage(1.0);
-        int count = 0;
-        for (int y = area.top(); y <= area.bottom(); ++y) {
-            for (int x = area.left(); x <= area.right(); ++x)
-                count += image.pixelColor(x, y) == QColor(Qt::black);
-        }
-        return count;
-    };
-    QKeyEvent escape(QEvent::KeyPress, Qt::Key_Escape, Qt::NoModifier);
-    QVERIFY(view.handleKey(&escape));
-    QCoreApplication::processEvents();
-    const QRect label = view.iconRect(1).adjusted(0, 36, 0, 0);
-    QCOMPARE(blackPixels(label), 0);
-    auto options = desktop.options();
-    options.iconLabelOutline = true;
-    QString error;
-    QVERIFY2(desktop.apply(options, &error), qPrintable(error));
-    QCoreApplication::processEvents();
-    QVERIFY(blackPixels(view.iconRect(1).adjusted(0, 36, 0, 0)) > 10);
-}
-
-void DesktopTest::iconWatchAndCache()
-{
-    QTemporaryDir dir;
-    Desktop desktop(dir.filePath("config.ini"), dir.filePath("Desktop"));
-    DesktopView view(&desktop, true);
-    view.resize(800, 600);
-    view.show();
-    QCoreApplication::processEvents();
-    const QImage original = view.backingImage(1.0);
-    const auto revision = view.revision();
-    QSignalSpy damage(&view, &ShellWidget::damaged);
-    QTest::qWait(80);
-    view.backingImage(1.0);
-    QCOMPARE(view.revision(), revision);
-    QCOMPARE(damage.size(), 0);
-    QKeyEvent down(QEvent::KeyPress, Qt::Key_Down, Qt::NoModifier);
-    QVERIFY(view.handleKey(&down));
-    QCoreApplication::processEvents();
-    const QImage selected = view.backingImage(1.0);
-    QVERIFY(selected != original);
-    QVERIFY(view.revisionDamage().boundingRect().width() < view.width());
-    QVERIFY(view.revisionDamage().boundingRect().height() < view.height());
-    QSignalSpy activated(&view, &DesktopView::activated);
-    QKeyEvent enter(QEvent::KeyPress, Qt::Key_Return, Qt::NoModifier);
-    QVERIFY(view.handleKey(&enter));
-    QCOMPARE(activated.size(), 1);
-    // A folder created after startup is discovered without a polling timer.
-    QVERIFY(QDir().mkpath(desktop.directory()));
-    QFile file(QDir(desktop.directory()).filePath("hello.txt"));
-    QVERIFY(file.open(QIODevice::WriteOnly));
-    file.write("hello\n");
-    file.close();
-    QTRY_COMPARE(desktop.icons().size(), 2);
-    QCOMPARE(desktop.icons()[1].name, QStringLiteral("hello.txt"));
-    const QString launcherFile = dir.filePath("demo.desktop");
-    QFile launcher(launcherFile);
-    QVERIFY(launcher.open(QIODevice::WriteOnly));
-    launcher.write("[Desktop Entry]\nType=Application\nName=Demo\nExec=/bin/true\n");
-    launcher.close();
-    ApplicationEntry application;
-    application.desktopFile = launcherFile;
-    QString error;
-    QVERIFY(desktop.addShortcut(application, &error));
-    QCOMPARE(desktop.icons().size(), 3);
-    QVERIFY(!desktop.addShortcut(application, &error));
-    QVERIFY(QFile::remove(file.fileName()));
-    QTRY_COMPARE(desktop.icons().size(), 2);
-    DesktopView secondary(&desktop, false);
-    secondary.resize(800, 600);
-    secondary.show();
-    QCoreApplication::processEvents();
-    const auto secondaryImage = secondary.backingImage(1.0);
-    QCOMPARE(secondaryImage.pixelColor(20, 20), desktop.options().color);
-}
-
 void DesktopTest::showDesktopAndRouting()
 {
+    QTemporaryDir directory;
+    const auto environment = isolateDesktop(directory);
     QWaylandCompositor compositor;
     const bqs::deco::Decoration decoration(QGuiApplication::font());
     bqs::wm::WindowManager manager(&decoration);
@@ -278,6 +181,8 @@ void DesktopTest::showDesktopAndRouting()
     QVERIFY(!visible->isMinimized());
     QVERIFY(hidden->isMinimized());
     QCOMPARE(manager.activeWindow(), visible);
+    // A plain colour is cleared by the renderer: no desktop image to draw.
+    QVERIFY(!shell.desktopView(QRect(0, 0, 1024, 768)));
     // The backdrop must never cover a client during input hit testing.
     QVERIFY(!shell.coversPoint({100, 100}));
     QVERIFY(!shell.handlePointerPress({100, 100}, Qt::LeftButton));
@@ -336,12 +241,10 @@ void DesktopTest::desktopServiceOverBus()
     QSignalSpy changed(&backend, &bqs::preferences::DesktopBackend::changed);
     auto settings = backend.settings();
     settings.color = QColor("#234567");
-    settings.icons = false;
-    settings.iconLabelOutline = true;
+    settings.placement = bqs::settings::Placement::Stretched;
     QCOMPARE(backend.apply(settings), QString());
     QCOMPARE(desktop.options().color, QColor("#234567"));
-    QVERIFY(!desktop.options().icons);
-    QVERIFY(desktop.options().iconLabelOutline);
+    QCOMPARE(desktop.options().placement, bqs::settings::Placement::Stretched);
     QCOMPARE(bqs::settings::DesktopSettings::load(dir.filePath("config.ini")), desktop.options());
     QTRY_VERIFY(changed.size() >= 1);
     // B.QS validates; a bad colour is refused with a reason and changes nothing.
@@ -365,10 +268,10 @@ void DesktopTest::desktopWindow()
     auto *apply = window.findChild<QPushButton *>(QStringLiteral("desktopApply"));
     auto *revert = window.findChild<QPushButton *>(QStringLiteral("desktopRevert"));
     auto *red = window.findChild<QSpinBox *>(QStringLiteral("desktopChannel0"));
-    auto *outline = window.findChild<QCheckBox *>(QStringLiteral("desktopOutline"));
+    auto *placement = window.findChild<QComboBox *>(QStringLiteral("desktopPlacement"));
     auto *image = window.findChild<QComboBox *>(QStringLiteral("desktopImage"));
     auto *preview = window.findChild<QLabel *>(QStringLiteral("desktopPreview"));
-    QVERIFY(apply && revert && red && outline && image && preview);
+    QVERIFY(apply && revert && red && placement && image && preview);
     // Nothing to apply or revert until something is edited.
     QVERIFY(!apply->isEnabled());
     QVERIFY(!revert->isEnabled());
@@ -377,20 +280,20 @@ void DesktopTest::desktopWindow()
     QCOMPARE(image->itemText(image->count() - 1), QStringLiteral("Other…"));
 
     red->setValue(200);
-    outline->setChecked(true);
+    placement->setCurrentIndex(placement->findData(int(bqs::settings::Placement::Fit)));
     QCOMPARE(window.draft().color.red(), 200);
-    QVERIFY(window.draft().iconLabelOutline);
+    QCOMPARE(window.draft().placement, bqs::settings::Placement::Fit);
     QVERIFY(apply->isEnabled());
     QTest::mouseClick(apply, Qt::LeftButton);
     QCOMPARE(backend.applied.size(), 1);
     QCOMPARE(backend.applied.first().color.red(), 200);
-    QVERIFY(backend.applied.first().iconLabelOutline);
+    QCOMPARE(backend.applied.first().placement, bqs::settings::Placement::Fit);
     QVERIFY(!apply->isEnabled());
 
-    outline->setChecked(false);
+    placement->setCurrentIndex(placement->findData(int(bqs::settings::Placement::Centered)));
     QVERIFY(revert->isEnabled());
     QTest::mouseClick(revert, Qt::LeftButton);
-    QVERIFY(outline->isChecked());
+    QCOMPARE(window.draft().placement, bqs::settings::Placement::Fit);
     QCOMPARE(window.draft(), backend.current);
 
     // A change applied elsewhere shows up when there are no edits here.
@@ -429,40 +332,6 @@ void DesktopTest::wallpaperPackages()
     QCOMPARE(path(found, QStringLiteral("Pkg")), QStringLiteral("3840x2160.png"));
     found = bqs::preferences::DesktopWindow::installedWallpapers({5120, 2880});
     QCOMPARE(path(found, QStringLiteral("Pkg")), QStringLiteral("3840x2160.png"));
-}
-
-void DesktopTest::iconsWithoutTheme()
-{
-    QTemporaryDir directory;
-    const auto paths = QIcon::themeSearchPaths();
-    const auto fallbacks = QIcon::fallbackSearchPaths();
-    const auto theme = QIcon::themeName();
-    const auto fallbackTheme = QIcon::fallbackThemeName();
-    const auto restore = qScopeGuard([=] {
-        QIcon::setThemeSearchPaths(paths);
-        QIcon::setFallbackSearchPaths(fallbacks);
-        QIcon::setThemeName(theme);
-        QIcon::setFallbackThemeName(fallbackTheme);
-    });
-    QIcon::setThemeSearchPaths({directory.path()});
-    QIcon::setFallbackSearchPaths({});
-    QIcon::setThemeName(QStringLiteral("bqs-missing-theme"));
-    QIcon::setFallbackThemeName({});
-    const auto desktopDirectory = directory.filePath("Desktop");
-    QVERIFY(QDir().mkpath(QDir(desktopDirectory).filePath("Folder")));
-    QFile file(QDir(desktopDirectory).filePath("document.txt"));
-    QVERIFY(file.open(QIODevice::WriteOnly));
-    file.write("text\n");
-    file.close();
-    Desktop desktop(directory.filePath("config.ini"), desktopDirectory);
-    QCOMPARE(desktop.icons().size(), 3);
-    const auto home = desktop.icons()[0].icon.pixmap(32, 32).toImage();
-    const auto folder = desktop.icons()[1].icon.pixmap(32, 32).toImage();
-    const auto document = desktop.icons()[2].icon.pixmap(32, 32).toImage();
-    QVERIFY(!home.isNull());
-    QVERIFY(!folder.isNull());
-    QVERIFY(!document.isNull());
-    QVERIFY(folder != document);
 }
 
 QTEST_MAIN(DesktopTest)

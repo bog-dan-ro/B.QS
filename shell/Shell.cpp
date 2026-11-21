@@ -3,7 +3,6 @@
 #include "shell/Desktop.hpp"
 #include "shell/SettingsService.hpp"
 #include "settings/DeskbarSettings.hpp"
-#include "settings/DesktopSettings.hpp"
 #include "settings/SettingsBus.hpp"
 
 #include "decorations/BeLook.hpp"
@@ -48,7 +47,6 @@ constexpr int kHideAllWindowsItemId = -4;
 constexpr int kCloseApplicationItemId = -5;
 constexpr int kPinItemId = -6;
 constexpr int kOpenItemId = -7;
-constexpr int kAddToDesktopItemId = -8;
 constexpr int kDesktopItemId = std::numeric_limits<int>::max() - 1;
 
 //! The preference applications, by the executable name they are launched, raised and pinned by.
@@ -63,7 +61,7 @@ Shell::Shell(wm::WindowManager *windowManager, const QString &waylandSocket, QOb
     m_session = new Session(waylandSocket, this);
     m_pinned = settings::DeskbarSettings::load().pinned;
     m_desktop = new Desktop({}, {}, this);
-    m_desktopView = new DesktopView(m_desktop, true);
+    m_desktopView = new DesktopView(m_desktop);
     m_desktopView->show();
     connect(this, &QObject::destroyed, m_desktopView, &QObject::deleteLater);
     connect(m_desktopView, &ShellWidget::damaged, this, [this](const QRegion &region) {
@@ -71,13 +69,6 @@ Shell::Shell(wm::WindowManager *windowManager, const QString &waylandSocket, QOb
     });
     connect(m_desktop, &Desktop::changed, this, [this] {
         addDamage(m_displayManager ? m_displayManager->desktopGeometry() : m_outputGeometry);
-    });
-    connect(m_desktopView, &DesktopView::activated, this, [this](const QUrl &url, const std::optional<ApplicationEntry> &application) {
-        m_desktopFocused = false;
-        if (application)
-            m_session->launch(*application);
-        else
-            openUrl(url);
     });
     connect(m_desktop, &Desktop::iconThemeChanged, this, [this] {
         reloadMenu();
@@ -321,10 +312,11 @@ QColor Shell::desktopColor() const
 
 DesktopView *Shell::desktopView(const QRect &output)
 {
-    if (output == m_outputGeometry)
-        return m_desktop->options().icons || !m_desktop->wallpaper().isNull() ? m_desktopView : nullptr;
+    // A plain colour is cleared by the renderer; only a wallpaper is drawn.
     if (m_desktop->wallpaper().isNull())
         return nullptr;
+    if (output == m_outputGeometry)
+        return m_desktopView;
     return m_backdrops.value(output.topLeft());
 }
 
@@ -583,6 +575,7 @@ bool Shell::handleMouseWheel(const QPoint &angleDelta)
 
 bool Shell::handleDesktopPress(const QPoint &position, Qt::MouseButton button)
 {
+    Q_UNUSED(position);
     m_keyboardTarget = nullptr;
     m_desktopFocused = true;
 
@@ -599,10 +592,9 @@ bool Shell::handleDesktopPress(const QPoint &position, Qt::MouseButton button)
         return true;
     }
 
-    if (button == Qt::LeftButton) {
-        m_desktopView->press(position - m_outputGeometry.topLeft());
+    // A click on the desktop focuses it, for Menu / Shift+F10.
+    if (button == Qt::LeftButton)
         return true;
-    }
     if (button != Qt::RightButton)
         return false;
 
@@ -624,8 +616,6 @@ bool Shell::handleKeyPress(QKeyEvent *event)
             openDesktopMenu(m_outputGeometry.topLeft() + QPoint(20, 20));
             return true;
         }
-        if (m_desktopView->handleKey(event))
-            return true;
     }
     if (event->key() == Qt::Key_Menu
         || (event->key() == Qt::Key_F10 && event->modifiers() == Qt::ShiftModifier)) {
@@ -714,7 +704,7 @@ void Shell::relayout()
                 continue;
             auto *&view = m_backdrops[output.position];
             if (!view) {
-                view = new DesktopView(m_desktop, false);
+                view = new DesktopView(m_desktop);
                 connect(this, &QObject::destroyed, view, &QObject::deleteLater);
                 view->show();
             }
@@ -869,15 +859,12 @@ void Shell::openLauncherItemMenu(int itemId, const QPoint &anchor)
     if (!m_menuVisible || m_menu->mode() != MenuView::Mode::Launcher)
         return;
     QString key;
-    QString desktopFile;
     if (itemId == kDesktopItemId) {
         key = kDesktopPreferences;
     } else if (itemId == kDisplaysItemId) {
         key = kDisplayPreferences;
     } else if (itemId >= 0 && itemId < m_session->applications().size()) {
-        const ApplicationEntry &entry = m_session->applications().at(itemId);
-        key = entry.id;
-        desktopFile = entry.desktopFile;
+        key = m_session->applications().at(itemId).id;
     }
     if (key.isEmpty())
         return;
@@ -888,9 +875,7 @@ void Shell::openLauncherItemMenu(int itemId, const QPoint &anchor)
         MenuItem::divider(),
         MenuItem::action(pinned ? tr("Unpin from Deskbar") : tr("Pin to Deskbar"), kPinItemId),
     };
-    if (!desktopFile.isEmpty())
-        items.append(MenuItem::action(tr("Add to Desktop"), kAddToDesktopItemId));
-    openCustomMenu(items, anchor, [this, key, pinned, desktopFile](int id) {
+    openCustomMenu(items, anchor, [this, key, pinned](int id) {
         if (id == kOpenItemId) {
             // As a click in the launcher: a new copy, even when one is running.
             if (key == kDesktopPreferences)
@@ -901,10 +886,6 @@ void Shell::openLauncherItemMenu(int itemId, const QPoint &anchor)
                 m_session->launch(*entry);
         } else if (id == kPinItemId) {
             setPinned(key, !pinned);
-        } else if (id == kAddToDesktopItemId) {
-            QString error;
-            if (!settings::addDesktopShortcut(desktopFile, settings::desktopDirectory(), &error))
-                qWarning().noquote() << "B.QS could not add" << desktopFile << "to the desktop:" << error;
         }
     });
 }
@@ -1357,7 +1338,7 @@ void Shell::reloadMenu()
     // The preference applications are named for what they set; the keywords
     // find them by the details.
     const KnownApplication desktop = knownApplication(kDesktopPreferences);
-    m_menuItems.append(MenuItem::launcher(desktop.name, tr("Desktop color, wallpaper, icons and icon theme"),
+    m_menuItems.append(MenuItem::launcher(desktop.name, tr("Desktop color, wallpaper and icon theme"),
                                          kDesktopItemId, {QStringLiteral("Settings")},
                                          {tr("desktop"), tr("wallpaper"), tr("background"), tr("icons"), tr("theme")},
                                          desktop.icon));

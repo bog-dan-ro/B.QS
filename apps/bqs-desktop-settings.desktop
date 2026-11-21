@@ -2,7 +2,7 @@
 Type=Application
 Name=Desktop
 GenericName=Desktop Settings
-Comment=Desktop color, wallpaper, icons and icon theme
+Comment=Desktop color, wallpaper and icon theme
 Exec=bqs-desktop-settings
 Icon=preferences-desktop-wallpaper
 Categories=Qt;Settings;DesktopSettings;

@@ -7,23 +7,18 @@
 #include <QWidget>
 #include <array>
 
-class QCheckBox;
 class QComboBox;
 class QLabel;
 class QPushButton;
 class QSlider;
 class QSpinBox;
 
-namespace bqs::shell {
-class ApplicationRegistry;
-}
-
 namespace bqs::preferences {
 
 class DesktopBackend;
 
 /*!
- * Desktop: the desktop colour, wallpaper and icons, after Haiku's
+ * Desktop: the desktop colour and wallpaper, and the icon theme, after Haiku's
  * preferences of the same name (reference/haiku/prefs-1.png). Nothing changes
  * until Apply; Revert returns to what is applied.
  */
@@ -48,27 +43,20 @@ private:
     void updatePreview();
     void updateButtons();
     void apply();
-    void addShortcut();
-    void loadApplications();
     QImage previewWallpaper(const QString &path, const QSize &screen, const QSize &preview);
 
     DesktopBackend *m_backend;
     settings::DesktopSettings m_applied;
     QComboBox *m_image = nullptr;
     QComboBox *m_placement = nullptr;
-    QCheckBox *m_outline = nullptr;
-    QCheckBox *m_icons = nullptr;
     QComboBox *m_iconTheme = nullptr;
     std::array<QSlider *, 3> m_channels {};
     std::array<QSpinBox *, 3> m_channelValues {};
     QLabel *m_swatch = nullptr;
     QLabel *m_preview = nullptr;
-    QComboBox *m_applications = nullptr;
-    QPushButton *m_addShortcut = nullptr;
     QLabel *m_status = nullptr;
     QPushButton *m_revert = nullptr;
     QPushButton *m_apply = nullptr;
-    shell::ApplicationRegistry *m_registry = nullptr;
     QSize m_screenSize;
     QList<QPair<QString, QString>> m_wallpapers;
     //! Decoded at preview scale; the key holds the path and the scale.

@@ -3,9 +3,6 @@
 #include "decorations/BeLook.hpp"
 
 #include <QCoreApplication>
-#include <QDir>
-#include <QFile>
-#include <QFileInfo>
 #include <QImageReader>
 #include <QPainter>
 #include <QSettings>
@@ -45,8 +42,6 @@ DesktopSettings DesktopSettings::load(const QString &file)
     settings.image = stored.value(QStringLiteral("image")).toString();
     // "mode" is the key the first release wrote; the values are unchanged.
     settings.placement = Placement(qBound(0, stored.value(QStringLiteral("mode"), 0).toInt(), 2));
-    settings.icons = stored.value(QStringLiteral("icons"), true).toBool();
-    settings.iconLabelOutline = stored.value(QStringLiteral("iconLabelOutline"), false).toBool();
     settings.iconTheme = stored.value(QStringLiteral("iconTheme")).toString();
     return settings;
 }
@@ -57,8 +52,9 @@ bool DesktopSettings::save(const QString &file, QString *error) const
     stored.setValue(QStringLiteral("color"), color.name());
     stored.setValue(QStringLiteral("image"), image);
     stored.setValue(QStringLiteral("mode"), int(placement));
-    stored.setValue(QStringLiteral("icons"), icons);
-    stored.setValue(QStringLiteral("iconLabelOutline"), iconLabelOutline);
+    // Desktop icons are gone; so are their settings, from files they were saved in.
+    stored.remove(QStringLiteral("icons"));
+    stored.remove(QStringLiteral("iconLabelOutline"));
     stored.setValue(QStringLiteral("iconTheme"), iconTheme);
     stored.sync();
     if (stored.status() != QSettings::NoError) {
@@ -88,8 +84,6 @@ QVariantMap DesktopSettings::toVariantMap() const
                                   : color.name(color.alpha() == 255 ? QColor::HexRgb : QColor::HexArgb)},
         {QStringLiteral("image"), image},
         {QStringLiteral("placement"), int(placement)},
-        {QStringLiteral("icons"), icons},
-        {QStringLiteral("iconLabelOutline"), iconLabelOutline},
         {QStringLiteral("iconTheme"), iconTheme},
     };
 }
@@ -102,8 +96,6 @@ DesktopSettings DesktopSettings::fromVariantMap(const QVariantMap &map)
         settings.color = QColor(map.value(QStringLiteral("color")).toString());
     settings.image = map.value(QStringLiteral("image"), settings.image).toString();
     settings.placement = Placement(map.value(QStringLiteral("placement"), int(settings.placement)).toInt());
-    settings.icons = map.value(QStringLiteral("icons"), settings.icons).toBool();
-    settings.iconLabelOutline = map.value(QStringLiteral("iconLabelOutline"), settings.iconLabelOutline).toBool();
     settings.iconTheme = map.value(QStringLiteral("iconTheme"), settings.iconTheme).toString();
     return settings;
 }
@@ -112,22 +104,6 @@ QString desktopDirectory()
 {
     return qEnvironmentVariable("BQS_DESKTOP_DIRECTORY",
                                 QStandardPaths::writableLocation(QStandardPaths::DesktopLocation));
-}
-
-bool addDesktopShortcut(const QString &desktopFile, const QString &directory, QString *error)
-{
-    if (directory.isEmpty() || !QDir().mkpath(directory)) {
-        if (error)
-            *error = tr("Could not create the Desktop folder.");
-        return false;
-    }
-    const QString destination = QDir(directory).filePath(QFileInfo(desktopFile).fileName());
-    if (desktopFile.isEmpty() || !QFile::copy(desktopFile, destination)) {
-        if (error)
-            *error = tr("Could not add shortcut. It may already exist.");
-        return false;
-    }
-    return true;
 }
 
 QImage readWallpaper(const QString &path, QString *error)

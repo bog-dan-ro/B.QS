@@ -4,9 +4,7 @@
 #include "apps/common/PreferencesApplication.hpp"
 #include "decorations/BeLook.hpp"
 #include "shell/applications/ApplicationIcon.hpp"
-#include "shell/applications/ApplicationRegistry.hpp"
 
-#include <QCheckBox>
 #include <QComboBox>
 #include <QDir>
 #include <QDirIterator>
@@ -24,7 +22,6 @@
 #include <QSlider>
 #include <QSpinBox>
 #include <QStandardPaths>
-#include <QTimer>
 #include <QVBoxLayout>
 
 namespace bqs::preferences {
@@ -104,12 +101,6 @@ DesktopWindow::DesktopWindow(DesktopBackend *backend, QWidget *parent)
     m_placement->addItem(tr("Stretched"), int(settings::Placement::Stretched));
     m_placement->addItem(tr("Scale to fit"), int(settings::Placement::Fit));
     form->addRow(tr("&Placement:"), m_placement);
-    m_outline = new QCheckBox(tr("Icon label &outline"), controls);
-    m_outline->setObjectName(QStringLiteral("desktopOutline"));
-    form->addRow(m_outline);
-    m_icons = new QCheckBox(tr("Show desktop &icons"), controls);
-    m_icons->setObjectName(QStringLiteral("desktopIcons"));
-    form->addRow(m_icons);
     m_iconTheme = new QComboBox(controls);
     m_iconTheme->setObjectName(QStringLiteral("desktopIconTheme"));
     m_iconTheme->addItem(tr("Default"), QString());
@@ -149,18 +140,6 @@ DesktopWindow::DesktopWindow(DesktopBackend *backend, QWidget *parent)
     top->addWidget(controls, 1);
     root->addLayout(top, 1);
 
-    auto *shortcuts = new QGroupBox(tr("Desktop shortcut"), this);
-    auto *shortcutRow = new QHBoxLayout(shortcuts);
-    m_applications = new QComboBox(shortcuts);
-    m_applications->setObjectName(QStringLiteral("desktopApplications"));
-    m_applications->setAccessibleName(tr("Application to put on the desktop"));
-    m_applications->setMinimumContentsLength(24);
-    m_addShortcut = new QPushButton(tr("Add to &Desktop"), shortcuts);
-    m_addShortcut->setObjectName(QStringLiteral("desktopAddShortcut"));
-    shortcutRow->addWidget(m_applications, 1);
-    shortcutRow->addWidget(m_addShortcut);
-    root->addWidget(shortcuts);
-
     m_status = new QLabel(this);
     m_status->setObjectName(QStringLiteral("desktopStatus"));
     m_status->setWordWrap(true);
@@ -190,8 +169,6 @@ DesktopWindow::DesktopWindow(DesktopBackend *backend, QWidget *parent)
             updatePreview();
     });
     connect(m_placement, &QComboBox::currentIndexChanged, this, changed);
-    connect(m_outline, &QCheckBox::toggled, this, changed);
-    connect(m_icons, &QCheckBox::toggled, this, changed);
     connect(m_iconTheme, &QComboBox::currentIndexChanged, this, changed);
     connect(defaults, &QPushButton::clicked, this, [this] {
         load(settings::DesktopSettings::defaults());
@@ -201,7 +178,6 @@ DesktopWindow::DesktopWindow(DesktopBackend *backend, QWidget *parent)
         load(m_applied);
     });
     connect(m_apply, &QPushButton::clicked, this, &DesktopWindow::apply);
-    connect(m_addShortcut, &QPushButton::clicked, this, &DesktopWindow::addShortcut);
     connect(m_backend, &DesktopBackend::changed, this, [this] {
         // Someone else applied: follow, unless there are edits of our own.
         const bool edited = draft() != m_applied;
@@ -217,9 +193,6 @@ DesktopWindow::DesktopWindow(DesktopBackend *backend, QWidget *parent)
     load(m_applied);
     if (!m_backend->isConnected())
         m_status->setText(tr("B.QS is not running; changes take effect when it starts."));
-    // Reading every installed application is not free on the blade; the
-    // window comes first.
-    QTimer::singleShot(0, this, &DesktopWindow::loadApplications);
 }
 
 settings::DesktopSettings DesktopWindow::draft() const
@@ -229,8 +202,6 @@ settings::DesktopSettings DesktopWindow::draft() const
     const QString image = m_image->currentData().toString();
     settings.image = image == kOtherImage ? QString() : image;
     settings.placement = settings::Placement(m_placement->currentData().toInt());
-    settings.iconLabelOutline = m_outline->isChecked();
-    settings.icons = m_icons->isChecked();
     settings.iconTheme = m_iconTheme->currentData().toString();
     return settings;
 }
@@ -244,8 +215,6 @@ void DesktopWindow::load(const settings::DesktopSettings &settings)
     m_channelValues[2]->setValue(color.blue());
     populateImages(settings.image);
     m_placement->setCurrentIndex(qMax(0, m_placement->findData(int(settings.placement))));
-    m_outline->setChecked(settings.iconLabelOutline);
-    m_icons->setChecked(settings.icons);
     int theme = m_iconTheme->findData(settings.iconTheme);
     if (theme < 0) {
         // A theme that is set but no longer installed stays visible as such.
@@ -393,31 +362,6 @@ void DesktopWindow::apply()
         m_applied = settings;
     m_status->setText(error);
     updateButtons();
-}
-
-void DesktopWindow::loadApplications()
-{
-    m_registry = new shell::ApplicationRegistry(this);
-    const auto fill = [this] {
-        const QString selected = m_applications->currentData().toString();
-        m_applications->clear();
-        for (const auto &application : m_registry->visibleApplications())
-            m_applications->addItem(shell::applicationIcon(application.icon), application.name, application.desktopFile);
-        m_applications->setCurrentIndex(qMax(0, m_applications->findData(selected)));
-        m_addShortcut->setEnabled(m_applications->count() > 0);
-    };
-    connect(m_registry, &shell::ApplicationRegistry::applicationsChanged, this, fill);
-    fill();
-}
-
-void DesktopWindow::addShortcut()
-{
-    const QString desktopFile = m_applications->currentData().toString();
-    QString error;
-    if (settings::addDesktopShortcut(desktopFile, settings::desktopDirectory(), &error))
-        m_status->setText(tr("%1 is on the desktop.").arg(m_applications->currentText()));
-    else
-        m_status->setText(error);
 }
 
 } // namespace bqs::preferences

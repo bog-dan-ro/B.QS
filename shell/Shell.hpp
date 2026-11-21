@@ -180,7 +180,7 @@ private:
     const ApplicationEntry *findApplication(const QString &applicationId) const;
     //! Start the application a pin names, unless it is already starting.
     void launchPinned(const QString &key);
-    //! The launcher's menu for one of its items: open, pin, add to the desktop.
+    //! The launcher's menu for one of its items: open, pin or unpin.
     void openLauncherItemMenu(int itemId, const QPoint &anchor);
     void showDesktop();
     void openUrl(const QUrl &url);

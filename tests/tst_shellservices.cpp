@@ -654,12 +654,16 @@ bool selectRunningMenuItem(Shell &shell, const QString &label)
 
 bool clickRunningMenuItem(Shell &shell, const QString &label)
 {
+    MenuView *menu = visibleMenu(shell);
+    if (!menu)
+        return false;
+    // Let pending work rebuild the popup model first: a QModelIndex taken
+    // before processEvents() can point into a model that no longer exists.
+    QCoreApplication::processEvents();
+    menu->backingImage(1.0);
     const QModelIndex index = runningMenuItem(shell, label);
     if (!index.isValid() || !(index.flags() & Qt::ItemIsEnabled))
         return false;
-    MenuView *menu = visibleMenu(shell);
-    QCoreApplication::processEvents();
-    menu->backingImage(1.0);
     auto *list = menu->findChild<QListView *>(QStringLiteral("popupList"));
     list->scrollTo(index);
     for (const Shell::Layer &layer : shell.layers()) {

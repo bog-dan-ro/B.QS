@@ -71,6 +71,11 @@ public:
                     const QRegion &repaint, bool clearBackdrop = true, const QPoint &origin = {},
                     const QSize &pixelSize = {});
     void endFrame();
+    /*!
+     * The \a pixelSize pixels at the framebuffer's origin, top row first.
+     * Call after drawing and before the swap: a screenshot, not a hot path.
+     */
+    QImage readPixels(const QSize &pixelSize);
 
     void setClip(const QRect &rect);
     void clearClip();

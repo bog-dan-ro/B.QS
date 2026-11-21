@@ -18,7 +18,13 @@
 #include "wm/WindowManager.hpp"
 
 #include <QCoreApplication>
+#include <QDateTime>
 #include <QDebug>
+#include <QDir>
+#include <QFutureWatcher>
+#include <QPainter>
+#include <QStandardPaths>
+#include <QtConcurrent>
 #include <utility>
 #include <algorithm>
 #include <QGuiApplication>
@@ -418,11 +424,76 @@ void Compositor::render(Gl13Renderer *renderer, const QSize &pixelSize, qreal)
     const QString id = m_displayManager->configurations().first().id;
     m_displayManager->updateMode(id, QWaylandOutputMode(pixelSize, m_displayManager->configurations().first().mode.refreshRate()));
     renderFrame(renderer, id);
+    captureScreenshot(renderer, id);
 }
 
 void Compositor::renderOutput(Gl13Renderer *renderer, const QString &id)
 {
     renderFrame(renderer, id);
+    captureScreenshot(renderer, id);
+}
+
+void Compositor::requestScreenshot()
+{
+    m_screenshotPending = true;
+    m_screenshotParts.clear();
+    // Every pixel of the next frame must come from this frame's drawing, and
+    // a directly presented client buffer never reaches the GL framebuffer.
+    requestFullRepaint();
+}
+
+/*!
+ * Read back the frame just drawn for output \a id; once every enabled output
+ * has one, stitch them by their layout and write the PNG on a worker thread.
+ */
+void Compositor::captureScreenshot(Gl13Renderer *renderer, const QString &id)
+{
+    if (!m_screenshotPending)
+        return;
+    const auto configurations = m_displayManager->configurations();
+    const auto found = std::find_if(configurations.cbegin(), configurations.cend(),
+                                    [&id](const auto &configuration) { return configuration.id == id; });
+    if (found == configurations.cend() || !found->enabled)
+        return;
+    m_screenshotParts.insert(id, renderer->readPixels(found->mode.size()));
+    for (const auto &configuration : configurations) {
+        if (configuration.enabled && !m_screenshotParts.contains(configuration.id))
+            return;
+    }
+    m_screenshotPending = false;
+
+    const QRect desktop = m_displayManager->desktopGeometry();
+    QImage screenshot(desktop.size(), QImage::Format_RGB32);
+    screenshot.fill(Qt::black);
+    {
+        QPainter painter(&screenshot);
+        painter.setRenderHint(QPainter::SmoothPixmapTransform, true);
+        for (const auto &configuration : configurations) {
+            if (configuration.enabled)
+                painter.drawImage(configuration.geometry().translated(-desktop.topLeft()),
+                                  m_screenshotParts.value(configuration.id));
+        }
+    }
+    m_screenshotParts.clear();
+
+    QString folder = QStandardPaths::writableLocation(QStandardPaths::PicturesLocation);
+    if (folder.isEmpty())
+        folder = QDir::homePath();
+    QDir().mkpath(folder);
+    const QString path = QDir(folder).filePath(
+            QStringLiteral("Screenshot %1.png").arg(QDateTime::currentDateTime().toString(QStringLiteral("yyyy-MM-dd HH-mm-ss"))));
+    // PNG compression takes a while on the blade; the desktop must not wait.
+    auto *watcher = new QFutureWatcher<bool>(this);
+    connect(watcher, &QFutureWatcher<bool>::finished, this, [this, watcher, path] {
+        const bool saved = watcher->result();
+        watcher->deleteLater();
+        if (saved)
+            qInfo().noquote() << "B.QS saved a screenshot:" << path;
+        else
+            qWarning().noquote() << "B.QS could not save a screenshot to" << path;
+        emit screenshotSaved(saved ? path : QString());
+    });
+    watcher->setFuture(QtConcurrent::run([screenshot, path] { return screenshot.save(path, "PNG"); }));
 }
 
 qreal Compositor::surfaceScale(QWaylandSurface *surface) const
@@ -530,7 +601,8 @@ void Compositor::renderFrame(Gl13Renderer *renderer, const QString &id)
     const bool noPopups = m_windowManager->popups().isEmpty();
     bool directExact = false;
     bool directAttempted = false;
-    if (exclusive && m_outputs.size() == 1 && m_directPresenter && devicePixelRatio == 1.0 && noPopups) {
+    if (exclusive && m_outputs.size() == 1 && m_directPresenter && devicePixelRatio == 1.0 && noPopups
+        && !m_screenshotPending) {
         SurfaceView *view = exclusive->view();
         QWaylandSurface *surface = view->surface();
         QWaylandBufferRef buffer = view->currentBuffer();
@@ -1036,6 +1108,12 @@ void Compositor::handleKeyPress(QKeyEvent *event)
     const std::unique_ptr<QKeyEvent> translated = translateKey(event, true);
     QKeyEvent *key = translated ? translated.get() : event;
     updateKeyboardState(key, true);
+    if (key->key() == Qt::Key_Print) {
+        if (!key->isAutoRepeat())
+            requestScreenshot();
+        m_shellKeys.insert(key->nativeScanCode());
+        return;
+    }
     if (m_shell->handleKeyPress(key)) {
         m_shellKeys.insert(key->nativeScanCode());
         return;

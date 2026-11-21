@@ -1,10 +1,10 @@
 #pragma once
 
-#include <memory>
-
 #include "decorations/BeDecoration.hpp"
 #include "platform/DisplayManager.hpp"
 
+#include <QHash>
+#include <QImage>
 #include <QPointer>
 #include <QRegion>
 #include <QSet>
@@ -138,6 +138,11 @@ public:
     Qt::CursorShape cursorShape(const QPoint &position) const;
     //! The next frame repaints the whole output, after a resize or an expose.
     void requestFullRepaint();
+    /*!
+     * Save the next composited frame of every display, as one PNG in the
+     * user's Pictures folder. Print Screen asks for this.
+     */
+    void requestScreenshot();
     //! Repaint all of each requested frame when the backend cannot preserve it.
     void setFullRepaint(bool enabled);
     /*!
@@ -154,6 +159,8 @@ Q_SIGNALS:
     //! The hardware/host cursor shape changed; framebuffer pixels did not.
     void cursorShapeChanged();
     void quitRequested();
+    //! \a path is empty when the screenshot could not be written.
+    void screenshotSaved(const QString &path);
 
 protected:
     QWaylandSeat *createSeat() override;
@@ -168,6 +175,7 @@ private:
     std::unique_ptr<QKeyEvent> translateKey(const QKeyEvent *event, bool pressed) const;
     void syncOutputs();
     void renderFrame(Gl13Renderer *renderer, const QString &id);
+    void captureScreenshot(Gl13Renderer *renderer, const QString &id);
     qreal surfaceScale(QWaylandSurface *surface) const;
 
     struct OutputState
@@ -220,6 +228,8 @@ private:
     bool m_debugDamage = false;
     int m_bufferAgeBias = 0;
     bool m_ownsInput = false;
+    bool m_screenshotPending = false;
+    QHash<QString, QImage> m_screenshotParts;
     bool m_pointerConsumed = false;
     bool m_initialized = false;
 };

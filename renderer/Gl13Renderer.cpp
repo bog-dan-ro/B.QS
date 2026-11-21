@@ -193,6 +193,20 @@ void Gl13Renderer::beginFrame(const QSize &logicalSize, qreal devicePixelRatio, 
     }
 }
 
+QImage Gl13Renderer::readPixels(const QSize &pixelSize)
+{
+    if (!m_initialized || pixelSize.isEmpty())
+        return {};
+    // RGBA bytes are byte ordered, so this is right on SPARC as well.
+    QImage image(pixelSize, QImage::Format_RGBA8888);
+    glPixelStorei(GL_PACK_ALIGNMENT, 4);
+    glPixelStorei(GL_PACK_ROW_LENGTH, 0);
+    glPixelStorei(GL_PACK_SKIP_PIXELS, 0);
+    glPixelStorei(GL_PACK_SKIP_ROWS, 0);
+    glReadPixels(0, 0, image.width(), image.height(), GL_RGBA, GL_UNSIGNED_BYTE, image.bits());
+    return image.flipped(Qt::Vertical);
+}
+
 void Gl13Renderer::endFrame()
 {
     if (!m_initialized)

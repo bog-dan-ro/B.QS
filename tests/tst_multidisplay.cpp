@@ -22,6 +22,7 @@
 #include <QListWidget>
 #include <QProcess>
 #include <QScreen>
+#include <QSignalSpy>
 #include <QScopeGuard>
 #include <QButtonGroup>
 #include <QAbstractButton>
@@ -144,7 +145,60 @@ private Q_SLOTS:
     void wallpaperOnBothDisplays();
     void desktopMouseWorkflow();
     void kmsKeysReachLauncherSearch();
+    void printScreenSavesBothDisplays();
 };
+
+void MultiDisplayTest::printScreenSavesBothDisplays()
+{
+    QTemporaryDir temporary;
+    QVERIFY(QDir().mkpath(temporary.filePath(QStringLiteral("config"))));
+    QFile userDirs(temporary.filePath(QStringLiteral("config/user-dirs.dirs")));
+    QVERIFY(userDirs.open(QIODevice::WriteOnly));
+    userDirs.write("XDG_PICTURES_DIR=\"" + temporary.filePath(QStringLiteral("Shots")).toUtf8() + "\"\n");
+    userDirs.close();
+    const QByteArray oldConfig = qgetenv("XDG_CONFIG_HOME");
+    const QByteArray oldSettings = qgetenv("BQS_DESKTOP_SETTINGS_FILE");
+    qputenv("XDG_CONFIG_HOME", temporary.filePath(QStringLiteral("config")).toUtf8());
+    qputenv("BQS_DESKTOP_SETTINGS_FILE", temporary.filePath(QStringLiteral("desktop.ini")).toUtf8());
+    const auto restore = qScopeGuard([&] {
+        if (oldConfig.isNull()) qunsetenv("XDG_CONFIG_HOME");
+        else qputenv("XDG_CONFIG_HOME", oldConfig);
+        if (oldSettings.isNull()) qunsetenv("BQS_DESKTOP_SETTINGS_FILE");
+        else qputenv("BQS_DESKTOP_SETTINGS_FILE", oldSettings);
+    });
+
+    bqs::Compositor compositor;
+    compositor.setSocketName(QStringLiteral("bqs-shot-%1").arg(QCoreApplication::applicationPid()).toUtf8());
+    bqs::NestedWindow left(&compositor, QStringLiteral("Shot-1"));
+    bqs::NestedWindow right(&compositor, QStringLiteral("Shot-2"));
+    const QWaylandOutputMode mode({640, 480}, 60000);
+    for (int i = 0; i < 2; ++i) {
+        auto *window = i == 0 ? &left : &right;
+        window->resize(mode.size());
+        compositor.addOutput({{QStringLiteral("Shot-%1").arg(i + 1), mode, {i * 640, 0}, 96, true, i == 0},
+                              QStringLiteral("Screenshot test"), {}, {mode}, true}, window);
+    }
+    left.show();
+    right.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&left));
+    QVERIFY(QTest::qWaitForWindowExposed(&right));
+
+    QSignalSpy saved(&compositor, &bqs::Compositor::screenshotSaved);
+    QKeyEvent print(QEvent::KeyPress, Qt::Key_Print, Qt::NoModifier);
+    compositor.handleKeyPress(&print);
+    QKeyEvent release(QEvent::KeyRelease, Qt::Key_Print, Qt::NoModifier);
+    compositor.handleKeyRelease(&release);
+    QTRY_COMPARE_WITH_TIMEOUT(saved.size(), 1, 10000);
+    const QString path = saved.first().first().toString();
+    QVERIFY2(path.startsWith(temporary.filePath(QStringLiteral("Shots"))), qPrintable(path));
+    const QImage shot(path);
+    QCOMPARE(shot.size(), QSize(1280, 480));
+    // The desktop on both displays; the Deskbar at the primary's top right.
+    const QColor desktop = compositor.findChild<bqs::shell::Shell *>()->desktopColor();
+    QCOMPARE(shot.pixelColor(200, 300), desktop);
+    QCOMPARE(shot.pixelColor(840, 300), desktop);
+    QVERIFY(shot.pixelColor(630, 5) != desktop);
+}
 
 /*
  * On KMS B.QS reads evdev itself and knows only scan codes. The shell must

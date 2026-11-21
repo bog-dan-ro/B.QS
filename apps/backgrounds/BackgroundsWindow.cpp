@@ -125,6 +125,7 @@ BackgroundsWindow::BackgroundsWindow(DesktopBackend *backend, QWidget *parent)
         auto *row = new QHBoxLayout;
         m_channels[i] = new QSlider(Qt::Horizontal, controls);
         m_channels[i]->setRange(0, 255);
+        m_channels[i]->setMinimumWidth(128);
         m_channelValues[i] = new QSpinBox(controls);
         m_channelValues[i]->setRange(0, 255);
         m_channelValues[i]->setObjectName(QStringLiteral("backgroundsChannel%1").arg(i));

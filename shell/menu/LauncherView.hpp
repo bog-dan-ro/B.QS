@@ -49,8 +49,11 @@ Q_SIGNALS:
     void triggered(int id);
     void dismissed();
     void needsUpdate();
+    //! Right-click, or Menu / Shift+F10, on item \a id; \a position is in this view.
+    void contextMenuRequested(int id, const QPoint &position);
 
 protected:
+    bool eventFilter(QObject *watched, QEvent *event) override;
     void paintEvent(QPaintEvent *event) override;
     void mouseReleaseEvent(QMouseEvent *event) override;
 

@@ -2,6 +2,8 @@
 #include "platform/DisplayManager.hpp"
 #include "shell/Desktop.hpp"
 #include "shell/SettingsService.hpp"
+#include "settings/DeskbarSettings.hpp"
+#include "settings/DesktopSettings.hpp"
 #include "settings/SettingsBus.hpp"
 
 #include "decorations/BeLook.hpp"
@@ -44,7 +46,14 @@ constexpr int kDisplaysItemId = std::numeric_limits<int>::max();
 constexpr int kShowAllWindowsItemId = -3;
 constexpr int kHideAllWindowsItemId = -4;
 constexpr int kCloseApplicationItemId = -5;
+constexpr int kPinItemId = -6;
+constexpr int kOpenItemId = -7;
+constexpr int kAddToDesktopItemId = -8;
 constexpr int kDesktopItemId = std::numeric_limits<int>::max() - 1;
+
+//! The preference applications, by the executable name they are launched, raised and pinned by.
+constexpr QLatin1StringView kDesktopPreferences("bqs-desktop-settings");
+constexpr QLatin1StringView kDisplayPreferences("bqs-display-settings");
 
 } // namespace
 
@@ -52,6 +61,7 @@ Shell::Shell(wm::WindowManager *windowManager, const QString &waylandSocket, QOb
     : QObject(parent), m_windowManager(windowManager)
 {
     m_session = new Session(waylandSocket, this);
+    m_pinned = settings::DeskbarSettings::load().pinned;
     m_desktop = new Desktop({}, {}, this);
     m_desktopView = new DesktopView(m_desktop, true);
     m_desktopView->show();
@@ -125,6 +135,13 @@ Shell::Shell(wm::WindowManager *windowManager, const QString &waylandSocket, QOb
     });
     connect(m_deskbar, &Deskbar::applicationActivated, this, [this](const QString &applicationId) {
         const QList<QPointer<wm::Window>> windows = m_runningApplications.value(applicationId);
+        if (windows.isEmpty()) {
+            // A pin with no windows: start the application. The resync
+            // unchecks the row the click checked.
+            launchPinned(applicationId);
+            syncWindowList();
+            return;
+        }
         wm::Window *active = m_windowManager->activeWindow();
         if (active && windows.contains(active)) {
             m_windowManager->setMinimized(active, true);
@@ -163,6 +180,11 @@ Shell::Shell(wm::WindowManager *windowManager, const QString &waylandSocket, QOb
     connect(m_notificationManager, &NotificationManagerView::closeRequested, this, &Shell::closeNotificationManager);
     connect(m_menu, &MenuView::triggered, this, &Shell::activateMenuItem);
     connect(m_menu, &MenuView::dismissed, this, &Shell::closeMenu);
+    // Queued: the launcher is replaced by the item's menu, and the click that
+    // asked for it is still being delivered to the launcher.
+    connect(m_menu, &MenuView::launcherContextMenuRequested, this, [this](int id, const QPoint &position) {
+        openLauncherItemMenu(id, m_menuGeometry.topLeft() + position);
+    }, Qt::QueuedConnection);
     connect(m_windowManager, &wm::WindowManager::windowListChanged, this, &Shell::syncWindowList);
     connect(m_windowManager, &wm::WindowManager::activeWindowChanged, this, [this](wm::Window *window) {
         if (window)
@@ -239,11 +261,13 @@ void Shell::setDisplayManager(platform::DisplayManager *manager)
         m_displayService = nullptr;
     }
     reloadMenu();
+    // A Displays pin can start something now.
+    syncWindowList();
 }
 
 void Shell::openDisplaySettings()
 {
-    launchPreferences(QStringLiteral("bqs-display-settings"), tr("Displays"));
+    launchPreferences(kDisplayPreferences, tr("Displays"));
 }
 
 /*!
@@ -266,11 +290,11 @@ void Shell::launchPreferences(const QString &desktopId, const QString &name)
         if (window->isMinimized())
             m_windowManager->setMinimized(window, false);
         m_windowManager->activate(window);
-        m_preferenceLaunches.remove(desktopId);
+        m_launches.remove(desktopId);
         return;
     }
-    const auto starting = m_preferenceLaunches.constFind(desktopId);
-    if (starting != m_preferenceLaunches.cend() && starting->isValid() && starting->elapsed() < 5000)
+    const auto starting = m_launches.constFind(desktopId);
+    if (starting != m_launches.cend() && starting->isValid() && starting->elapsed() < 5000)
         return;
 
     QString program = QStandardPaths::findExecutable(desktopId, {QCoreApplication::applicationDirPath()});
@@ -286,7 +310,7 @@ void Shell::launchPreferences(const QString &desktopId, const QString &name)
     application.name = name;
     // Exec= quoting, as the launcher parses it: the path may contain spaces.
     application.exec = QLatin1Char('"') + program + QLatin1Char('"');
-    m_preferenceLaunches[desktopId].start();
+    m_launches[desktopId].start();
     m_session->launch(application);
 }
 
@@ -306,7 +330,7 @@ DesktopView *Shell::desktopView(const QRect &output)
 
 void Shell::openDesktopSettings()
 {
-    launchPreferences(QStringLiteral("bqs-desktop-settings"), tr("Desktop"));
+    launchPreferences(kDesktopPreferences, tr("Desktop"));
 }
 
 void Shell::openUrl(const QUrl &url)
@@ -721,54 +745,168 @@ void Shell::relayout()
     emit damaged();
 }
 
+const ApplicationEntry *Shell::findApplication(const QString &applicationId) const
+{
+    ApplicationRegistry *registry = m_session->applicationRegistry();
+    if (const ApplicationEntry *entry = registry->findById(applicationId))
+        return entry;
+    if (!applicationId.endsWith(QLatin1String(".desktop"))) {
+        if (const ApplicationEntry *entry = registry->findById(applicationId + QStringLiteral(".desktop")))
+            return entry;
+    }
+    for (const ApplicationEntry &entry : registry->applications()) {
+        if (entry.id.compare(applicationId, Qt::CaseInsensitive) == 0
+            || entry.id.compare(applicationId + QStringLiteral(".desktop"), Qt::CaseInsensitive) == 0) {
+            return &entry;
+        }
+    }
+    return nullptr;
+}
+
+Shell::KnownApplication Shell::knownApplication(const QString &applicationId) const
+{
+    QString bare = applicationId;
+    if (bare.endsWith(QLatin1String(".desktop")))
+        bare.chop(8);
+    // Ours, whether or not their .desktop files are installed.
+    if (bare == kDesktopPreferences)
+        return { bare, tr("Desktop"), themedIcon({QStringLiteral("preferences-desktop-wallpaper")}), true };
+    if (bare == kDisplayPreferences) {
+        return { bare, tr("Displays"), themedIcon({QStringLiteral("preferences-desktop-display")}),
+                 m_displayManager != nullptr };
+    }
+    if (const ApplicationEntry *entry = findApplication(applicationId))
+        return { entry->id, entry->name, applicationIcon(entry->icon), true };
+    return { applicationId, {}, {}, false };
+}
+
 void Shell::syncWindowList()
 {
     QList<RunningAppsArea::Application> applications;
     QHash<QString, qsizetype> indexById;
     m_runningApplications.clear();
 
-    const auto registryEntry = [this](const QString &applicationId) -> const ApplicationEntry * {
-        ApplicationRegistry *registry = m_session->applicationRegistry();
-        if (const ApplicationEntry *entry = registry->findById(applicationId))
-            return entry;
-        if (!applicationId.endsWith(QLatin1String(".desktop"))) {
-            if (const ApplicationEntry *entry = registry->findById(applicationId + QStringLiteral(".desktop")))
-                return entry;
-        }
-        for (const ApplicationEntry &entry : registry->applications()) {
-            if (entry.id.compare(applicationId, Qt::CaseInsensitive) == 0
-                || entry.id.compare(applicationId + QStringLiteral(".desktop"), Qt::CaseInsensitive) == 0) {
-                return &entry;
-            }
-        }
-        return nullptr;
-    };
+    // Pins first, in the order they were pinned, running or not. A pin whose
+    // application is not installed (any more) stays saved and hidden.
+    for (const QString &id : std::as_const(m_pinned)) {
+        const KnownApplication pinned = knownApplication(id);
+        if (!pinned.launchable || indexById.contains(pinned.key))
+            continue;
+        indexById.insert(pinned.key, applications.size());
+        applications.append({ pinned.key, pinned.name, pinned.icon, 0, false });
+    }
 
     for (wm::Window *window : m_windowManager->windowsInCreationOrder()) {
-        QString id = window->applicationId();
-        if (id.isEmpty())
-            id = QStringLiteral("window:%1").arg(quintptr(window), 0, 16);
-        m_runningApplications[id].append(window);
+        const bool active = window == m_windowManager->activeWindow();
+        KnownApplication known;
+        if (window->applicationId().isEmpty())
+            known.key = QStringLiteral("window:%1").arg(quintptr(window), 0, 16);
+        else
+            known = knownApplication(window->applicationId());
+        m_runningApplications[known.key].append(window);
+        m_launches.remove(known.key);
 
-        const auto found = indexById.constFind(id);
+        const auto found = indexById.constFind(known.key);
         if (found != indexById.cend()) {
             RunningAppsArea::Application &application = applications[*found];
             ++application.windowCount;
-            application.active |= window == m_windowManager->activeWindow();
+            application.active |= active;
             continue;
         }
 
-        const ApplicationEntry *entry = registryEntry(id);
-        QString name = entry ? entry->name : window->title();
+        QString name = known.name.isEmpty() ? window->title() : known.name;
         if (name.isEmpty())
-            name = id.startsWith(QLatin1String("window:")) ? QStringLiteral("Untitled") : id;
-        const QIcon icon = entry ? applicationIcon(entry->icon) : QIcon();
-        indexById.insert(id, applications.size());
-        applications.append({ id, name, icon, 1, window == m_windowManager->activeWindow() });
+            name = known.key.startsWith(QLatin1String("window:")) ? QStringLiteral("Untitled") : known.key;
+        indexById.insert(known.key, applications.size());
+        applications.append({ known.key, name, known.icon, 1, active });
     }
 
     m_deskbar->setApplications(applications);
     relayout();
+}
+
+void Shell::setPinned(const QString &id, bool pinned)
+{
+    if (id.isEmpty() || m_pinned.contains(id) == pinned)
+        return;
+    if (pinned)
+        m_pinned.append(id);
+    else
+        m_pinned.removeAll(id);
+    settings::DeskbarSettings stored;
+    stored.pinned = m_pinned;
+    if (!stored.save())
+        qWarning().noquote() << "B.QS could not save the Deskbar's pins to" << settings::DeskbarSettings::defaultFile();
+    syncWindowList();
+}
+
+void Shell::launchPinned(const QString &key)
+{
+    if (key == kDesktopPreferences) {
+        openDesktopSettings();
+        return;
+    }
+    if (key == kDisplayPreferences) {
+        if (m_displayManager)
+            openDisplaySettings();
+        return;
+    }
+    const ApplicationEntry *entry = findApplication(key);
+    if (!entry)
+        return;
+    // Its first window ends the wait (syncWindowList); an application that
+    // never maps one may be started again after a while.
+    const auto starting = m_launches.constFind(key);
+    if (starting != m_launches.cend() && starting->isValid() && starting->elapsed() < 5000)
+        return;
+    m_launches[key].start();
+    emit pinnedApplicationLaunched(key);
+    m_session->launch(*entry);
+}
+
+void Shell::openLauncherItemMenu(int itemId, const QPoint &anchor)
+{
+    if (!m_menuVisible || m_menu->mode() != MenuView::Mode::Launcher)
+        return;
+    QString key;
+    QString desktopFile;
+    if (itemId == kDesktopItemId) {
+        key = kDesktopPreferences;
+    } else if (itemId == kDisplaysItemId) {
+        key = kDisplayPreferences;
+    } else if (itemId >= 0 && itemId < m_session->applications().size()) {
+        const ApplicationEntry &entry = m_session->applications().at(itemId);
+        key = entry.id;
+        desktopFile = entry.desktopFile;
+    }
+    if (key.isEmpty())
+        return;
+
+    const bool pinned = m_pinned.contains(key);
+    QList<MenuItem> items = {
+        MenuItem::action(tr("Open"), kOpenItemId),
+        MenuItem::divider(),
+        MenuItem::action(pinned ? tr("Unpin from Deskbar") : tr("Pin to Deskbar"), kPinItemId),
+    };
+    if (!desktopFile.isEmpty())
+        items.append(MenuItem::action(tr("Add to Desktop"), kAddToDesktopItemId));
+    openCustomMenu(items, anchor, [this, key, pinned, desktopFile](int id) {
+        if (id == kOpenItemId) {
+            // As a click in the launcher: a new copy, even when one is running.
+            if (key == kDesktopPreferences)
+                openDesktopSettings();
+            else if (key == kDisplayPreferences)
+                openDisplaySettings();
+            else if (const ApplicationEntry *entry = findApplication(key))
+                m_session->launch(*entry);
+        } else if (id == kPinItemId) {
+            setPinned(key, !pinned);
+        } else if (id == kAddToDesktopItemId) {
+            QString error;
+            if (!settings::addDesktopShortcut(desktopFile, settings::desktopDirectory(), &error))
+                qWarning().noquote() << "B.QS could not add" << desktopFile << "to the desktop:" << error;
+        }
+    });
 }
 
 void Shell::openRunningApplicationMenu(QString applicationId, const QPoint &anchor)
@@ -790,8 +928,24 @@ void Shell::openRunningApplicationMenu(QString applicationId, const QPoint &anch
         hasVisible |= !hidden;
         hasHidden |= hidden;
     }
+    const bool pinned = m_pinned.contains(applicationId);
+    const bool pinnable = pinned || knownApplication(applicationId).launchable;
+    const QString pinLabel = pinned ? tr("Unpin from Deskbar") : tr("Pin to Deskbar");
     if (windows.isEmpty()) {
-        closeMenu();
+        if (!pinned) {
+            closeMenu();
+            return;
+        }
+        // A pin with nothing running: start it, or let it go.
+        items = { MenuItem::action(tr("Open"), kOpenItemId), MenuItem::divider(),
+                  MenuItem::action(pinLabel, kPinItemId) };
+        openCustomMenu(items, anchor, [this, applicationId](int id) {
+            if (id == kOpenItemId)
+                launchPinned(applicationId);
+            else if (id == kPinItemId)
+                setPinned(applicationId, false);
+        });
+        m_runningApplicationMenuId = applicationId;
         return;
     }
 
@@ -799,9 +953,15 @@ void Shell::openRunningApplicationMenu(QString applicationId, const QPoint &anch
     items.append(MenuItem::action(tr("Show all windows"), kShowAllWindowsItemId, hasHidden));
     items.append(MenuItem::action(tr("Hide all windows"), kHideAllWindowsItemId, hasVisible));
     items.append(MenuItem::divider());
+    if (pinnable)
+        items.append(MenuItem::action(pinLabel, kPinItemId));
     items.append(MenuItem::action(tr("Close app"), kCloseApplicationItemId));
 
-    openCustomMenu(items, anchor, [this, windows](int id) {
+    openCustomMenu(items, anchor, [this, windows, applicationId, pinned](int id) {
+        if (id == kPinItemId) {
+            setPinned(applicationId, !pinned);
+            return;
+        }
         // Window changes can reenter the shell; the menu owns guarded snapshots.
         const auto managed = [this](const QPointer<wm::Window> &window) {
             return window && m_windowManager->windowsInCreationOrder().contains(window);
@@ -1196,15 +1356,16 @@ void Shell::reloadMenu()
     m_menuItems.clear();
     // The preference applications are named for what they set; the keywords
     // find them by the details.
-    m_menuItems.append(MenuItem::launcher(tr("Desktop"), tr("Desktop color, wallpaper, icons and icon theme"),
+    const KnownApplication desktop = knownApplication(kDesktopPreferences);
+    m_menuItems.append(MenuItem::launcher(desktop.name, tr("Desktop color, wallpaper, icons and icon theme"),
                                          kDesktopItemId, {QStringLiteral("Settings")},
                                          {tr("desktop"), tr("wallpaper"), tr("background"), tr("icons"), tr("theme")},
-                                         themedIcon({QStringLiteral("preferences-desktop-wallpaper")})));
-    if (m_displayManager)
-        m_menuItems.append(MenuItem::launcher(tr("Displays"), tr("Resolution, refresh rate, layout and UI scale"),
+                                         desktop.icon));
+    if (const KnownApplication displays = knownApplication(kDisplayPreferences); displays.launchable)
+        m_menuItems.append(MenuItem::launcher(displays.name, tr("Resolution, refresh rate, layout and UI scale"),
                                              kDisplaysItemId, {QStringLiteral("Settings")},
                                              {tr("display"), tr("displays"), tr("monitor"), tr("resolution"), tr("dpi")},
-                                             themedIcon({QStringLiteral("preferences-desktop-display")})));
+                                             displays.icon));
     const QList<ApplicationEntry> &applications = m_session->applications();
     for (int index = 0; index < applications.size(); ++index) {
         const ApplicationEntry &application = applications.at(index);

@@ -21,6 +21,7 @@ public:
         QString id;
         QString name;
         QIcon icon;
+        //! Zero for an application pinned to the Deskbar that is not running.
         int windowCount = 1;
         bool active = false;
 

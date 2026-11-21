@@ -56,6 +56,18 @@ The menu updates as windows change and scrolls when the group exceeds the
 screen height. After selecting a Deskbar row, Menu or Shift+F10 opens its menu;
 arrow keys select actions, Enter activates them, and Escape dismisses the menu.
 
+## Pinned applications
+
+**Pin to Deskbar** keeps an application in the Deskbar whether or not it is
+running: pin it from its running row's menu, or right-click it in the launcher
+(Menu or Shift+F10 on the selected one), whose menu also has Open and **Add to
+Desktop**. Pinned applications come first, in the order they were pinned. A pin
+with nothing running has no window-list arrow and starts the application when
+clicked; once it runs, its windows gather in that same row. Pins are kept in
+`~/.config/bqs/deskbar.ini` (`BQS_DESKBAR_SETTINGS_FILE` overrides it). A pin
+for an application that is uninstalled is kept but not shown, and comes back
+with it.
+
 ---
 
 ## Displays

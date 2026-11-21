@@ -39,9 +39,15 @@ void RunningAppWidget::setActive(bool active)
 
 void RunningAppWidget::setWindowCount(int count)
 {
-    count = qMax(1, count);
-    setGroupCount(count);
-    setAccessibleDescription(tr("%n window(s)", nullptr, count));
+    // The disclosure arrow promises a list of windows; a pin without any has none.
+    setDisclosureVisible(count > 0);
+    setGroupCount(qMax(1, count));
+    setAccessibleDescription(count > 0 ? tr("%n window(s)", nullptr, count) : tr("Not running"));
+}
+
+bool RunningAppWidget::isRunning() const
+{
+    return isDisclosureVisible();
 }
 
 void RunningAppWidget::mousePressEvent(QMouseEvent *event)

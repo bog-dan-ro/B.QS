@@ -88,6 +88,8 @@ private Q_SLOTS:
     void initTestCase() {
         QStandardPaths::setTestModeEnabled(true);
         ShellWidget::disableBackingStoreBlits();
+        // The user's Deskbar pins would add rows to every shell built here.
+        qputenv("BQS_DESKBAR_SETTINGS_FILE", m_pins.filePath(QStringLiteral("deskbar.ini")).toUtf8());
     }
     void placementPersistenceAndFailure();
     void iconWatchAndCache();
@@ -98,6 +100,8 @@ private Q_SLOTS:
     void desktopWindow();
     void wallpaperPackages();
     void iconsWithoutTheme();
+private:
+    QTemporaryDir m_pins;
 };
 
 void DesktopTest::placementPersistenceAndFailure()

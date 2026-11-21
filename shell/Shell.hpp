@@ -5,11 +5,13 @@
 #include <QElapsedTimer>
 #include <QEvent>
 #include <QHash>
+#include <QIcon>
 #include <QList>
 #include <QObject>
 #include <QPointer>
 #include <QRect>
 #include <QRegion>
+#include <QStringList>
 
 class QKeyEvent;
 
@@ -24,6 +26,7 @@ class WindowManager;
 
 namespace shell {
 
+struct ApplicationEntry;
 class AudioManagerView;
 class Desktop;
 class DesktopService;
@@ -83,6 +86,15 @@ public:
     //! Pass the XWayland display on to the applications the shell launches.
     void setX11Display(const QString &display);
 
+    /*!
+     * The applications pinned to the Deskbar, in its order: desktop file ids,
+     * or a preference application's executable name. A pinned application
+     * keeps its row while it is not running, and a click starts it.
+     */
+    QStringList pinnedApplications() const { return m_pinned; }
+    //! Pin \a id to the Deskbar or unpin it, and save the pins at once.
+    void setPinned(const QString &id, bool pinned);
+
     //! Bottom to top; only the layers that are currently on screen.
     QList<Layer> layers() const;
     //! The output region the shell has dirtied, cleared as it is read.
@@ -117,6 +129,8 @@ Q_SIGNALS:
     void quitRequested();
     //! A preference application, by its desktop id, was started or raised.
     void preferencesRequested(const QString &desktopId);
+    //! An installed application was started from its Deskbar pin.
+    void pinnedApplicationLaunched(const QString &desktopId);
 
 private:
     bool eventFilter(QObject *watched, QEvent *event) override;
@@ -148,6 +162,26 @@ private:
     void prepareLauncher();
     void openDesktopMenu(const QPoint &position);
     void launchPreferences(const QString &desktopId, const QString &name);
+
+    /*!
+     * What the shell knows of a Wayland app_id or a desktop id: the key the
+     * Deskbar groups windows under and pins by - the desktop id when the
+     * application is installed, so that a pin finds its windows - and the name
+     * and icon to show. launchable is false when nothing could start it again.
+     */
+    struct KnownApplication
+    {
+        QString key;
+        QString name;
+        QIcon icon;
+        bool launchable = false;
+    };
+    KnownApplication knownApplication(const QString &applicationId) const;
+    const ApplicationEntry *findApplication(const QString &applicationId) const;
+    //! Start the application a pin names, unless it is already starting.
+    void launchPinned(const QString &key);
+    //! The launcher's menu for one of its items: open, pin, add to the desktop.
+    void openLauncherItemMenu(int itemId, const QPoint &anchor);
     void showDesktop();
     void openUrl(const QUrl &url);
 
@@ -163,7 +197,9 @@ private:
     Desktop *m_desktop = nullptr;
     DesktopService *m_desktopService = nullptr;
     DisplayService *m_displayService = nullptr;
-    QHash<QString, QElapsedTimer> m_preferenceLaunches;
+    //! Applications being started, so that a second click does not start another copy.
+    QHash<QString, QElapsedTimer> m_launches;
+    QStringList m_pinned;
     DesktopView *m_desktopView = nullptr;
     QHash<QPoint, DesktopView *> m_backdrops;
     bool m_desktopFocused = false;

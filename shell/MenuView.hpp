@@ -84,6 +84,8 @@ public:
 Q_SIGNALS:
     void triggered(int id);
     void dismissed();
+    //! The launcher asks for item \a id's menu at \a position, in this view.
+    void launcherContextMenuRequested(int id, const QPoint &position);
 
 protected:
     void mouseMoveEvent(QMouseEvent *event) override;

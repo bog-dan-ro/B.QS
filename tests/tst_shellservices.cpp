@@ -37,6 +37,8 @@
 #include "shell/statusnotifier/StatusNotifierWatcher.hpp"
 #include "compositor/SurfaceView.hpp"
 #include "renderer/PixelConversion.hpp"
+#include "settings/DeskbarSettings.hpp"
+#include "shell/deskbar/RunningAppsArea.hpp"
 #include "wm/ShellSurface.hpp"
 #include "wm/Window.hpp"
 #include "wm/WindowManager.hpp"
@@ -288,6 +290,8 @@ private Q_SLOTS:
     void runningApplicationMenuActions();
     void runningApplicationMenuLifecycle();
     void runningApplicationMenuOverflow();
+    void deskbarPins();
+    void launcherPinsAndSavedPins();
     void shellLayerDamage();
     void launcherHoverDamage();
     void menuIcons();
@@ -338,6 +342,8 @@ void ShellServicesTest::initTestCase()
     m_tempSettingsDir = std::make_unique<QTemporaryDir>();
     QVERIFY(m_tempSettingsDir->isValid());
     qputenv("BQS_SETTINGS_FILE", m_tempSettingsDir->filePath(QStringLiteral("test_settings.ini")).toUtf8());
+    // Never the user's pins: they would add Deskbar rows, and a test that pins would save over them.
+    qputenv("BQS_DESKBAR_SETTINGS_FILE", m_tempSettingsDir->filePath(QStringLiteral("deskbar.ini")).toUtf8());
     // What main() does, before the first widget exists.
     ShellWidget::disableBackingStoreBlits();
 }
@@ -345,6 +351,7 @@ void ShellServicesTest::initTestCase()
 void ShellServicesTest::cleanupTestCase()
 {
     qunsetenv("BQS_SETTINGS_FILE");
+    qunsetenv("BQS_DESKBAR_SETTINGS_FILE");
 }
 
 void ShellServicesTest::applicationDiscovery()
@@ -679,6 +686,92 @@ bool clickRunningMenuItem(Shell &shell, const QString &label)
     return false;
 }
 
+//! A pins file of the test's own for as long as it lives, so pins never reach the next test.
+class ScopedPinsFile
+{
+public:
+    ScopedPinsFile() : m_previous(qgetenv("BQS_DESKBAR_SETTINGS_FILE"))
+    {
+        qputenv("BQS_DESKBAR_SETTINGS_FILE", path().toUtf8());
+    }
+    ~ScopedPinsFile() { qputenv("BQS_DESKBAR_SETTINGS_FILE", m_previous); }
+    QString path() const { return m_directory.filePath(QStringLiteral("deskbar.ini")); }
+
+private:
+    QTemporaryDir m_directory;
+    QByteArray m_previous;
+};
+
+//! The Deskbar's application rows, top to bottom.
+QList<RunningAppWidget *> deskbarRows(const Shell &shell)
+{
+    QCoreApplication::processEvents();
+    QList<RunningAppWidget *> rows;
+    auto *area = shell.deskbar()->findChild<RunningAppsArea *>();
+    for (int index = 0; area && index < area->layout()->count(); ++index) {
+        if (auto *row = qobject_cast<RunningAppWidget *>(area->layout()->itemAt(index)->widget()))
+            rows.append(row);
+    }
+    return rows;
+}
+
+QStringList deskbarRowIds(const Shell &shell)
+{
+    QStringList ids;
+    for (RunningAppWidget *row : deskbarRows(shell))
+        ids.append(row->applicationId());
+    return ids;
+}
+
+RunningAppWidget *deskbarRow(const Shell &shell, const QString &applicationId)
+{
+    for (RunningAppWidget *row : deskbarRows(shell)) {
+        if (row->applicationId() == applicationId)
+            return row;
+    }
+    return nullptr;
+}
+
+QPoint deskbarPosition(const Shell &shell, QWidget *widget)
+{
+    return shell.layers().first().geometry.topLeft() + widget->mapTo(shell.deskbar(), widget->rect().center());
+}
+
+bool clickDeskbar(Shell &shell, QWidget *widget)
+{
+    const QPoint position = deskbarPosition(shell, widget);
+    return shell.handlePointerPress(position, Qt::LeftButton) && shell.handlePointerRelease(position, Qt::LeftButton);
+}
+
+void typeIntoShell(Shell &shell, const QString &text)
+{
+    for (const QChar character : text) {
+        QKeyEvent key(QEvent::KeyPress, Qt::Key_unknown, Qt::NoModifier, QString(character));
+        shell.handleKeyPress(&key);
+    }
+}
+
+//! The launcher's row for \a label, after a search; and where it is on the desktop.
+QModelIndex launcherItem(const Shell &shell, const QString &label, QPoint *position)
+{
+    MenuView *menu = visibleMenu(shell);
+    if (!menu || menu->mode() != MenuView::Mode::Launcher)
+        return {};
+    menu->backingImage(1.0);
+    auto *apps = menu->findChild<QListView *>(QStringLiteral("appView"));
+    for (int row = 0; apps && row < apps->model()->rowCount(); ++row) {
+        const QModelIndex index = apps->model()->index(row, 0);
+        if (index.data().toString() != label)
+            continue;
+        for (const Shell::Layer &layer : shell.layers()) {
+            if (layer.widget == menu)
+                *position = layer.geometry.topLeft() + apps->viewport()->mapTo(menu, apps->visualRect(index).center());
+        }
+        return index;
+    }
+    return {};
+}
+
 } // namespace
 
 void ShellServicesTest::runningApplicationMenuActions()
@@ -862,6 +955,129 @@ QImage wholeLayer(ShellWidget &layer)
 }
 
 } // namespace
+
+/*
+ * An application pinned to the Deskbar keeps its row, at the top, whether or
+ * not it is running; a click on a row with no windows starts it.
+ */
+void ShellServicesTest::deskbarPins()
+{
+    const ScopedPinsFile file;
+    const QString pins = file.path();
+    bqs::deco::Decoration decoration(QApplication::font());
+    bqs::wm::WindowManager manager(&decoration);
+    manager.setOutputSize(QSize(800, 600));
+    Shell shell(&manager, QStringLiteral("wayland-bqs-test"));
+    shell.setOutputSize(QSize(800, 600));
+    const QString desktop = QStringLiteral("bqs-desktop-settings");
+    const QString other = QStringLiteral("org.example.Other");
+
+    // No installed application could start this again, so it has no pin.
+    auto *otherSurface = new FakeShellSurface;
+    otherSurface->setApplicationId(other);
+    manager.addWindow(otherSurface);
+    QVERIFY(openRunningMenu(shell, other));
+    QVERIFY(runningMenuItem(shell, QStringLiteral("Close app")).isValid());
+    QVERIFY(!runningMenuItem(shell, QStringLiteral("Pin to Deskbar")).isValid());
+    QKeyEvent escape(QEvent::KeyPress, Qt::Key_Escape, Qt::NoModifier);
+    QVERIFY(shell.handleKeyPress(&escape));
+
+    auto *preferencesSurface = new FakeShellSurface;
+    preferencesSurface->setApplicationId(desktop);
+    preferencesSurface->setTitle(QStringLiteral("Desktop"));
+    bqs::wm::Window *preferences = manager.addWindow(preferencesSurface);
+    QCOMPARE(deskbarRowIds(shell), (QStringList{other, desktop}));
+    QVERIFY(openRunningMenu(shell, desktop));
+    QVERIFY(clickRunningMenuItem(shell, QStringLiteral("Pin to Deskbar")));
+    QCOMPARE(shell.pinnedApplications(), QStringList{desktop});
+    QCOMPARE(bqs::settings::DeskbarSettings::load(pins).pinned, QStringList{desktop});
+    // Pins come first, ahead of what was running before.
+    QCOMPARE(deskbarRowIds(shell), (QStringList{desktop, other}));
+    QVERIFY(deskbarRow(shell, desktop)->isRunning());
+    QVERIFY(openRunningMenu(shell, desktop));
+    QVERIFY(runningMenuItem(shell, QStringLiteral("Unpin from Deskbar")).isValid());
+    QVERIFY(shell.handleKeyPress(&escape));
+
+    // The last window goes; the pin stays, with no window list to open.
+    manager.removeWindow(preferences);
+    QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+    RunningAppWidget *row = deskbarRow(shell, desktop);
+    QVERIFY(row);
+    QVERIFY(!row->isRunning());
+    QCOMPARE(row->text(), QStringLiteral("Desktop"));
+    QSignalSpy started(&shell, &Shell::preferencesRequested);
+    QVERIFY(clickDeskbar(shell, row));
+    QCOMPARE(started.size(), 1);
+    QCOMPARE(started.first().first().toString(), desktop);
+    QVERIFY(!deskbarRow(shell, desktop)->isChecked());
+
+    // A pin with nothing running offers to start it, or to let it go.
+    QVERIFY(openRunningMenu(shell, desktop));
+    QVERIFY(clickRunningMenuItem(shell, QStringLiteral("Open")));
+    QCOMPARE(started.size(), 2);
+    QVERIFY(openRunningMenu(shell, desktop));
+    QVERIFY(clickRunningMenuItem(shell, QStringLiteral("Unpin from Deskbar")));
+    QVERIFY(shell.pinnedApplications().isEmpty());
+    QCOMPARE(deskbarRowIds(shell), QStringList{other});
+    QVERIFY(bqs::settings::DeskbarSettings::load(pins).pinned.isEmpty());
+}
+
+/*
+ * Pins are read when the shell starts, and the launcher pins what is not
+ * running: right-click an application, or Menu on the selected one.
+ */
+void ShellServicesTest::launcherPinsAndSavedPins()
+{
+    const ScopedPinsFile file;
+    const QString pins = file.path();
+    const QString desktop = QStringLiteral("bqs-desktop-settings");
+    const QString missing = QStringLiteral("bqs-no-such-application.desktop");
+    bqs::settings::DeskbarSettings saved;
+    saved.pinned = {missing, desktop};
+    QVERIFY(saved.save());
+
+    bqs::deco::Decoration decoration(QApplication::font());
+    bqs::wm::WindowManager manager(&decoration);
+    manager.setOutputSize(QSize(800, 600));
+    Shell shell(&manager, QStringLiteral("wayland-bqs-test"));
+    shell.setOutputSize(QSize(800, 600));
+    QCOMPARE(shell.pinnedApplications(), saved.pinned);
+    // An uninstalled application's pin is kept, but has no row.
+    QCOMPARE(deskbarRowIds(shell), QStringList{desktop});
+
+    const auto openLauncher = [&shell] {
+        auto *start = shell.deskbar()->findChild<DeskbarButton *>(QStringLiteral("deskbarStartButton"));
+        return start && clickDeskbar(shell, start) && visibleMenu(shell)
+               && visibleMenu(shell)->mode() == MenuView::Mode::Launcher;
+    };
+
+    // Right-click unpins it...
+    QVERIFY(openLauncher());
+    typeIntoShell(shell, QStringLiteral("wallpaper"));
+    QPoint position;
+    QVERIFY(launcherItem(shell, QStringLiteral("Desktop"), &position).isValid());
+    QVERIFY(shell.handlePointerPress(position, Qt::RightButton));
+    QVERIFY(shell.handlePointerRelease(position, Qt::RightButton));
+    QCoreApplication::processEvents();
+    QCOMPARE(visibleMenu(shell)->mode(), MenuView::Mode::Popup);
+    QVERIFY(runningMenuItem(shell, QStringLiteral("Open")).isValid());
+    QVERIFY(clickRunningMenuItem(shell, QStringLiteral("Unpin from Deskbar")));
+    QCOMPARE(shell.pinnedApplications(), QStringList{missing});
+    QVERIFY(deskbarRowIds(shell).isEmpty());
+
+    // ...and the Menu key pins it again, at the end.
+    QVERIFY(openLauncher());
+    typeIntoShell(shell, QStringLiteral("wallpaper"));
+    QVERIFY(launcherItem(shell, QStringLiteral("Desktop"), &position).isValid());
+    QVERIFY(shell.handlePointerMove(position));
+    QKeyEvent menuKey(QEvent::KeyPress, Qt::Key_Menu, Qt::NoModifier);
+    QVERIFY(shell.handleKeyPress(&menuKey));
+    QCoreApplication::processEvents();
+    QVERIFY(selectRunningMenuItem(shell, QStringLiteral("Pin to Deskbar")));
+    QCOMPARE(shell.pinnedApplications(), (QStringList{missing, desktop}));
+    QCOMPARE(bqs::settings::DeskbarSettings::load(pins).pinned, (QStringList{missing, desktop}));
+    QCOMPARE(deskbarRowIds(shell), QStringList{desktop});
+}
 
 void ShellServicesTest::shellLayerDamage()
 {

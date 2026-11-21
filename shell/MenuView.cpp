@@ -39,6 +39,9 @@ MenuView::MenuView(QWidget *parent) : ShellWidget(parent)
     connect(m_launcherView, &LauncherView::triggered, this, &MenuView::triggered);
     connect(m_launcherView, &LauncherView::dismissed, this, &MenuView::dismissed);
     connect(m_launcherView, &LauncherView::needsUpdate, this, &MenuView::invalidate);
+    connect(m_launcherView, &LauncherView::contextMenuRequested, this, [this](int id, const QPoint &position) {
+        emit launcherContextMenuRequested(id, m_launcherView->mapTo(this, position));
+    });
 }
 
 void MenuView::setItems(const QList<MenuItem> &items)

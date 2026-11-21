@@ -2,6 +2,8 @@
 # write, and the session-bus interface between them. Qt Core/Gui only - the
 # preference applications must not link the compositor.
 qt_add_library(bqs_settings STATIC
+    DeskbarSettings.cpp
+    DeskbarSettings.hpp
     DesktopSettings.cpp
     DesktopSettings.hpp
     ScreenSettings.cpp

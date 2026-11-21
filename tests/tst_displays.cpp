@@ -3,9 +3,14 @@
 #include "platform/backend/DrmMode.hpp"
 #include "apps/displays/DisplaysBackend.hpp"
 #include "apps/displays/DisplaysWindow.hpp"
+#include "decorations/BeDecoration.hpp"
+#include "settings/DeskbarSettings.hpp"
 #include "settings/SettingsBus.hpp"
 #include "shell/SettingsService.hpp"
+#include "shell/Shell.hpp"
 #include "shell/ShellWidget.hpp"
+#include "shell/deskbar/Deskbar.hpp"
+#include "shell/deskbar/RunningAppWidget.hpp"
 #include "wm/ShellSurface.hpp"
 #include "wm/Window.hpp"
 #include "wm/WindowManager.hpp"
@@ -52,7 +57,12 @@ class DisplaysTest final : public QObject
 {
     Q_OBJECT
 private Q_SLOTS:
-    void initTestCase() { bqs::shell::ShellWidget::disableBackingStoreBlits(); }
+    void initTestCase()
+    {
+        bqs::shell::ShellWidget::disableBackingStoreBlits();
+        // The user's Deskbar pins would add rows to every shell built here.
+        qputenv("BQS_DESKBAR_SETTINGS_FILE", m_pins.filePath(QStringLiteral("deskbar.ini")).toUtf8());
+    }
     void validation();
     void timedRevertAndPersistence();
     void backendFailureRollsBack();
@@ -60,7 +70,10 @@ private Q_SLOTS:
     void hostResizeKeepsOutputsApart();
     void placementFullscreenAndRemoval();
     void settingsControls();
+    void displaysPin();
     void crtcMatchingAndRefresh();
+private:
+    QTemporaryDir m_pins;
 };
 
 void DisplaysTest::validation()
@@ -235,6 +248,38 @@ void DisplaysTest::placementFullscreenAndRemoval()
     surface->fullscreen(false);
     manager.updateForFrame();
     QVERIFY(window->tabRect().intersects(QRect(100, 200, 640, 480)));
+}
+
+/*
+ * A Displays pin needs B.QS's displays to start anything, and they arrive
+ * after the shell is built: the pin appears then, not at the next window.
+ */
+void DisplaysTest::displaysPin()
+{
+    QTemporaryDir temporary;
+    const QByteArray previous = qgetenv("BQS_DESKBAR_SETTINGS_FILE");
+    const auto restore = qScopeGuard([previous] { qputenv("BQS_DESKBAR_SETTINGS_FILE", previous); });
+    qputenv("BQS_DESKBAR_SETTINGS_FILE", temporary.filePath(QStringLiteral("deskbar.ini")).toUtf8());
+    bqs::settings::DeskbarSettings pins;
+    pins.pinned = {QStringLiteral("bqs-display-settings")};
+    QVERIFY(pins.save());
+
+    DisplayManager displays(nullptr, temporary.filePath(QStringLiteral("settings.ini")));
+    displays.setDisplays(twoDisplays());
+    const bqs::deco::Decoration decoration(QGuiApplication::font());
+    bqs::wm::WindowManager windows(&decoration);
+    windows.setOutputSize({1024, 768});
+    bqs::shell::Shell shell(&windows, QStringLiteral("displays-pin-test"));
+    shell.setOutputSize({1024, 768});
+    const auto rows = [&shell] {
+        QStringList ids;
+        for (auto *row : shell.deskbar()->findChildren<bqs::shell::RunningAppWidget *>())
+            ids.append(row->applicationId());
+        return ids;
+    };
+    QVERIFY(rows().isEmpty());
+    shell.setDisplayManager(&displays);
+    QCOMPARE(rows(), QStringList{QStringLiteral("bqs-display-settings")});
 }
 
 /*

@@ -313,6 +313,9 @@ LauncherView::LauncherView(QWidget *parent) : QFrame(parent)
     // on a single click (Plasma's) one click would launch twice. Enter comes
     // through handleKey().
     connect(m_appView, &QListView::clicked, this, &LauncherView::onAppActivated);
+    // A right-click asks for the item's menu - on release, like every B.QS
+    // menu, so the opening click cannot also pick from it.
+    m_appView->viewport()->installEventFilter(this);
     connect(m_categoryView->verticalScrollBar(), &QScrollBar::valueChanged, this, [this] {
         update();
         emit needsUpdate();
@@ -438,6 +441,16 @@ bool LauncherView::handleKey(QKeyEvent *event)
         return true;
     }
 
+    if (event->key() == Qt::Key_Menu || (event->key() == Qt::Key_F10 && event->modifiers() == Qt::ShiftModifier)) {
+        const QModelIndex current = m_appView->currentIndex();
+        const int id = current.isValid() ? current.data(Qt::UserRole).toInt() : -1;
+        if (id >= 0) {
+            const QRect item = m_appView->visualRect(current);
+            emit contextMenuRequested(id, m_appView->viewport()->mapTo(this, item.center()));
+        }
+        return true;
+    }
+
     if (event->key() == Qt::Key_Up || event->key() == Qt::Key_Down
         || event->key() == Qt::Key_PageUp || event->key() == Qt::Key_PageDown) {
         const int count = m_appModel->rowCount();
@@ -554,6 +567,24 @@ void LauncherView::handleMouseRelease(const QPoint &pos)
         emit triggered(-2);
         return;
     }
+}
+
+bool LauncherView::eventFilter(QObject *watched, QEvent *event)
+{
+    if (watched == m_appView->viewport() && event->type() == QEvent::MouseButtonRelease) {
+        auto *mouse = static_cast<QMouseEvent *>(event);
+        if (mouse->button() == Qt::RightButton) {
+            const QPoint position = mouse->position().toPoint();
+            const QModelIndex index = m_appView->indexAt(position);
+            const int id = index.isValid() ? index.data(Qt::UserRole).toInt() : -1;
+            if (id >= 0) {
+                m_appView->setCurrentIndex(index);
+                emit contextMenuRequested(id, m_appView->viewport()->mapTo(this, position));
+            }
+            return true;
+        }
+    }
+    return QFrame::eventFilter(watched, event);
 }
 
 void LauncherView::mouseReleaseEvent(QMouseEvent *event)

@@ -15,7 +15,9 @@ public:
     void setApplicationName(const QString &name);
     void setApplicationIcon(const QIcon &icon);
     void setActive(bool active);
+    //! Zero windows: a pinned application that is not running, with no window list to open.
     void setWindowCount(int count);
+    bool isRunning() const;
 
 Q_SIGNALS:
     void applicationActivated(const QString &applicationId);

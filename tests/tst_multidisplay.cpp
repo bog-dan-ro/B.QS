@@ -141,10 +141,18 @@ class MultiDisplayTest final : public QObject
 {
     Q_OBJECT
 private Q_SLOTS:
+    void initTestCase()
+    {
+        // The user's Deskbar pins would add rows to every shell built here.
+        qputenv("BQS_DESKBAR_SETTINGS_FILE", m_pins.filePath(QStringLiteral("deskbar.ini")).toUtf8());
+    }
     void extendedDesktop();
     void wallpaperOnBothDisplays();
     void kmsKeysReachLauncherSearch();
     void printScreenSavesBothDisplays();
+
+private:
+    QTemporaryDir m_pins;
 };
 
 void MultiDisplayTest::printScreenSavesBothDisplays()

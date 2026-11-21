@@ -1,3 +1,17 @@
+bqs (0.2.11-1) unstable; urgency=medium
+
+  * Add desktop wallpaper, desktop icons and Desktop settings; draw icon labels
+    the way Tracker does; pick a complete icon theme.
+  * Backgrounds and Screen are preferences applications of their own, named
+    Desktop and Displays.
+  * KMS: real keys for the shell so the launcher can be searched; one
+    activation per click; Print Screen saves a screenshot.
+  * Deskbar: pin applications.
+  * BQSStyle: size and frame spin boxes correctly.
+  * Initialize Wayland extensions while their compositor exists.
+
+ -- BogDan Vatra <bogdan@kde.org>  Sat, 21 Nov 2026 12:00:00 +0200
+
 bqs (0.2.10-1) unstable; urgency=medium
 
   * Package accepted fullscreen scanout overhead reductions and preserve matched presentation behavior.

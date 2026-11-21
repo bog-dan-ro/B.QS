@@ -17,6 +17,7 @@
 #include "wm/Window.hpp"
 #include "wm/WindowManager.hpp"
 
+#include <QCoreApplication>
 #include <QDebug>
 #include <utility>
 #include <algorithm>
@@ -247,6 +248,9 @@ void Compositor::initialize()
             this);
 
     m_xdgShell = new QWaylandXdgShell(this);
+    // Now, not from its Polish event: this creates Qt's xdg-dialog global,
+    // whose own Polish event must be queued before the flush below.
+    m_xdgShell->initialize();
     connect(m_xdgShell, &QWaylandXdgShell::toplevelCreated, this, &Compositor::handleToplevelCreated);
     connect(m_xdgShell, &QWaylandXdgShell::popupCreated, this, &Compositor::handlePopupCreated);
 
@@ -294,6 +298,18 @@ void Compositor::initialize()
     m_shell = new shell::Shell(m_windowManager, socketName(), this);
     connect(m_shell, &shell::Shell::damaged, this, &Compositor::renderRequested);
     connect(m_shell, &shell::Shell::quitRequested, this, &Compositor::quitRequested);
+
+    /*
+     * Run the extensions' deferred initialization now, while this compositor
+     * exists. QWaylandCompositorExtension(container) records its container but
+     * takes no QObject parent, and initializes from a Polish event it posts to
+     * itself - Qt's QWaylandXdgShell makes such an extension of its own, the
+     * xdg-dialog global, when it initializes. A compositor destroyed before
+     * those events arrive leaves them queued, and they then append to its
+     * freed extension list. One compositor per process never sees that; a
+     * short test followed by another test crashed.
+     */
+    QCoreApplication::sendPostedEvents(nullptr, QEvent::Polish);
 
     m_initialized = true;
     m_shell->setDisplayManager(m_displayManager);

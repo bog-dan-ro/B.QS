@@ -1,3 +1,12 @@
+bqs (0.2.12-1) unstable; urgency=medium
+
+  * Remove desktop icons; pinned Deskbar applications replace them.
+  * Draw only the exposed part of the desktop image, so dragging a
+    window no longer sends several full-screen quads per frame.
+  * Point Homepage, Vcs-Git and the copyright Source at bog-dan.go.ro.
+
+ -- BogDan Vatra <bogdan@kde.org>  Sat, 21 Nov 2026 17:21:11 +0200
+
 bqs (0.2.11-1) unstable; urgency=medium
 
   * Add desktop wallpaper, desktop icons and Desktop settings; draw icon labels

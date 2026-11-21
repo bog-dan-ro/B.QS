@@ -45,6 +45,7 @@ Package: bqs
 Architecture: any
 Depends: ${shlibs:Depends}, ${misc:Depends}
 Recommends: xwayland,
+            xdg-utils,
             pipewire-pulse | pulseaudio
 Description: BeOS-inspired Wayland compositor and desktop shell
  B.QS is a Wayland server, window manager and desktop shell in one process,

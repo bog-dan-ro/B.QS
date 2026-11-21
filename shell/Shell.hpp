@@ -2,6 +2,7 @@
 
 #include <functional>
 #include <QColor>
+#include <QElapsedTimer>
 #include <QEvent>
 #include <QHash>
 #include <QList>
@@ -25,6 +26,9 @@ namespace shell {
 
 class AudioManagerView;
 class DisplaySettingsView;
+class Desktop;
+class DesktopView;
+class DesktopSettingsView;
 class Deskbar;
 class DBusMenuModel;
 struct MenuItem;
@@ -70,6 +74,10 @@ public:
     bool displaySettingsVisible() const { return m_displaySettingsVisible; }
     bool handleKeyRelease(QKeyEvent *event);
     QColor desktopColor() const;
+    DesktopView *desktopView(const QRect &output);
+    void openDesktopSettings();
+    void closeDesktopSettings();
+    bool desktopSettingsVisible() const { return m_desktopSettingsVisible; }
     //! Pass the XWayland display on to the applications the shell launches.
     void setX11Display(const QString &display);
 
@@ -107,6 +115,7 @@ Q_SIGNALS:
     void quitRequested();
 
 private:
+    bool eventFilter(QObject *watched, QEvent *event) override;
     //! Which corner of the menu the anchor point pins.
     enum class MenuCorner { TopLeft, TopRight };
 
@@ -133,6 +142,9 @@ private:
     void setHoverTarget(QWidget *target);
     void reloadMenu();
     void prepareLauncher();
+    void openDesktopMenu(const QPoint &position);
+    void showDesktop();
+    void openUrl(const QUrl &url);
 
     wm::WindowManager *m_windowManager = nullptr;
     Session *m_session = nullptr;
@@ -145,6 +157,16 @@ private:
     platform::DisplayManager *m_displayManager = nullptr;
     DisplaySettingsView *m_displaySettings = nullptr;
     bool m_displaySettingsVisible = false;
+    Desktop *m_desktop = nullptr;
+    DesktopView *m_desktopView = nullptr;
+    QHash<QPoint, DesktopView *> m_backdrops;
+    DesktopSettingsView *m_desktopSettings = nullptr;
+    bool m_desktopSettingsVisible = false;
+    bool m_desktopFocused = false;
+    QRect m_desktopSettingsGeometry;
+    QPoint m_desktopDragOffset;
+    QList<QPointer<wm::Window>> m_hiddenWindows;
+    QPointer<wm::Window> m_desktopPreviousActive;
     QRect m_displaySettingsGeometry;
     QRect m_outputGeometry;
 
@@ -171,6 +193,10 @@ private:
     QRegion m_damage;
     QPoint m_pointerPosition;
     QPointer<QWidget> m_pointerTarget;
+    QPointer<QWidget> m_lastClickTarget;
+    QElapsedTimer m_clickTimer;
+    QPoint m_lastClickPosition;
+    Qt::MouseButton m_lastClickButton = Qt::NoButton;
     QPointer<QWidget> m_keyboardTarget;
     ShellWidget *m_pointerLayer = nullptr;
     ShellWidget *m_hoverLayer = nullptr;

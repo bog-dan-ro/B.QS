@@ -3,6 +3,7 @@
 #include <QObject>
 #include <QProcessEnvironment>
 #include <QString>
+#include <QUrl>
 
 #include "shell/applications/ApplicationEntry.hpp"
 
@@ -31,7 +32,7 @@ public:
     const QProcessEnvironment &environment() const;
     ApplicationRegistry *applicationRegistry() const;
 
-    void launch(const ApplicationEntry &application);
+    void launch(const ApplicationEntry &application, const QList<QUrl> &urls = {});
 
     //! Tell launched clients about the X display, once XWayland has one.
     void setX11Display(const QString &display);

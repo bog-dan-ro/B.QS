@@ -2,6 +2,8 @@
 #include "compositor/SurfaceView.hpp"
 #include "platform/backend/NestedWindow.hpp"
 #include "shell/Shell.hpp"
+#include "shell/Desktop.hpp"
+#include "shell/DesktopSettingsView.hpp"
 #include "shell/MenuView.hpp"
 #include "shell/ShellWidget.hpp"
 #include "wm/Window.hpp"
@@ -17,9 +19,13 @@
 #include <QJsonObject>
 #include <QLineEdit>
 #include <QListView>
+#include <QListWidget>
 #include <QProcess>
 #include <QScreen>
 #include <QScopeGuard>
+#include <QButtonGroup>
+#include <QAbstractButton>
+#include <QPushButton>
 #include <QSocketNotifier>
 #include <QSurfaceFormat>
 #include <QTemporaryDir>
@@ -135,7 +141,203 @@ class MultiDisplayTest final : public QObject
     Q_OBJECT
 private Q_SLOTS:
     void extendedDesktop();
+    void wallpaperOnBothDisplays();
+    void desktopMouseWorkflow();
 };
+
+void MultiDisplayTest::desktopMouseWorkflow()
+{
+    QTemporaryDir temporary;
+    const auto oldSettings = qgetenv("BQS_DESKTOP_SETTINGS_FILE");
+    const auto oldDirectory = qgetenv("BQS_DESKTOP_DIRECTORY");
+    qputenv("BQS_DESKTOP_SETTINGS_FILE", temporary.filePath("desktop.ini").toUtf8());
+    qputenv("BQS_DESKTOP_DIRECTORY", temporary.filePath("Desktop").toUtf8());
+    const auto restore = qScopeGuard([=] {
+        if (oldSettings.isNull()) qunsetenv("BQS_DESKTOP_SETTINGS_FILE");
+        else qputenv("BQS_DESKTOP_SETTINGS_FILE", oldSettings);
+        if (oldDirectory.isNull()) qunsetenv("BQS_DESKTOP_DIRECTORY");
+        else qputenv("BQS_DESKTOP_DIRECTORY", oldDirectory);
+    });
+    QVERIFY(QDir().mkpath(temporary.filePath("Desktop/Folder")));
+    QFile document(temporary.filePath("Desktop/notes.txt"));
+    QVERIFY(document.open(QIODevice::WriteOnly));
+    document.write("Desktop workflow fixture\n");
+    document.close();
+    const auto folder = temporary.filePath(QString::fromUtf8("Poze și imagini"));
+    QVERIFY(QDir().mkpath(folder));
+    QImage wallpaper(16, 16, QImage::Format_RGBA8888);
+    wallpaper.fill(QColor("#c03020"));
+    const auto image = QDir(folder).filePath("wallpaper.png");
+    QVERIFY(wallpaper.save(image));
+
+    bqs::Compositor compositor;
+    compositor.setSocketName(QStringLiteral("bqs-desktop-flow-%1").arg(QCoreApplication::applicationPid()).toUtf8());
+    bqs::NestedWindow window(&compositor, QStringLiteral("Desktop-flow"));
+    const QWaylandOutputMode mode({1024, 768}, 60000);
+    window.resize(mode.size());
+    compositor.addOutput({{QStringLiteral("Desktop-flow"), mode, {}, 96, true, true},
+                          QStringLiteral("Desktop input test"), {}, {mode}, true}, &window);
+    QImage frame;
+    connect(&window, &bqs::NestedWindow::frameRendered, this, [&] { frame = readCurrentFrame(); });
+    window.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&window));
+    auto *shell = compositor.findChild<bqs::shell::Shell *>();
+    QVERIFY(shell);
+    shell->openDesktopSettings();
+    bqs::shell::DesktopSettingsView *view = nullptr;
+    for (const auto &layer : shell->layers()) {
+        if (auto *settings = qobject_cast<bqs::shell::DesktopSettingsView *>(layer.widget)) view = settings;
+    }
+    QVERIFY(view);
+    QCoreApplication::processEvents();
+    const auto position = [shell, view](QWidget *widget, QPoint local) {
+        for (const auto &layer : shell->layers()) {
+            if (layer.widget == view) return layer.geometry.topLeft() + widget->mapTo(view, local);
+        }
+        return QPoint(-10000, -10000);
+    };
+    const auto click = [&](QWidget *widget) {
+        QTest::mouseClick(&window, Qt::LeftButton, Qt::NoModifier, position(widget, widget->rect().center()));
+    };
+    view->findChild<QLineEdit *>(QStringLiteral("desktopImage"))->setText(temporary.filePath("seed.png"));
+    click(view->findChild<QButtonGroup *>(QStringLiteral("desktopImageMode"))->button(1));
+    QPushButton *browse = nullptr;
+    for (auto *button : view->findChildren<QPushButton *>()) {
+        if (button->text().contains(QStringLiteral("Browse"))) browse = button;
+    }
+    QVERIFY(browse);
+    click(browse);
+    QCoreApplication::processEvents();
+    auto *picker = view->findChild<QWidget *>(QStringLiteral("wallpaperChooser"));
+    QVERIFY(picker);
+    auto *files = picker->findChild<QListWidget *>();
+    auto *path = picker->findChild<QLineEdit *>();
+    const auto rows = files->findItems(QFileInfo(folder).fileName() + QLatin1Char('/'), Qt::MatchExactly);
+    QCOMPARE(rows.size(), 1);
+    const auto folderPoint = position(files->viewport(), files->visualItemRect(rows[0]).center());
+    // Use QPA events through the real NestedWindow and Compositor, not widget slots.
+    QTest::mouseDClick(&window, Qt::LeftButton, Qt::NoModifier, folderPoint, 10);
+    QCOMPARE(path->text(), folder);
+    const auto artifacts = qEnvironmentVariable("BQS_TEST_ARTIFACTS");
+    if (!artifacts.isEmpty()) {
+        QTest::qWait(50);
+        QVERIFY(frame.save(artifacts + QStringLiteral("/desktop-chooser.png")));
+    }
+    const auto images = files->findItems(QStringLiteral("wallpaper.png"), Qt::MatchExactly);
+    QCOMPARE(images.size(), 1);
+    QTest::mouseClick(&window, Qt::LeftButton, Qt::NoModifier,
+                     position(files->viewport(), files->visualItemRect(images[0]).center()));
+    QPushButton *open = nullptr;
+    for (auto *button : picker->findChildren<QPushButton *>()) {
+        if (button->text() == QStringLiteral("Open")) open = button;
+    }
+    QVERIFY(open);
+    click(open);
+    QCOMPARE(view->findChild<QLineEdit *>(QStringLiteral("desktopImage"))->text(), image);
+    click(view->findChild<QPushButton *>(QStringLiteral("applyDesktop")));
+    QCOMPARE(shell->findChild<bqs::shell::Desktop *>()->options().image, image);
+    auto *title = view->findChild<QWidget *>(QStringLiteral("desktopTitleBar"));
+    QVERIFY(title);
+    const auto start = position(title, title->rect().center());
+    const auto before = shell->layers().last().geometry.topLeft();
+    QTest::mousePress(&window, Qt::LeftButton, Qt::NoModifier, start);
+    QTest::mouseMove(&window, start + QPoint(30, 20));
+    QTest::mouseRelease(&window, Qt::LeftButton, Qt::NoModifier, start + QPoint(30, 20));
+    QCOMPARE(shell->layers().last().geometry.topLeft(), before + QPoint(30, 20));
+    click(view->findChild<QPushButton *>(QStringLiteral("closeDesktopTitleBar")));
+    QVERIFY(!shell->desktopSettingsVisible());
+    QTRY_COMPARE(frame.pixelColor(900, 700), QColor("#c03020"));
+    if (!artifacts.isEmpty()) QVERIFY(frame.save(artifacts + QStringLiteral("/desktop-result.png")));
+}
+
+void MultiDisplayTest::wallpaperOnBothDisplays()
+{
+    QTemporaryDir temporary;
+    const QByteArray oldSettings = qgetenv("BQS_DESKTOP_SETTINGS_FILE");
+    const QByteArray oldDirectory = qgetenv("BQS_DESKTOP_DIRECTORY");
+    qputenv("BQS_DESKTOP_SETTINGS_FILE", temporary.filePath("desktop.ini").toUtf8());
+    qputenv("BQS_DESKTOP_DIRECTORY", temporary.filePath("Desktop").toUtf8());
+    const auto restore = qScopeGuard([oldSettings, oldDirectory] {
+        if (oldSettings.isNull())
+            qunsetenv("BQS_DESKTOP_SETTINGS_FILE");
+        else
+            qputenv("BQS_DESKTOP_SETTINGS_FILE", oldSettings);
+        if (oldDirectory.isNull())
+            qunsetenv("BQS_DESKTOP_DIRECTORY");
+        else
+            qputenv("BQS_DESKTOP_DIRECTORY", oldDirectory);
+    });
+    bqs::Compositor compositor;
+    compositor.setSocketName(QStringLiteral("bqs-wallpaper-%1").arg(QCoreApplication::applicationPid()).toUtf8());
+    bqs::NestedWindow left(&compositor, QStringLiteral("Wallpaper-1"));
+    bqs::NestedWindow right(&compositor, QStringLiteral("Wallpaper-2"));
+    const QWaylandOutputMode mode({640, 480}, 60000);
+    for (int i = 0; i < 2; ++i) {
+        auto *window = i == 0 ? &left : &right;
+        window->resize(mode.size());
+        compositor.addOutput({{QStringLiteral("Wallpaper-%1").arg(i + 1), mode, {i * 640, 0}, 96, true, i == 0},
+                              QStringLiteral("Wallpaper test"), {}, {mode}, true}, window);
+    }
+    QImage leftFrame, rightFrame;
+    connect(&left, &bqs::NestedWindow::frameRendered, this, [&] { leftFrame = readCurrentFrame(); });
+    connect(&right, &bqs::NestedWindow::frameRendered, this, [&] { rightFrame = readCurrentFrame(); });
+    left.show();
+    right.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&left));
+    QVERIFY(QTest::qWaitForWindowExposed(&right));
+    QImage wallpaper(4, 2, QImage::Format_RGBA8888);
+    wallpaper.fill(QColor("#c03020"));
+    QVERIFY(wallpaper.save(temporary.filePath("wallpaper.png")));
+    auto *shell = compositor.findChild<bqs::shell::Shell *>();
+    QVERIFY(shell);
+    shell->handleDesktopPress({400, 400}, Qt::RightButton);
+    shell->handlePointerRelease({400, 400}, Qt::RightButton);
+    QKeyEvent down(QEvent::KeyPress, Qt::Key_Down, Qt::NoModifier);
+    QKeyEvent enter(QEvent::KeyPress, Qt::Key_Return, Qt::NoModifier);
+    QVERIFY(shell->handleKeyPress(&down));
+    QVERIFY(shell->handleKeyPress(&enter));
+    bqs::shell::MenuView *menu = nullptr;
+    for (const auto &layer : shell->layers()) {
+        if (auto *candidate = qobject_cast<bqs::shell::MenuView *>(layer.widget))
+            menu = candidate;
+    }
+    QVERIFY(menu);
+    auto *search = menu->findChild<QLineEdit *>(QStringLiteral("searchEdit"));
+    auto *applications = menu->findChild<QListView *>(QStringLiteral("appView"));
+    search->setText(QStringLiteral("Desktop"));
+    const auto desktopAction = [applications] {
+        for (int row = 0; row < applications->model()->rowCount(); ++row) {
+            const auto index = applications->model()->index(row, 0);
+            if (index.data().toString() == QLatin1String("Desktop"))
+                return index;
+        }
+        return QModelIndex();
+    };
+    QTRY_VERIFY(desktopAction().isValid());
+    QTest::mouseClick(applications->viewport(), Qt::LeftButton, Qt::NoModifier,
+                     applications->visualRect(desktopAction()).center());
+    QWidget *settings = nullptr;
+    for (const auto &layer : shell->layers()) {
+        if (layer.widget->objectName() == QLatin1String("desktopSettings"))
+            settings = layer.widget;
+    }
+    QVERIFY(settings);
+    settings->findChild<QLineEdit *>(QStringLiteral("desktopImage"))->setText(temporary.filePath("wallpaper.png"));
+    auto *modes = settings->findChild<QButtonGroup *>(QStringLiteral("desktopImageMode"));
+    modes->button(1)->setChecked(true);
+    settings->findChild<QPushButton *>(QStringLiteral("applyDesktop"))->click();
+    shell->closeDesktopSettings();
+    // Both outputs must repaint even when the secondary had no backdrop yet.
+    QTRY_COMPARE(leftFrame.pixelColor(200, 300), QColor("#c03020"));
+    // The unused column below the Deskbar belongs to the desktop too.
+    QTRY_COMPARE(leftFrame.pixelColor(600, 300), QColor("#c03020"));
+    QTRY_COMPARE(rightFrame.pixelColor(200, 300), QColor("#c03020"));
+    const QString artifacts = qEnvironmentVariable("BQS_TEST_ARTIFACTS");
+    if (!artifacts.isEmpty()) {
+        leftFrame.save(artifacts + QStringLiteral("/wallpaper-primary.png"));
+        rightFrame.save(artifacts + QStringLiteral("/wallpaper-secondary.png"));
+    }
+}
 
 void MultiDisplayTest::extendedDesktop()
 {
@@ -223,6 +425,11 @@ void MultiDisplayTest::extendedDesktop()
             menu = candidate;
     }
     QVERIFY(menu);
+    // The desktop context menu opens the application launcher on request.
+    QKeyEvent down(QEvent::KeyPress, Qt::Key_Down, Qt::NoModifier);
+    QKeyEvent enter(QEvent::KeyPress, Qt::Key_Return, Qt::NoModifier);
+    QVERIFY(shell->handleKeyPress(&down));
+    QVERIFY(shell->handleKeyPress(&enter));
     auto *search = menu->findChild<QLineEdit *>(QStringLiteral("searchEdit"));
     auto *applications = menu->findChild<QListView *>(QStringLiteral("appView"));
     QVERIFY(search && applications);

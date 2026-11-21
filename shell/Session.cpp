@@ -79,9 +79,9 @@ ApplicationRegistry *Session::applicationRegistry() const
     return m_applicationRegistry;
 }
 
-void Session::launch(const ApplicationEntry &application)
+void Session::launch(const ApplicationEntry &application, const QList<QUrl> &urls)
 {
-    m_applicationLauncher->launch(application);
+    m_applicationLauncher->launch(application, urls);
 }
 
 void Session::setX11Display(const QString &display)

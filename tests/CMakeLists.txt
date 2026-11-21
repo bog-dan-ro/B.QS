@@ -1,3 +1,16 @@
+qt_add_executable(tst_desktop
+    tst_desktop.cpp
+)
+target_link_libraries(tst_desktop
+    PRIVATE
+        BQS::Shell
+        Qt6::Test
+)
+add_test(NAME desktop COMMAND dbus-run-session -- $<TARGET_FILE:tst_desktop>)
+set_tests_properties(desktop PROPERTIES
+    ENVIRONMENT "QT_QPA_PLATFORM=offscreen"
+)
+
 qt_add_executable(tst_shellservices
     tst_shellservices.cpp
 )

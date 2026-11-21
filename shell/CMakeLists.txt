@@ -1,4 +1,8 @@
 qt_add_library(bqs_shell STATIC
+    Desktop.cpp
+    Desktop.hpp
+    DesktopSettingsView.cpp
+    DesktopSettingsView.hpp
     MenuView.cpp
     MenuView.hpp
     Session.cpp

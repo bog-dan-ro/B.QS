@@ -12,6 +12,7 @@
 #include "platform/XWaylandServer.hpp"
 #include "renderer/Gl13Renderer.hpp"
 #include "shell/Shell.hpp"
+#include "shell/Desktop.hpp"
 #include "shell/ShellWidget.hpp"
 #include "wm/Window.hpp"
 #include "wm/WindowManager.hpp"
@@ -485,14 +486,15 @@ void Compositor::renderFrame(Gl13Renderer *renderer, const QString &id)
      * the frame at the top left with the desktop and the Deskbar around it.
      */
     wm::Window *exclusive = nullptr;
+    const bool settingsVisible = m_shell->displaySettingsVisible() || m_shell->desktopSettingsVisible();
     for (auto it = windows.crbegin(); it != windows.crend(); ++it) {
         wm::Window *window = *it;
         if (!window->view()->hasContent() || !window->frameRect().intersects(outputRect))
             continue;
-        if (!m_shell->displaySettingsVisible() && window->isFullscreen() && viewIsOpaque(window->view())
+        if (!settingsVisible && window->isFullscreen() && viewIsOpaque(window->view())
             && window->clientRect().contains(outputRect)) {
             exclusive = window;
-        } else if (!m_shell->displaySettingsVisible() && window->isFullscreen() && !m_exclusiveRefused) {
+        } else if (!settingsVisible && window->isFullscreen() && !m_exclusiveRefused) {
             // A fullscreen window that does NOT get the output is the case
             // worth explaining: from outside it looks identical to one that
             // was never asked to go fullscreen at all.
@@ -712,6 +714,20 @@ void Compositor::renderFrame(Gl13Renderer *renderer, const QString &id)
         if (output)
             output->sendFrameCallbacks();
         return;
+    }
+
+    // Wallpaper and icons live below clients. Only exposed, damaged pixels may
+    // sample the cached image; the exclusive fullscreen path returned above.
+    const QRegion desktopDamage = (repaint & outputRect) - covered;
+    if (!desktopDamage.isEmpty()) {
+        if (auto *desktop = m_shell->desktopView(outputRect)) {
+            const QImage &image = desktop->backingImage(devicePixelRatio);
+            for (const QRect &rect : desktopDamage) {
+                renderer->setClip(rect);
+                renderer->drawImage(desktop, image, desktop->revision(), outputRect, desktop->revisionDamage());
+            }
+            renderer->clearClip();
+        }
     }
 
     for (wm::Window *window : std::as_const(visible)) {

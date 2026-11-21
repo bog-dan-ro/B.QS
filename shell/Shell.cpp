@@ -1,5 +1,7 @@
 #include "shell/Shell.hpp"
 #include "shell/DisplaySettingsView.hpp"
+#include "shell/Desktop.hpp"
+#include "shell/DesktopSettingsView.hpp"
 
 #include "decorations/BeLook.hpp"
 #include "shell/MenuView.hpp"
@@ -22,9 +24,13 @@
 #include "wm/WindowManager.hpp"
 
 #include <QCoreApplication>
+#include <QApplication>
+#include <QDir>
 #include <QKeyEvent>
 #include <QMouseEvent>
+#include <QResizeEvent>
 #include <QTimer>
+#include <QUrl>
 #include <limits>
 
 namespace bqs::shell {
@@ -36,6 +42,7 @@ constexpr int kDisplaysItemId = std::numeric_limits<int>::max();
 constexpr int kShowAllWindowsItemId = -3;
 constexpr int kHideAllWindowsItemId = -4;
 constexpr int kCloseApplicationItemId = -5;
+constexpr int kDesktopItemId = std::numeric_limits<int>::max() - 1;
 
 } // namespace
 
@@ -43,9 +50,27 @@ Shell::Shell(wm::WindowManager *windowManager, const QString &waylandSocket, QOb
     : QObject(parent), m_windowManager(windowManager)
 {
     m_session = new Session(waylandSocket, this);
+    m_desktop = new Desktop({}, {}, this);
+    m_desktopView = new DesktopView(m_desktop, true);
+    m_desktopView->show();
+    connect(this, &QObject::destroyed, m_desktopView, &QObject::deleteLater);
+    connect(m_desktopView, &ShellWidget::damaged, this, [this](const QRegion &region) {
+        addDamage(region.translated(m_outputGeometry.topLeft()));
+    });
+    connect(m_desktop, &Desktop::changed, this, [this] {
+        addDamage(m_displayManager ? m_displayManager->desktopGeometry() : m_outputGeometry);
+    });
+    connect(m_desktopView, &DesktopView::activated, this, [this](const QUrl &url, const std::optional<ApplicationEntry> &application) {
+        m_desktopFocused = false;
+        if (application)
+            m_session->launch(*application);
+        else
+            openUrl(url);
+    });
     m_statusNotifierManager = new StatusNotifierManager(this);
 
     m_deskbar = new Deskbar(m_statusNotifierManager);
+    m_deskbar->installEventFilter(this);
     m_deskbar->show();
     m_menu = new MenuView;
     m_toolTip = new ToolTipView;
@@ -127,6 +152,10 @@ Shell::Shell(wm::WindowManager *windowManager, const QString &waylandSocket, QOb
     connect(m_menu, &MenuView::triggered, this, &Shell::activateMenuItem);
     connect(m_menu, &MenuView::dismissed, this, &Shell::closeMenu);
     connect(m_windowManager, &wm::WindowManager::windowListChanged, this, &Shell::syncWindowList);
+    connect(m_windowManager, &wm::WindowManager::activeWindowChanged, this, [this](wm::Window *window) {
+        if (window)
+            m_desktopFocused = false;
+    });
     connect(m_windowManager, &wm::WindowManager::fullscreenChanged, this, [this](bool hasFullscreen) {
         m_deskbar->setPaused(hasFullscreen);
     });
@@ -158,6 +187,18 @@ void Shell::setOutputSize(const QSize &size)
     setOutputGeometry(QRect(QPoint(), size));
 }
 
+bool Shell::eventFilter(QObject *watched, QEvent *event)
+{
+    if (watched == m_deskbar && event->type() == QEvent::LayoutRequest)
+        relayout();
+    if (watched == m_deskbar && event->type() == QEvent::Resize && !m_outputSize.isEmpty()) {
+        const QRect previous = m_deskbarGeometry;
+        m_deskbarGeometry.setSize(static_cast<QResizeEvent *>(event)->size());
+        addDamage(QRegion(previous) | m_deskbarGeometry);
+    }
+    return QObject::eventFilter(watched, event);
+}
+
 void Shell::setOutputGeometry(const QRect &geometry)
 {
     if (m_outputGeometry == geometry)
@@ -171,6 +212,7 @@ void Shell::setOutputGeometry(const QRect &geometry)
 void Shell::setDisplayManager(platform::DisplayManager *manager)
 {
     m_displayManager = manager;
+    connect(manager, &platform::DisplayManager::changed, this, &Shell::relayout);
     m_displaySettings = new DisplaySettingsView(manager);
     m_displaySettings->hide();
     connect(this, &QObject::destroyed, m_displaySettings, &QObject::deleteLater);
@@ -187,6 +229,7 @@ void Shell::openDisplaySettings()
     if (!m_displaySettings)
         return;
     closeMenu();
+    closeDesktopSettings();
     closeAudioManager();
     closeNotificationManager();
     hideToolTip();
@@ -217,7 +260,137 @@ void Shell::closeDisplaySettings()
 
 QColor Shell::desktopColor() const
 {
-    return look::desktop();
+    return m_desktop->options().color;
+}
+
+DesktopView *Shell::desktopView(const QRect &output)
+{
+    if (output == m_outputGeometry)
+        return m_desktop->options().icons || !m_desktop->wallpaper().isNull() ? m_desktopView : nullptr;
+    if (m_desktop->wallpaper().isNull())
+        return nullptr;
+    return m_backdrops.value(output.topLeft());
+}
+
+void Shell::openDesktopSettings()
+{
+    closeDisplaySettings();
+    if (m_displaySettingsVisible)
+        return;
+    closeMenu();
+    closeAudioManager();
+    closeNotificationManager();
+    hideToolTip();
+    if (!m_desktopSettings) {
+        m_desktopSettings = new DesktopSettingsView(m_desktop, m_session);
+        connect(this, &QObject::destroyed, m_desktopSettings, &QObject::deleteLater);
+        connect(m_desktopSettings, &DesktopSettingsView::closeRequested, this, &Shell::closeDesktopSettings);
+        connect(m_desktopSettings, &DesktopSettingsView::dragStarted, this, [this](const QPoint &position) {
+            m_desktopDragOffset = position - m_desktopSettingsGeometry.topLeft();
+        });
+        connect(m_desktopSettings, &DesktopSettingsView::dragMoved, this, [this](const QPoint &position) {
+            const QRect previous = m_desktopSettingsGeometry;
+            QRect bounds = m_windowManager->outputGeometryAt(position);
+            if (bounds.isEmpty()) bounds = m_outputGeometry;
+            QPoint topLeft = position - m_desktopDragOffset;
+            topLeft.setX(qBound(bounds.left(), topLeft.x(), qMax(bounds.left(), bounds.right() + 1 - previous.width())));
+            topLeft.setY(qBound(bounds.top(), topLeft.y(), qMax(bounds.top(), bounds.bottom() + 1 - previous.height())));
+            m_desktopSettingsGeometry.moveTopLeft(topLeft);
+            addDamage(QRegion(previous) | m_desktopSettingsGeometry);
+        });
+        connect(m_desktopSettings, &ShellWidget::damaged, this, [this](const QRegion &region) {
+            if (m_desktopSettingsVisible)
+                addDamage(region.translated(m_desktopSettingsGeometry.topLeft()));
+        });
+    }
+    m_desktopSettings->refresh();
+    m_desktopSettingsGeometry = QRect();
+    m_desktopSettingsVisible = true;
+    m_desktopSettings->show();
+    relayout();
+    m_desktopSettings->setFocus();
+}
+
+void Shell::closeDesktopSettings()
+{
+    if (!m_desktopSettingsVisible)
+        return;
+    m_desktopSettingsVisible = false;
+    m_desktopSettings->hide();
+    m_keyboardTarget = nullptr;
+    m_pointerTarget = nullptr;
+    m_pointerLayer = nullptr;
+    addDamage(m_desktopSettingsGeometry);
+}
+
+void Shell::openUrl(const QUrl &url)
+{
+    ApplicationEntry opener;
+    opener.id = QStringLiteral("bqs-open");
+    opener.name = tr("Open file");
+    opener.exec = QStringLiteral("xdg-open %u");
+    // Reuse the session's argument expansion and environment; no shell quoting.
+    m_session->launch(opener, {url});
+}
+
+void Shell::showDesktop()
+{
+    closeMenu();
+    if (!m_hiddenWindows.isEmpty()) {
+        const auto windows = std::exchange(m_hiddenWindows, {});
+        const auto active = m_desktopPreviousActive;
+        for (const auto &window : windows) {
+            if (window && m_windowManager->windowsInCreationOrder().contains(window))
+                m_windowManager->setMinimized(window, false);
+        }
+        if (active && m_windowManager->windowsInCreationOrder().contains(active))
+            m_windowManager->activate(active);
+        m_desktopFocused = false;
+        return;
+    }
+    m_desktopPreviousActive = m_windowManager->activeWindow();
+    for (auto *window : m_windowManager->windowsInCreationOrder()) {
+        if (!window->isMinimized())
+            m_hiddenWindows.append(window);
+    }
+    for (const auto &window : std::as_const(m_hiddenWindows)) {
+        if (window)
+            m_windowManager->setMinimized(window, true);
+    }
+    m_desktopFocused = true;
+}
+
+void Shell::openDesktopMenu(const QPoint &position)
+{
+    const QList<MenuItem> items = {
+        MenuItem::action(tr("Applications…"), 0),
+        MenuItem::action(tr("Desktop settings…"), 1),
+        MenuItem::action(tr("Open Desktop folder"), 2),
+        MenuItem::action(tr("Open Home"), 3),
+        MenuItem::action(tr("Terminal"), 4),
+        MenuItem::divider(),
+        MenuItem::action(m_hiddenWindows.isEmpty() ? tr("Show Desktop    Super+D") : tr("Restore windows    Super+D"), 5)
+    };
+    openCustomMenu(items, position, [this, position](int id) {
+        switch (id) {
+        case 0: openMenu(position, MenuCorner::TopLeft); break;
+        case 1: openDesktopSettings(); break;
+        case 2:
+            QDir().mkpath(m_desktop->directory());
+            openUrl(QUrl::fromLocalFile(m_desktop->directory()));
+            break;
+        case 3: openUrl(QUrl::fromLocalFile(QDir::homePath())); break;
+        case 4: {
+            ApplicationEntry terminal;
+            terminal.id = QStringLiteral("bqs-terminal");
+            terminal.name = tr("Terminal");
+            terminal.exec = QStringLiteral("x-terminal-emulator");
+            m_session->launch(terminal);
+            break;
+        }
+        case 5: showDesktop(); break;
+        }
+    });
 }
 
 void Shell::setX11Display(const QString &display)
@@ -238,6 +411,8 @@ QList<Shell::Layer> Shell::layers() const
         result.append({ m_notificationManager, m_notificationManagerGeometry });
     if (m_displaySettingsVisible)
         result.append({m_displaySettings, m_displaySettingsGeometry});
+    if (m_desktopSettingsVisible)
+        result.append({m_desktopSettings, m_desktopSettingsGeometry});
     if (m_toolTipVisible)
         result.append({ m_toolTip, m_toolTipGeometry, true, false });
     return result;
@@ -245,6 +420,8 @@ QList<Shell::Layer> Shell::layers() const
 
 bool Shell::handlePointerPress(const QPoint &position, Qt::MouseButton button)
 {
+    const auto previousClickTarget = std::exchange(m_lastClickTarget, {});
+    m_desktopFocused = false;
     m_pointerPosition = position;
     m_keyboardTarget = nullptr;
     hideStatusToolTip();
@@ -252,6 +429,8 @@ bool Shell::handlePointerPress(const QPoint &position, Qt::MouseButton button)
     ShellWidget *layer = layerAt(position, &local);
 
     if (m_displaySettingsVisible && layer != m_displaySettings)
+        return true;
+    if (m_desktopSettingsVisible && layer != m_desktopSettings)
         return true;
 
     if (m_menuVisible && layer != m_menu) {
@@ -276,9 +455,27 @@ bool Shell::handlePointerPress(const QPoint &position, Qt::MouseButton button)
     QWidget *child = layer->childAt(local);
     m_pointerTarget = child ? child : static_cast<QWidget *>(layer);
     m_keyboardTarget = m_pointerTarget;
-    if (m_displaySettingsVisible && layer == m_displaySettings && m_pointerTarget->focusPolicy() != Qt::NoFocus)
-        m_pointerTarget->setFocus(Qt::MouseFocusReason);
-    deliverMouse(m_pointerTarget, QEvent::MouseButtonPress, m_pointerTarget->mapFrom(layer, local), position, button,
+    if (layer == m_displaySettings || layer == m_desktopSettings) {
+        QWidget *focus = m_pointerTarget;
+        while (focus != layer && focus->focusPolicy() == Qt::NoFocus)
+            focus = focus->parentWidget();
+        if (focus->focusPolicy() != Qt::NoFocus)
+            focus->setFocus(Qt::MouseFocusReason);
+    }
+    const bool doubleClick = button == Qt::LeftButton && previousClickTarget == m_pointerTarget
+        && m_lastClickButton == button && m_clickTimer.isValid()
+        && m_clickTimer.elapsed() <= QApplication::doubleClickInterval()
+        && (position - m_lastClickPosition).manhattanLength() <= QApplication::startDragDistance();
+    if (doubleClick) {
+        m_clickTimer.invalidate();
+    } else {
+        m_lastClickTarget = m_pointerTarget;
+        m_lastClickPosition = position;
+        m_lastClickButton = button;
+        m_clickTimer.start();
+    }
+    deliverMouse(m_pointerTarget, doubleClick ? QEvent::MouseButtonDblClick : QEvent::MouseButtonPress,
+                 m_pointerTarget->mapFrom(layer, local), position, button,
                  button);
     return true;
 }
@@ -300,6 +497,7 @@ bool Shell::handlePointerMove(const QPoint &position)
     // it MUST receive the drag move events.
     if (m_pointerTarget && m_pointerLayer) {
         const QRect layerGeom = (m_pointerLayer == m_displaySettings) ? m_displaySettingsGeometry
+                              : (m_pointerLayer == m_desktopSettings) ? m_desktopSettingsGeometry
                               : (m_pointerLayer == m_notificationManager) ? m_notificationManagerGeometry
                               : (m_pointerLayer == m_menu) ? m_menuGeometry
                               : (m_pointerLayer == m_audioManager) ? m_audioManagerGeometry
@@ -334,7 +532,7 @@ bool Shell::handlePointerRelease(const QPoint &position, Qt::MouseButton button)
     if (m_desktopMenuPending) {
         m_desktopMenuPending = false;
         if (button == Qt::RightButton) {
-            openMenu(position, MenuCorner::TopLeft);
+            openDesktopMenu(position);
             return true;
         }
     }
@@ -349,6 +547,7 @@ bool Shell::handlePointerRelease(const QPoint &position, Qt::MouseButton button)
         m_pointerLayer = nullptr;
 
         const QRect layerGeometry = (pointerLayer == m_displaySettings) ? m_displaySettingsGeometry
+                                  : (pointerLayer == m_desktopSettings) ? m_desktopSettingsGeometry
                                   : (pointerLayer == m_menu) ? m_menuGeometry
                                   : (pointerLayer == m_audioManager) ? m_audioManagerGeometry
                                   : (pointerLayer == m_notificationManager) ? m_notificationManagerGeometry
@@ -394,8 +593,8 @@ bool Shell::handleMouseWheel(const QPoint &angleDelta)
 
 bool Shell::handleDesktopPress(const QPoint &position, Qt::MouseButton button)
 {
-    Q_UNUSED(position);
     m_keyboardTarget = nullptr;
+    m_desktopFocused = true;
 
     if (m_menuVisible) {
         closeMenu();
@@ -410,6 +609,10 @@ bool Shell::handleDesktopPress(const QPoint &position, Qt::MouseButton button)
         return true;
     }
 
+    if (button == Qt::LeftButton) {
+        m_desktopView->press(position - m_outputGeometry.topLeft());
+        return true;
+    }
     if (button != Qt::RightButton)
         return false;
 
@@ -419,6 +622,15 @@ bool Shell::handleDesktopPress(const QPoint &position, Qt::MouseButton button)
 
 bool Shell::handleKeyPress(QKeyEvent *event)
 {
+    if (m_desktopSettingsVisible) {
+        if (event->key() == Qt::Key_Escape)
+            m_desktopSettings->escape();
+        else {
+            QWidget *target = m_desktopSettings->focusWidget();
+            QCoreApplication::sendEvent(target ? target : m_desktopSettings, event);
+        }
+        return true;
+    }
     if (m_displaySettingsVisible) {
         if (event->key() == Qt::Key_Escape) {
             closeDisplaySettings();
@@ -430,6 +642,19 @@ bool Shell::handleKeyPress(QKeyEvent *event)
     }
     if (m_menuVisible)
         return m_menu->handleKey(event);
+    if (event->key() == Qt::Key_D && event->modifiers() == Qt::MetaModifier) {
+        if (!event->isAutoRepeat())
+            showDesktop();
+        return true;
+    }
+    if (m_desktopFocused && !m_audioManagerVisible && !m_notificationManagerVisible) {
+        if (event->key() == Qt::Key_Menu || (event->key() == Qt::Key_F10 && event->modifiers() == Qt::ShiftModifier)) {
+            openDesktopMenu(m_outputGeometry.topLeft() + QPoint(20, 20));
+            return true;
+        }
+        if (m_desktopView->handleKey(event))
+            return true;
+    }
     if (event->key() == Qt::Key_Menu
         || (event->key() == Qt::Key_F10 && event->modifiers() == Qt::ShiftModifier)) {
         // Only a Deskbar row that received input owns this shortcut; client
@@ -454,11 +679,18 @@ bool Shell::handleKeyPress(QKeyEvent *event)
         }
     }
 
-    return false;
+    // Clicking the desktop owns keyboard input until another client/layer is
+    // activated; ordinary typing must not reach the previously active client.
+    return m_desktopFocused;
 }
 
 bool Shell::handleKeyRelease(QKeyEvent *event)
 {
+    if (m_desktopSettingsVisible) {
+        QWidget *target = m_desktopSettings->focusWidget();
+        QCoreApplication::sendEvent(target ? target : m_desktopSettings, event);
+        return true;
+    }
     if (!m_displaySettingsVisible)
         return false;
     QWidget *target = m_displaySettings->focusWidget();
@@ -508,10 +740,42 @@ void Shell::relayout()
 {
     if (m_outputSize.isEmpty())
         return;
+    m_desktopView->resize(m_outputSize);
+    // Prepare output backdrops during layout so rendering only reads caches.
+    if (m_displayManager) {
+        for (const auto &output : m_displayManager->configurations()) {
+            if (!output.enabled || output.geometry() == m_outputGeometry)
+                continue;
+            auto *&view = m_backdrops[output.position];
+            if (!view) {
+                view = new DesktopView(m_desktop, false);
+                connect(this, &QObject::destroyed, view, &QObject::deleteLater);
+                view->show();
+            }
+            view->resize(output.geometry().size());
+        }
+    }
+    if (m_desktopSettingsVisible) {
+        m_damage |= m_desktopSettingsGeometry;
+        const QSize size = m_desktopSettings->sizeHint().boundedTo(m_outputSize);
+        if (m_desktopSettingsGeometry.isEmpty())
+            m_desktopSettingsGeometry = QRect(m_outputGeometry.center() - QPoint(size.width() / 2, size.height() / 2), size);
+        else
+            m_desktopSettingsGeometry.setSize(size);
+        QRect bounds = m_windowManager->outputGeometryAt(m_desktopSettingsGeometry.center());
+        if (bounds.isEmpty()) bounds = m_outputGeometry;
+        QPoint topLeft = m_desktopSettingsGeometry.topLeft();
+        topLeft.setX(qBound(bounds.left(), topLeft.x(), qMax(bounds.left(), bounds.right() + 1 - size.width())));
+        topLeft.setY(qBound(bounds.top(), topLeft.y(), qMax(bounds.top(), bounds.bottom() + 1 - size.height())));
+        m_desktopSettingsGeometry.moveTopLeft(topLeft);
+        m_desktopSettings->resize(size);
+        m_damage |= m_desktopSettingsGeometry;
+    }
 
     const QRect previousDeskbar = m_deskbarGeometry;
     const int width = qMin(m_deskbar->preferredWidth(), m_outputSize.width());
-    m_deskbarGeometry = QRect(m_outputGeometry.right() + 1 - width, m_outputGeometry.top(), width, m_outputSize.height());
+    const int height = qMin(m_deskbar->preferredSize().height(), m_outputSize.height());
+    m_deskbarGeometry = QRect(m_outputGeometry.right() + 1 - width, m_outputGeometry.top(), width, height);
     m_deskbar->resize(m_deskbarGeometry.size());
     if (previousDeskbar != m_deskbarGeometry)
         m_damage |= QRegion(previousDeskbar) | QRegion(m_deskbarGeometry);
@@ -935,6 +1199,10 @@ void Shell::activateMenuItem(int id)
         openDisplaySettings();
         return;
     }
+    if (id == kDesktopItemId) {
+        openDesktopSettings();
+        return;
+    }
 
     if (id == kQuitItemId) {
         emit quitRequested();
@@ -1007,6 +1275,9 @@ void Shell::reloadMenu()
 {
     m_launcherPrepared = false;
     m_menuItems.clear();
+    m_menuItems.append(MenuItem::launcher(tr("Desktop"), tr("Background color, wallpaper and icons"), kDesktopItemId,
+                                         {QStringLiteral("Settings")}, {tr("wallpaper"), tr("background"), tr("icons")},
+                                         QIcon::fromTheme(QStringLiteral("preferences-desktop-wallpaper"))));
     if (m_displayManager)
         m_menuItems.append(MenuItem::launcher(tr("Displays"), tr("Resolution, refresh rate, layout and UI DPI"),
                                              kDisplaysItemId, {QStringLiteral("Settings")},

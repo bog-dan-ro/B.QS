@@ -6,6 +6,39 @@ The project combines the lightweight aesthetics and snappy interaction of BeOS/H
 
 ---
 
+## Desktop
+
+Right-click the desktop and choose **Desktop settings…**, or search for
+**Desktop** in the Deskbar launcher. Set a background color, browse for an image,
+and choose **Centered**, **Stretched**, or **Fit (keep proportions)**. Centered
+keeps the image's original size; oversized images are cropped. Fit leaves the
+background color around the image. Apply saves the settings immediately; Close
+discards unapplied edits. Defaults resets the controls; Apply saves the reset.
+The settings title bar supports dragging and closing. Browse folders with a
+double-click, Enter, or Open; choose an image and Apply to save it.
+
+Desktop icons show Home and the contents of your XDG Desktop folder, on the
+primary display. Use **Add shortcut** to copy an installed application's launcher
+there. Manage files and remove shortcuts with **Open Desktop folder** in the
+desktop menu. Double-click an icon, or click the desktop and use arrows and Enter.
+Menu / Shift+F10 opens the desktop menu. The menu also offers Home and Terminal.
+**Super+D** hides visible windows; pressing it again restores those windows and
+their previous focus. Windows that were already minimized stay minimized.
+
+The same background is placed independently on each display. Preferences live
+in `~/.config/bqs/desktop.ini` (`BQS_DESKTOP_SETTINGS_FILE` overrides the path).
+Missing images fall back to the saved color. Images are limited to 16 megapixels.
+File opening uses `xdg-open`; Terminal uses `x-terminal-emulator`.
+File icons use MIME types when the theme provides them, with distinct folder
+and document fallbacks when a theme or its image loader is unavailable.
+
+Wallpaper scaling is cached. Icons use filesystem notifications, with no polling
+or animation. Only damaged desktop pixels exposed around opaque windows are
+drawn. Opaque fullscreen clients retain the compositor's existing exclusive
+path, which skips the background and icons altogether.
+
+---
+
 ## Running application actions
 
 Right-click a running application in the Deskbar to show or hide individual

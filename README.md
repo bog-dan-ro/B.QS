@@ -59,8 +59,8 @@ arrow keys select actions, Enter activates them, and Escape dismisses the menu.
 
 ## Displays
 
-Open **Displays** from the Deskbar launcher (search for “Displays”). Select a
-monitor to change its resolution, refresh rate, UI scale/DPI, position, enabled
+Open **Screen** from the Deskbar launcher (search for “Screen” or “resolution”).
+Select a monitor - in the layout picture or the list - to change its resolution, refresh rate, UI scale/DPI, position, enabled
 state, or primary status. The primary display contains the Deskbar. Windows can
 span displays; maximize and fullscreen use the window's display, and a Wayland
 client can explicitly choose its fullscreen output.
@@ -70,9 +70,9 @@ right** lays out enabled displays without overlap. UI DPI controls text and
 control scaling: 96 DPI is 100%, 144 DPI is 150%, and 192 DPI is 200%. Physical
 monitor DPI is shown separately when the connector reports its dimensions.
 
-**Apply** previews the entire setup for 15 seconds. **Keep changes** saves it;
-**Revert**, Escape, closing the panel, or letting the timer expire restores the
-previous setup. At least one display must stay enabled. B.QS rejects unsupported
+**Apply** previews the entire setup for 15 seconds. **Keep** saves it; **Revert**,
+closing the Screen window, or letting the timer expire restores the previous
+setup - the timer runs in B.QS, so it fires even if Screen has crashed. At least one display must stay enabled. B.QS rejects unsupported
 mode/refresh combinations and overlapping display rectangles. Confirmed settings
 are stored in `~/.config/BQS/B.QS.conf` (`BQS_SETTINGS_FILE` overrides the path),
 and restored only when they match the connected displays and available modes.
@@ -82,6 +82,9 @@ For local development, each nested display has its own window:
 ```sh
 ./build/bqs --outputs 2 --size 1000x760 --display-settings
 ```
+
+`--display-settings` starts Screen once B.QS is up. Both preference
+applications are built next to `bqs` and found there.
 
 Nested resolution changes resize the corresponding host window; its host session
 controls the physical monitor refresh. Resizing a host window updates the virtual

@@ -39,8 +39,8 @@ Build-Depends: debhelper-compat (= 13),
                libpulse-dev,
 Standards-Version: 4.7.2
 Rules-Requires-Root: no
-Homepage: https://licentia.eu/
-Vcs-Git: https://licentia.eu/bqs.git
+Homepage: https://bog-dan.go.ro/
+Vcs-Git: https://bog-dan.go.ro/bqs.git
 
 Package: bqs
 Architecture: any

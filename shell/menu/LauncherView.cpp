@@ -121,7 +121,7 @@ DynamicCategorySpec dynamicCategorySpec(const QString &key)
     }
 
     if (!spec.iconName.isEmpty())
-        spec.icon = applicationIcon(spec.iconName);
+        spec.icon = themedIcon({spec.iconName, QStringLiteral("applications-other")});
 
     return spec;
 }
@@ -625,7 +625,8 @@ void LauncherView::rebuildCategories()
 {
     m_categories.clear();
     m_categories.append(
-            { QStringLiteral("*"), tr("All applications"), applicationIcon(QStringLiteral("view-app-grid")), {} });
+            { QStringLiteral("*"), tr("All applications"), themedIcon({QStringLiteral("view-app-grid"), QStringLiteral("applications-all"),
+                                                                    QStringLiteral("view-grid")}), {} });
 
     if (!m_menuCategories.isEmpty()) {
         QSet<QString> allocatedAppIds;
@@ -669,7 +670,7 @@ void LauncherView::rebuildCategories()
         }
         if (hasOther) {
             m_categories.append({ QStringLiteral("Other"), tr("Other"),
-                                  applicationIcon(QStringLiteral("applications-other")), otherIds });
+                                  themedIcon({QStringLiteral("applications-other")}), otherIds });
         }
         return;
     }
@@ -706,7 +707,7 @@ void LauncherView::rebuildCategories()
     }
     if (hasOther) {
         m_categories.append({ QStringLiteral("Other"), tr("Other"),
-                              applicationIcon(QStringLiteral("applications-other")), otherIds });
+                              themedIcon({QStringLiteral("applications-other")}), otherIds });
     }
 }
 

@@ -61,6 +61,7 @@
 #include <QSignalSpy>
 #include <QSlider>
 #include <QStringListModel>
+#include <QScopeGuard>
 #include <QTemporaryDir>
 #include <QTest>
 #include <QTextStream>
@@ -291,6 +292,7 @@ private Q_SLOTS:
     void launcherHoverDamage();
     void menuIcons();
     void applicationIcons();
+    void iconThemeSelection();
     void trayKnobbles();
     void windowMappingLifecycle();
     void windowUnmapDamagesPaintedDecoration();
@@ -1103,6 +1105,60 @@ void ShellServicesTest::applicationIcons()
     QVERIFY(QIcon::themeSearchPaths().contains(QStringLiteral("/usr/share/icons")));
     QVERIFY(!applicationIcon(QStringLiteral("system-file-manager")).isNull());
     QVERIFY(!applicationIcon(QStringLiteral("idle")).isNull());
+}
+
+void ShellServicesTest::iconThemeSelection()
+{
+    // Qt's generic platform theme - all B.QS gets, as XDG_CURRENT_DESKTOP=BQS -
+    // names "hicolor", which has no folders, MIME types or menu categories.
+    QTemporaryDir root;
+    QVERIFY(root.isValid());
+    const QDir icons(root.path());
+    const auto writeTheme = [&icons](const QString &name, const QByteArray &body) {
+        QVERIFY(icons.mkpath(name + QStringLiteral("/apps/32")));
+        QFile index(icons.filePath(name + QStringLiteral("/index.theme")));
+        QVERIFY(index.open(QIODevice::WriteOnly));
+        index.write(body);
+    };
+    writeTheme(QStringLiteral("BQSTestIcons"),
+               "[Icon Theme]\nName=BQS test icons\nDirectories=apps/32\n\n[apps/32]\nSize=32\nType=Fixed\n");
+    // A cursor theme has an index.theme but no icon directories.
+    writeTheme(QStringLiteral("BQSTestCursors"), "[Icon Theme]\nName=BQS test cursors\nInherits=BQSTestIcons\n");
+    QImage image(32, 32, QImage::Format_ARGB32);
+    image.fill(Qt::red);
+    QVERIFY(image.save(icons.filePath(QStringLiteral("BQSTestIcons/apps/32/applications-games.png"))));
+    QVERIFY(image.save(icons.filePath(QStringLiteral("BQSTestIcons/apps/32/applications-games-symbolic.png"))));
+
+    const QStringList oldPaths = QIcon::themeSearchPaths();
+    const QString oldTheme = QIcon::themeName();
+    const QString oldFallback = QIcon::fallbackThemeName();
+    const auto restore = qScopeGuard([&] {
+        QIcon::setThemeSearchPaths(oldPaths);
+        QIcon::setThemeName(oldTheme);
+        QIcon::setFallbackThemeName(oldFallback);
+    });
+    QIcon::setThemeSearchPaths(QStringList{root.path()} + oldPaths);
+    QIcon::setThemeName(QStringLiteral("hicolor"));
+    QIcon::setFallbackThemeName(QStringLiteral("hicolor"));
+
+    const QStringList installed = installedIconThemes();
+    QVERIFY(installed.contains(QStringLiteral("BQSTestIcons")));
+    QVERIFY(!installed.contains(QStringLiteral("BQSTestCursors")));
+    QVERIFY(!installed.contains(QStringLiteral("hicolor")));
+
+    configureApplicationIconTheme(QStringLiteral("BQSTestIcons"));
+    QCOMPARE(QIcon::themeName(), QStringLiteral("BQSTestIcons"));
+    QVERIFY(QIcon::fallbackThemeName() != QStringLiteral("BQSTestIcons"));
+    // Menus get the full-colour variant of a "-symbolic" directory icon.
+    QCOMPARE(themedIcon({QStringLiteral("applications-games-symbolic")}).name(), QStringLiteral("applications-games"));
+    QCOMPARE(themedIcon({QStringLiteral("bqs-no-such-icon"), QStringLiteral("applications-games")}).name(),
+             QStringLiteral("applications-games"));
+    QVERIFY(themedIcon({QStringLiteral("bqs-no-such-icon")}).isNull());
+
+    // An uninstalled choice must not leave B.QS on bare hicolor.
+    configureApplicationIconTheme(QStringLiteral("bqs-not-installed"));
+    QVERIFY(QIcon::themeName() != QStringLiteral("bqs-not-installed"));
+    QVERIFY(installedIconThemes().contains(QIcon::themeName()));
 }
 
 void ShellServicesTest::trayKnobbles()

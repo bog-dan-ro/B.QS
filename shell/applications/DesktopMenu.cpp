@@ -485,7 +485,8 @@ void DesktopMenu::buildCategoryHierarchy(const Element &menuElement, DesktopMenu
     outCategory.title = meta.name.isEmpty() ? menuName : meta.name;
     outCategory.comment = meta.comment;
     outCategory.iconName = meta.icon.isEmpty() ? defaultIconForCategory(menuName) : meta.icon;
-    outCategory.icon = applicationIcon(outCategory.iconName);
+    outCategory.icon = themedIcon({outCategory.iconName, defaultIconForCategory(menuName),
+                                   QStringLiteral("applications-other")});
 
     for (const Element &child : menuElement.children) {
         if (child.tag == Element::Tag::Menu) {
@@ -565,7 +566,7 @@ void DesktopMenu::loadDefault(const QStringList &localeCandidates)
         cat.name = cat.key;
         cat.title = QString::fromLatin1(spec.title);
         cat.iconName = QString::fromLatin1(spec.icon);
-        cat.icon = applicationIcon(cat.iconName);
+        cat.icon = themedIcon({cat.iconName, QStringLiteral("applications-other")});
         m_categories.append(std::move(cat));
     }
 
@@ -574,7 +575,7 @@ void DesktopMenu::loadDefault(const QStringList &localeCandidates)
     other.name = other.key;
     other.title = QStringLiteral("Other");
     other.iconName = QStringLiteral("applications-other");
-    other.icon = applicationIcon(other.iconName);
+    other.icon = themedIcon({other.iconName});
     m_categories.append(std::move(other));
 }
 

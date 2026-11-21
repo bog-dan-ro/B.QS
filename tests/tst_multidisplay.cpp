@@ -3,7 +3,7 @@
 #include "platform/backend/NestedWindow.hpp"
 #include "shell/Shell.hpp"
 #include "shell/Desktop.hpp"
-#include "shell/DesktopSettingsView.hpp"
+#include "apps/backgrounds/DesktopBackend.hpp"
 #include "shell/MenuView.hpp"
 #include "shell/ShellWidget.hpp"
 #include "wm/Window.hpp"
@@ -143,7 +143,6 @@ class MultiDisplayTest final : public QObject
 private Q_SLOTS:
     void extendedDesktop();
     void wallpaperOnBothDisplays();
-    void desktopMouseWorkflow();
     void kmsKeysReachLauncherSearch();
     void printScreenSavesBothDisplays();
 };
@@ -261,111 +260,6 @@ void MultiDisplayTest::kmsKeysReachLauncherSearch()
     QVERIFY(search->text().isEmpty());
 }
 
-void MultiDisplayTest::desktopMouseWorkflow()
-{
-    QTemporaryDir temporary;
-    const auto oldSettings = qgetenv("BQS_DESKTOP_SETTINGS_FILE");
-    const auto oldDirectory = qgetenv("BQS_DESKTOP_DIRECTORY");
-    qputenv("BQS_DESKTOP_SETTINGS_FILE", temporary.filePath("desktop.ini").toUtf8());
-    qputenv("BQS_DESKTOP_DIRECTORY", temporary.filePath("Desktop").toUtf8());
-    const auto restore = qScopeGuard([=] {
-        if (oldSettings.isNull()) qunsetenv("BQS_DESKTOP_SETTINGS_FILE");
-        else qputenv("BQS_DESKTOP_SETTINGS_FILE", oldSettings);
-        if (oldDirectory.isNull()) qunsetenv("BQS_DESKTOP_DIRECTORY");
-        else qputenv("BQS_DESKTOP_DIRECTORY", oldDirectory);
-    });
-    QVERIFY(QDir().mkpath(temporary.filePath("Desktop/Folder")));
-    QFile document(temporary.filePath("Desktop/notes.txt"));
-    QVERIFY(document.open(QIODevice::WriteOnly));
-    document.write("Desktop workflow fixture\n");
-    document.close();
-    const auto folder = temporary.filePath(QString::fromUtf8("Poze și imagini"));
-    QVERIFY(QDir().mkpath(folder));
-    QImage wallpaper(16, 16, QImage::Format_RGBA8888);
-    wallpaper.fill(QColor("#c03020"));
-    const auto image = QDir(folder).filePath("wallpaper.png");
-    QVERIFY(wallpaper.save(image));
-
-    bqs::Compositor compositor;
-    compositor.setSocketName(QStringLiteral("bqs-desktop-flow-%1").arg(QCoreApplication::applicationPid()).toUtf8());
-    bqs::NestedWindow window(&compositor, QStringLiteral("Desktop-flow"));
-    const QWaylandOutputMode mode({1024, 768}, 60000);
-    window.resize(mode.size());
-    compositor.addOutput({{QStringLiteral("Desktop-flow"), mode, {}, 96, true, true},
-                          QStringLiteral("Desktop input test"), {}, {mode}, true}, &window);
-    QImage frame;
-    connect(&window, &bqs::NestedWindow::frameRendered, this, [&] { frame = readCurrentFrame(); });
-    window.show();
-    QVERIFY(QTest::qWaitForWindowExposed(&window));
-    auto *shell = compositor.findChild<bqs::shell::Shell *>();
-    QVERIFY(shell);
-    shell->openDesktopSettings();
-    bqs::shell::DesktopSettingsView *view = nullptr;
-    for (const auto &layer : shell->layers()) {
-        if (auto *settings = qobject_cast<bqs::shell::DesktopSettingsView *>(layer.widget)) view = settings;
-    }
-    QVERIFY(view);
-    QCoreApplication::processEvents();
-    const auto position = [shell, view](QWidget *widget, QPoint local) {
-        for (const auto &layer : shell->layers()) {
-            if (layer.widget == view) return layer.geometry.topLeft() + widget->mapTo(view, local);
-        }
-        return QPoint(-10000, -10000);
-    };
-    const auto click = [&](QWidget *widget) {
-        QTest::mouseClick(&window, Qt::LeftButton, Qt::NoModifier, position(widget, widget->rect().center()));
-    };
-    view->findChild<QLineEdit *>(QStringLiteral("desktopImage"))->setText(temporary.filePath("seed.png"));
-    click(view->findChild<QButtonGroup *>(QStringLiteral("desktopImageMode"))->button(1));
-    QPushButton *browse = nullptr;
-    for (auto *button : view->findChildren<QPushButton *>()) {
-        if (button->text().contains(QStringLiteral("Browse"))) browse = button;
-    }
-    QVERIFY(browse);
-    click(browse);
-    QCoreApplication::processEvents();
-    auto *picker = view->findChild<QWidget *>(QStringLiteral("wallpaperChooser"));
-    QVERIFY(picker);
-    auto *files = picker->findChild<QListWidget *>();
-    auto *path = picker->findChild<QLineEdit *>();
-    const auto rows = files->findItems(QFileInfo(folder).fileName() + QLatin1Char('/'), Qt::MatchExactly);
-    QCOMPARE(rows.size(), 1);
-    const auto folderPoint = position(files->viewport(), files->visualItemRect(rows[0]).center());
-    // Use QPA events through the real NestedWindow and Compositor, not widget slots.
-    QTest::mouseDClick(&window, Qt::LeftButton, Qt::NoModifier, folderPoint, 10);
-    QCOMPARE(path->text(), folder);
-    const auto artifacts = qEnvironmentVariable("BQS_TEST_ARTIFACTS");
-    if (!artifacts.isEmpty()) {
-        QTest::qWait(50);
-        QVERIFY(frame.save(artifacts + QStringLiteral("/desktop-chooser.png")));
-    }
-    const auto images = files->findItems(QStringLiteral("wallpaper.png"), Qt::MatchExactly);
-    QCOMPARE(images.size(), 1);
-    QTest::mouseClick(&window, Qt::LeftButton, Qt::NoModifier,
-                     position(files->viewport(), files->visualItemRect(images[0]).center()));
-    QPushButton *open = nullptr;
-    for (auto *button : picker->findChildren<QPushButton *>()) {
-        if (button->text() == QStringLiteral("Open")) open = button;
-    }
-    QVERIFY(open);
-    click(open);
-    QCOMPARE(view->findChild<QLineEdit *>(QStringLiteral("desktopImage"))->text(), image);
-    click(view->findChild<QPushButton *>(QStringLiteral("applyDesktop")));
-    QCOMPARE(shell->findChild<bqs::shell::Desktop *>()->options().image, image);
-    auto *title = view->findChild<QWidget *>(QStringLiteral("desktopTitleBar"));
-    QVERIFY(title);
-    const auto start = position(title, title->rect().center());
-    const auto before = shell->layers().last().geometry.topLeft();
-    QTest::mousePress(&window, Qt::LeftButton, Qt::NoModifier, start);
-    QTest::mouseMove(&window, start + QPoint(30, 20));
-    QTest::mouseRelease(&window, Qt::LeftButton, Qt::NoModifier, start + QPoint(30, 20));
-    QCOMPARE(shell->layers().last().geometry.topLeft(), before + QPoint(30, 20));
-    click(view->findChild<QPushButton *>(QStringLiteral("closeDesktopTitleBar")));
-    QVERIFY(!shell->desktopSettingsVisible());
-    QTRY_COMPARE(frame.pixelColor(900, 700), QColor("#c03020"));
-    if (!artifacts.isEmpty()) QVERIFY(frame.save(artifacts + QStringLiteral("/desktop-result.png")));
-}
-
 void MultiDisplayTest::wallpaperOnBothDisplays()
 {
     QTemporaryDir temporary;
@@ -420,29 +314,35 @@ void MultiDisplayTest::wallpaperOnBothDisplays()
     QVERIFY(menu);
     auto *search = menu->findChild<QLineEdit *>(QStringLiteral("searchEdit"));
     auto *applications = menu->findChild<QListView *>(QStringLiteral("appView"));
-    search->setText(QStringLiteral("Desktop"));
-    const auto desktopAction = [applications] {
+    // Searching for what it sets finds the Backgrounds preferences.
+    search->setText(QStringLiteral("wallpaper"));
+    const auto backgroundsAction = [applications] {
         for (int row = 0; row < applications->model()->rowCount(); ++row) {
             const auto index = applications->model()->index(row, 0);
-            if (index.data().toString() == QLatin1String("Desktop"))
+            if (index.data().toString() == QLatin1String("Backgrounds"))
                 return index;
         }
         return QModelIndex();
     };
-    QTRY_VERIFY(desktopAction().isValid());
+    QTRY_VERIFY(backgroundsAction().isValid());
+    QSignalSpy requested(shell, &bqs::shell::Shell::preferencesRequested);
     QTest::mouseClick(applications->viewport(), Qt::LeftButton, Qt::NoModifier,
-                     applications->visualRect(desktopAction()).center());
-    QWidget *settings = nullptr;
-    for (const auto &layer : shell->layers()) {
-        if (layer.widget->objectName() == QLatin1String("desktopSettings"))
-            settings = layer.widget;
-    }
-    QVERIFY(settings);
-    settings->findChild<QLineEdit *>(QStringLiteral("desktopImage"))->setText(temporary.filePath("wallpaper.png"));
-    auto *modes = settings->findChild<QButtonGroup *>(QStringLiteral("desktopImageMode"));
-    modes->button(1)->setChecked(true);
-    settings->findChild<QPushButton *>(QStringLiteral("applyDesktop"))->click();
-    shell->closeDesktopSettings();
+                     applications->visualRect(backgroundsAction()).center());
+    QCOMPARE(requested.size(), 1);
+    QCOMPARE(requested.first().first().toString(), QStringLiteral("bqs-backgrounds"));
+
+    // What Backgrounds sends on Apply, over the session bus when there is one.
+    bqs::preferences::BusDesktopBackend backend;
+    auto settings = backend.isConnected() ? backend.settings()
+                                          : shell->findChild<bqs::shell::Desktop *>()->options();
+    settings.image = temporary.filePath("wallpaper.png");
+    settings.placement = bqs::settings::Placement::Stretched;
+    QString error;
+    if (backend.isConnected())
+        error = backend.apply(settings);
+    else
+        shell->findChild<bqs::shell::Desktop *>()->apply(settings, &error);
+    QVERIFY2(error.isEmpty(), qPrintable(error));
     // Both outputs must repaint even when the secondary had no backdrop yet.
     QTRY_COMPARE(leftFrame.pixelColor(200, 300), QColor("#c03020"));
     // The unused column below the Deskbar belongs to the desktop too.
@@ -549,13 +449,14 @@ void MultiDisplayTest::extendedDesktop()
     auto *search = menu->findChild<QLineEdit *>(QStringLiteral("searchEdit"));
     auto *applications = menu->findChild<QListView *>(QStringLiteral("appView"));
     QVERIFY(search && applications);
-    search->setText(QStringLiteral("Displays"));
+    search->setText(QStringLiteral("resolution"));
     QTRY_COMPARE(applications->model()->rowCount(), 1);
-    QCOMPARE(applications->model()->index(0, 0).data().toString(), QStringLiteral("Displays"));
+    QCOMPARE(applications->model()->index(0, 0).data().toString(), QStringLiteral("Screen"));
+    QSignalSpy requested(shell, &bqs::shell::Shell::preferencesRequested);
     QTest::mouseClick(applications->viewport(), Qt::LeftButton, Qt::NoModifier,
                      applications->visualRect(applications->model()->index(0, 0)).center());
-    QVERIFY(shell->displaySettingsVisible());
-    shell->closeDisplaySettings();
+    QCOMPARE(requested.size(), 1);
+    QCOMPARE(requested.first().first().toString(), QStringLiteral("bqs-screen"));
 
     // One actual wl_shm buffer must stay current in two independent GL contexts.
     window->setPosition({450, 150});
@@ -619,10 +520,8 @@ void MultiDisplayTest::extendedDesktop()
     QTRY_COMPARE(report[QStringLiteral("windowRatio")].toDouble(), 1.5);
     qInfo().noquote() << "Mixed DPI Wayland outputs:" << QJsonDocument(report).toJson(QJsonDocument::Compact);
     QTRY_COMPARE(colorAt(right, {300, 220}), QColor(QStringLiteral("#3355dd")));
-    shell->openDisplaySettings();
-    QVERIFY(shell->displaySettingsVisible());
-    QTRY_VERIFY(colorAt(right, {320, 240}) != QColor(QStringLiteral("#3355dd")));
-    shell->closeDisplaySettings();
+    // What Screen does when its window closes with the preview unconfirmed.
+    QVERIFY2(manager->revert(&error), qPrintable(error));
     QVERIFY(!manager->previewPending());
     QTRY_COMPARE(window->clientRect(), QRect(640, 0, 640, 480));
 
@@ -660,11 +559,6 @@ void MultiDisplayTest::extendedDesktop()
     if (!artifactDirectory.isEmpty()) {
         left.resize({1000, 760});
         QTRY_COMPARE(leftFrame.size(), QSize(1000, 760));
-        const quint64 beforeSettings = leftFrames;
-        shell->openDisplaySettings();
-        QTRY_VERIFY(leftFrames > beforeSettings);
-        QVERIFY(leftFrame.save(artifactDirectory + QStringLiteral("/settings.png")));
-        shell->closeDisplaySettings();
         QVERIFY(rightFrame.save(artifactDirectory + QStringLiteral("/secondary.png")));
     }
     right.close();

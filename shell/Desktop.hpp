@@ -1,6 +1,7 @@
 #pragma once
 
 #include "shell/ShellWidget.hpp"
+#include "settings/DesktopSettings.hpp"
 #include "shell/applications/ApplicationEntry.hpp"
 
 #include <QColor>
@@ -16,14 +17,8 @@ class Desktop final : public QObject
 {
     Q_OBJECT
 public:
-    enum class Mode { Centered, Stretched, Fit };
-    struct Options {
-        QColor color;
-        QString image;
-        Mode mode = Mode::Centered;
-        bool icons = true;
-        bool operator==(const Options &) const = default;
-    };
+    using Options = settings::DesktopSettings;
+    using Mode = settings::Placement;
     struct Icon {
         QString name;
         QIcon icon;
@@ -36,6 +31,7 @@ public:
     const QImage &wallpaper() const { return m_wallpaper; }
     const QList<Icon> &icons() const { return m_icons; }
     QString directory() const { return m_directory; }
+    //! Validate, load the wallpaper and save. The icon theme changes at once.
     bool apply(const Options &options, QString *error);
     bool addShortcut(const ApplicationEntry &application, QString *error);
     void refreshIcons();
@@ -45,6 +41,8 @@ public:
 Q_SIGNALS:
     void changed();
     void iconsChanged();
+    //! Everything showing a themed icon must look it up again.
+    void iconThemeChanged();
 
 private:
     Options m_options;

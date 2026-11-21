@@ -61,5 +61,9 @@ Description: BeOS-inspired Wayland compositor and desktop shell
  than copied, and legacy X11 applications run through XWayland with B.QS acting
  as their window manager.
  .
+ Its preferences are applications of their own, as in Haiku: Backgrounds
+ (desktop colour, wallpaper, icons and icon theme) and Screen (resolution,
+ refresh rate, UI scale and display layout).
+ .
  The compositor was written for the Sun XVR-1200 in a Sun Blade 2500, but it
  contains no hardware-specific path: it runs on any Mesa-capable GPU.

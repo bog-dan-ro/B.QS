@@ -8,34 +8,39 @@ The project combines the lightweight aesthetics and snappy interaction of BeOS/H
 
 ## Desktop
 
-Right-click the desktop and choose **Desktop settings…**, or search for
-**Desktop** in the Deskbar launcher. Set a background color, browse for an image,
-and choose **Centered**, **Stretched**, or **Fit (keep proportions)**. Centered
-keeps the image's original size; oversized images are cropped. Fit leaves the
-background color around the image. Apply saves the settings immediately; Close
-discards unapplied edits. Defaults resets the controls; Apply saves the reset.
-The settings title bar supports dragging and closing. Browse folders with a
-double-click, Enter, or Open; choose an image and Apply to save it.
+The desktop has a background colour or image and icons for Home and the files in
+your XDG Desktop folder, on the primary display, drawn the way Haiku's Tracker
+draws them: a 32 px icon with its name straight on the backdrop. Double-click an
+icon, or click the desktop and use the arrows and Enter. Right-click the desktop,
+or press Menu / Shift+F10 there, for the desktop menu: Applications, Backgrounds,
+the Desktop folder, Home, Terminal and Show Desktop. **Super+D** hides the
+visible windows; pressing it again restores them and their focus. **Print**
+saves a screenshot of every display to your Pictures folder.
 
-Desktop icons show Home and the contents of your XDG Desktop folder, on the
-primary display. Use **Add shortcut** to copy an installed application's launcher
-there. Manage files and remove shortcuts with **Open Desktop folder** in the
-desktop menu. Double-click an icon, or click the desktop and use arrows and Enter.
-Menu / Shift+F10 opens the desktop menu. The menu also offers Home and Terminal.
-**Super+D** hides visible windows; pressing it again restores those windows and
-their previous focus. Windows that were already minimized stay minimized.
+## Preferences
 
-The same background is placed independently on each display. Preferences live
-in `~/.config/bqs/desktop.ini` (`BQS_DESKTOP_SETTINGS_FILE` overrides the path).
-Missing images fall back to the saved color. Images are limited to 16 megapixels.
-File opening uses `xdg-open`; Terminal uses `x-terminal-emulator`.
-File icons use MIME types when the theme provides them, with distinct folder
-and document fallbacks when a theme or its image loader is unavailable.
+Settings are applications of their own, as in Haiku - windows with a tab, in
+the Deskbar, stacked like any other:
 
-Wallpaper scaling is cached. Icons use filesystem notifications, with no polling
-or animation. Only damaged desktop pixels exposed around opaque windows are
-drawn. Opaque fullscreen clients retain the compositor's existing exclusive
-path, which skips the background and icons altogether.
+- **Backgrounds** (`bqs-backgrounds`): background colour, image (Centered,
+  Stretched or Scale to fit), icon label outline, desktop icons on or off, the
+  icon theme, and "Add to Desktop" for an installed application. Nothing
+  changes until Apply; Revert returns to what is applied.
+- **Screen** (`bqs-screen`): resolution, refresh rate, UI scale and the layout
+  of the displays. Apply previews the configuration, and B.QS reverts it after
+  15 seconds unless Keep confirms it - also when Screen is closed or crashes.
+
+Find them in the launcher under Settings, or by searching for what they set
+("wallpaper", "resolution"). B.QS owns the state: the applications read it and
+ask for changes over the session bus (`org.bqs.Desktop`, `org.bqs.Displays`;
+see `settings/SettingsBus.hpp`), and a second start raises the open window.
+
+Desktop settings live in `~/.config/bqs/desktop.ini`
+(`BQS_DESKTOP_SETTINGS_FILE` overrides it). The icon theme is the one chosen in
+Backgrounds, else `$BQS_ICON_THEME`, else Breeze (the package depends on it),
+Papirus, Oxygen, Adwaita or Tango, whichever is installed. Images are limited to
+16 megapixels; a missing one falls back to the colour. Opaque fullscreen clients
+keep the compositor's exclusive path, which skips the backdrop and icons.
 
 ---
 

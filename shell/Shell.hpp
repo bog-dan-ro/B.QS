@@ -25,10 +25,10 @@ class WindowManager;
 namespace shell {
 
 class AudioManagerView;
-class DisplaySettingsView;
 class Desktop;
+class DesktopService;
+class DisplayService;
 class DesktopView;
-class DesktopSettingsView;
 class Deskbar;
 class DBusMenuModel;
 struct MenuItem;
@@ -65,19 +65,21 @@ public:
     };
 
     Shell(wm::WindowManager *windowManager, const QString &waylandSocket, QObject *parent = nullptr);
+    ~Shell() override;
 
     void setOutputSize(const QSize &size);
     void setOutputGeometry(const QRect &geometry);
     void setDisplayManager(platform::DisplayManager *manager);
+    /*!
+     * Start the Screen preferences, or bring its window forward when it is
+     * already running. Screen is a client of its own; see SettingsService.
+     */
     void openDisplaySettings();
-    void closeDisplaySettings();
-    bool displaySettingsVisible() const { return m_displaySettingsVisible; }
     bool handleKeyRelease(QKeyEvent *event);
     QColor desktopColor() const;
     DesktopView *desktopView(const QRect &output);
+    //! Start the Backgrounds preferences, or bring its window forward.
     void openDesktopSettings();
-    void closeDesktopSettings();
-    bool desktopSettingsVisible() const { return m_desktopSettingsVisible; }
     //! Pass the XWayland display on to the applications the shell launches.
     void setX11Display(const QString &display);
 
@@ -113,6 +115,8 @@ public:
 Q_SIGNALS:
     void damaged();
     void quitRequested();
+    //! A preference application, by its desktop id, was started or raised.
+    void preferencesRequested(const QString &desktopId);
 
 private:
     bool eventFilter(QObject *watched, QEvent *event) override;
@@ -143,6 +147,7 @@ private:
     void reloadMenu();
     void prepareLauncher();
     void openDesktopMenu(const QPoint &position);
+    void launchPreferences(const QString &desktopId, const QString &name);
     void showDesktop();
     void openUrl(const QUrl &url);
 
@@ -155,19 +160,15 @@ private:
     AudioManagerView *m_audioManager = nullptr;
     NotificationManagerView *m_notificationManager = nullptr;
     platform::DisplayManager *m_displayManager = nullptr;
-    DisplaySettingsView *m_displaySettings = nullptr;
-    bool m_displaySettingsVisible = false;
     Desktop *m_desktop = nullptr;
+    DesktopService *m_desktopService = nullptr;
+    DisplayService *m_displayService = nullptr;
+    QHash<QString, QElapsedTimer> m_preferenceLaunches;
     DesktopView *m_desktopView = nullptr;
     QHash<QPoint, DesktopView *> m_backdrops;
-    DesktopSettingsView *m_desktopSettings = nullptr;
-    bool m_desktopSettingsVisible = false;
     bool m_desktopFocused = false;
-    QRect m_desktopSettingsGeometry;
-    QPoint m_desktopDragOffset;
     QList<QPointer<wm::Window>> m_hiddenWindows;
     QPointer<wm::Window> m_desktopPreviousActive;
-    QRect m_displaySettingsGeometry;
     QRect m_outputGeometry;
 
     QSize m_outputSize;

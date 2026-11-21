@@ -7,12 +7,9 @@
 #include <QApplication>
 #include <QDir>
 #include <QFileInfo>
-#include <QImageReader>
 #include <QKeyEvent>
 #include <QMimeDatabase>
 #include <QPainter>
-#include <QSettings>
-#include <QStandardPaths>
 #include <QStyle>
 #include <QTextLayout>
 #include <array>
@@ -136,27 +133,12 @@ QColor labelColor(const QImage &backdrop, const QRect &area, const QColor &fallb
 
 Desktop::Desktop(const QString &settingsFile, const QString &directory, QObject *parent)
     : QObject(parent),
-      m_settingsFile(settingsFile.isEmpty()
-          ? qEnvironmentVariable("BQS_DESKTOP_SETTINGS_FILE", QStandardPaths::writableLocation(QStandardPaths::GenericConfigLocation) + QStringLiteral("/bqs/desktop.ini"))
-          : settingsFile),
-      m_directory(directory.isEmpty() ? qEnvironmentVariable("BQS_DESKTOP_DIRECTORY", QStandardPaths::writableLocation(QStandardPaths::DesktopLocation)) : directory)
+      m_settingsFile(settingsFile.isEmpty() ? settings::DesktopSettings::defaultFile() : settingsFile),
+      m_directory(directory.isEmpty() ? settings::desktopDirectory() : directory)
 {
-    QSettings settings(m_settingsFile, QSettings::IniFormat);
-    Options options;
-    options.color = QColor(settings.value(QStringLiteral("color"), look::desktop().name()).toString());
-    if (!options.color.isValid())
-        options.color = look::desktop();
-    options.image = settings.value(QStringLiteral("image")).toString();
-    options.mode = Mode(qBound(0, settings.value(QStringLiteral("mode"), 0).toInt(), 2));
-    options.icons = settings.value(QStringLiteral("icons"), true).toBool();
-    m_options = options;
-    if (!options.image.isEmpty()) {
-        QImageReader reader(options.image);
-        reader.setAutoTransform(true);
-        const QSize size = reader.size();
-        if (size.isValid() && qint64(size.width()) * size.height() <= 16 * 1024 * 1024)
-            m_wallpaper = reader.read();
-    }
+    m_options = settings::DesktopSettings::load(m_settingsFile);
+    if (!m_options.image.isEmpty())
+        m_wallpaper = settings::readWallpaper(m_options.image, nullptr);
     // Watch the parent as well: ~/Desktop may be created or replaced later.
     m_watcher.addPath(QFileInfo(m_directory).absolutePath());
     connect(&m_watcher, &QFileSystemWatcher::directoryChanged, this, &Desktop::refreshIcons);
@@ -166,56 +148,32 @@ Desktop::Desktop(const QString &settingsFile, const QString &directory, QObject 
 
 bool Desktop::apply(const Options &options, QString *error)
 {
-    if (!options.color.isValid() || options.color.alpha() != 255
-        || int(options.mode) < 0 || int(options.mode) > 2) {
-        *error = tr("Enter an opaque color, for example #336699.");
+    if (!options.validate(error))
         return false;
-    }
     QImage image = m_wallpaper;
     if (options.image != m_options.image || (image.isNull() && !options.image.isEmpty())) {
-        image = QImage();
-        if (!options.image.isEmpty()) {
-            QImageReader reader(options.image);
-            reader.setAutoTransform(true);
-            const QSize size = reader.size();
-            if (!size.isValid() || qint64(size.width()) * size.height() > 16 * 1024 * 1024) {
-                *error = tr("Choose an image with at most 16 million pixels.");
-                return false;
-            }
-            image = reader.read();
-            if (image.isNull()) {
-                *error = tr("Could not read image: %1").arg(reader.errorString());
-                return false;
-            }
-        }
+        image = options.image.isEmpty() ? QImage() : settings::readWallpaper(options.image, error);
+        if (!options.image.isEmpty() && image.isNull())
+            return false;
     }
-    QSettings settings(m_settingsFile, QSettings::IniFormat);
-    settings.setValue(QStringLiteral("color"), options.color.name());
-    settings.setValue(QStringLiteral("image"), options.image);
-    settings.setValue(QStringLiteral("mode"), int(options.mode));
-    settings.setValue(QStringLiteral("icons"), options.icons);
-    settings.sync();
-    if (settings.status() != QSettings::NoError) {
-        *error = tr("Could not save desktop settings.");
+    if (!options.save(m_settingsFile, error))
         return false;
-    }
+    const bool themeChanged = options.iconTheme != m_options.iconTheme;
     m_options = options;
     m_wallpaper = image;
+    if (themeChanged) {
+        configureApplicationIconTheme(m_options.iconTheme);
+        refreshIcons();
+        emit iconThemeChanged();
+    }
     emit changed();
     return true;
 }
 
 bool Desktop::addShortcut(const ApplicationEntry &application, QString *error)
 {
-    if (!QDir().mkpath(m_directory)) {
-        *error = tr("Could not create the Desktop folder.");
+    if (!settings::addDesktopShortcut(application.desktopFile, m_directory, error))
         return false;
-    }
-    const QString destination = QDir(m_directory).filePath(QFileInfo(application.desktopFile).fileName());
-    if (application.desktopFile.isEmpty() || !QFile::copy(application.desktopFile, destination)) {
-        *error = tr("Could not add shortcut. It may already exist.");
-        return false;
-    }
     refreshIcons();
     return true;
 }
@@ -255,21 +213,7 @@ void Desktop::refreshIcons()
 
 QImage Desktop::backdrop(const QSize &size, qreal ratio) const
 {
-    QImage image((QSizeF(size) * ratio).toSize(), QImage::Format_RGBA8888_Premultiplied);
-    image.setDevicePixelRatio(ratio);
-    image.fill(m_options.color);
-    if (m_wallpaper.isNull())
-        return image;
-    QSize target = m_wallpaper.size();
-    if (m_options.mode == Mode::Stretched)
-        target = size;
-    else if (m_options.mode == Mode::Fit)
-        target.scale(size, Qt::KeepAspectRatio);
-    const QRect rect(QPoint((size.width() - target.width()) / 2, (size.height() - target.height()) / 2), target);
-    QPainter painter(&image);
-    painter.setRenderHint(QPainter::SmoothPixmapTransform, true);
-    painter.drawImage(rect, m_wallpaper);
-    return image;
+    return settings::composeBackdrop(m_options, m_wallpaper, size, ratio);
 }
 
 DesktopView::DesktopView(Desktop *desktop, bool primary) : m_desktop(desktop), m_primary(primary)
@@ -433,11 +377,20 @@ void DesktopView::paintEvent(QPaintEvent *)
         const QColor back = text == Qt::white ? QColor(Qt::black) : QColor(Qt::white);
         if (selected)
             painter.fillRect(cell.label, text);
-        painter.setPen(selected ? back : text);
+        // Backgrounds' "Icon label outline": a halo in the opposite colour, for
+        // names over a busy wallpaper.
+        const bool outline = !selected && m_desktop->options().iconLabelOutline;
         int y = cell.label.top();
         for (const QString &line : cell.lines) {
-            painter.drawText(QRect(cell.label.left(), y, cell.label.width(), metrics.lineSpacing()),
-                             Qt::AlignHCenter | Qt::AlignTop, line);
+            const QRect lineRect(cell.label.left(), y, cell.label.width(), metrics.lineSpacing());
+            if (outline) {
+                painter.setPen(back);
+                for (const QPoint offset : {QPoint(-1, -1), QPoint(0, -1), QPoint(1, -1), QPoint(-1, 0),
+                                            QPoint(1, 0), QPoint(-1, 1), QPoint(0, 1), QPoint(1, 1)})
+                    painter.drawText(lineRect.translated(offset), Qt::AlignHCenter | Qt::AlignTop, line);
+            }
+            painter.setPen(selected ? back : text);
+            painter.drawText(lineRect, Qt::AlignHCenter | Qt::AlignTop, line);
             y += metrics.lineSpacing();
         }
     }

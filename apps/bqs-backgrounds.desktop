@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=Backgrounds
+GenericName=Desktop Settings
+Comment=Desktop color, wallpaper, icons and icon theme
+Exec=bqs-backgrounds
+Icon=preferences-desktop-wallpaper
+Categories=Qt;Settings;DesktopSettings;
+Keywords=desktop;wallpaper;background;icons;theme;
+OnlyShowIn=BQS;
+# The B.QS launcher lists it itself; the entry names its window and icon.
+NoDisplay=true

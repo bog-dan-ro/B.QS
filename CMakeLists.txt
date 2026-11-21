@@ -71,6 +71,7 @@ endif()
 
 add_subdirectory(platform)
 add_subdirectory(decorations)
+add_subdirectory(settings)
 add_subdirectory(compositor)
 add_subdirectory(wm)
 add_subdirectory(shell)
@@ -122,6 +123,10 @@ endif()
 if(BQS_BUILD_STYLE_GALLERY)
     add_subdirectory(tools/stylegallery)
 endif()
+
+# The preference applications: Backgrounds and Screen. After the style, which
+# they link when it is built.
+add_subdirectory(apps)
 
 if(BUILD_TESTING)
     add_subdirectory(tests)

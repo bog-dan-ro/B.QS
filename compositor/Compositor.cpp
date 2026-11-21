@@ -574,15 +574,14 @@ void Compositor::renderFrame(Gl13Renderer *renderer, const QString &id)
      * the frame at the top left with the desktop and the Deskbar around it.
      */
     wm::Window *exclusive = nullptr;
-    const bool settingsVisible = m_shell->displaySettingsVisible() || m_shell->desktopSettingsVisible();
     for (auto it = windows.crbegin(); it != windows.crend(); ++it) {
         wm::Window *window = *it;
         if (!window->view()->hasContent() || !window->frameRect().intersects(outputRect))
             continue;
-        if (!settingsVisible && window->isFullscreen() && viewIsOpaque(window->view())
+        if (window->isFullscreen() && viewIsOpaque(window->view())
             && window->clientRect().contains(outputRect)) {
             exclusive = window;
-        } else if (!settingsVisible && window->isFullscreen() && !m_exclusiveRefused) {
+        } else if (window->isFullscreen() && !m_exclusiveRefused) {
             // A fullscreen window that does NOT get the output is the case
             // worth explaining: from outside it looks identical to one that
             // was never asked to go fullscreen at all.

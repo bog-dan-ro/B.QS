@@ -4,6 +4,7 @@ qt_add_executable(tst_desktop
 target_link_libraries(tst_desktop
     PRIVATE
         BQS::Shell
+        BQS::Preferences
         Qt6::Test
 )
 add_test(NAME desktop COMMAND dbus-run-session -- $<TARGET_FILE:tst_desktop>)
@@ -42,9 +43,10 @@ target_link_libraries(tst_displays
     PRIVATE
         BQS::Shell
         BQS::Wm
+        BQS::Preferences
         Qt6::Test
 )
-add_test(NAME displays COMMAND tst_displays)
+add_test(NAME displays COMMAND dbus-run-session -- $<TARGET_FILE:tst_displays>)
 set_tests_properties(displays PROPERTIES
     ENVIRONMENT "QT_QPA_PLATFORM=offscreen"
 )
@@ -58,6 +60,7 @@ target_compile_definitions(tst_multidisplay PRIVATE QT_STATICPLUGIN)
 target_link_libraries(tst_multidisplay
     PRIVATE
         BQS::Backends
+        BQS::Preferences
         Qt6::Test
 )
 if(TARGET BQS::Style)

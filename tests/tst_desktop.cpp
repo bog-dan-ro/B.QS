@@ -1,5 +1,8 @@
 #include "shell/Desktop.hpp"
-#include "shell/DesktopSettingsView.hpp"
+#include "apps/backgrounds/BackgroundsWindow.hpp"
+#include "apps/backgrounds/DesktopBackend.hpp"
+#include "settings/SettingsBus.hpp"
+#include "shell/SettingsService.hpp"
 #include "shell/Session.hpp"
 #include "shell/Shell.hpp"
 #include "shell/MenuView.hpp"
@@ -9,6 +12,9 @@
 #include "wm/WindowManager.hpp"
 
 #include <QCheckBox>
+#include <QComboBox>
+#include <QDBusConnection>
+#include <QSpinBox>
 #include <QLabel>
 #include <QLineEdit>
 #include <QListWidget>
@@ -37,40 +43,42 @@ auto isolateDesktop(const QTemporaryDir &directory)
     });
 }
 
-QPoint outputPosition(const Shell &shell, QWidget *widget, const QPoint &local)
-{
-    for (const auto &layer : shell.layers()) {
-        if (layer.widget == widget->window())
-            return layer.geometry.topLeft() + widget->mapTo(layer.widget, local);
-    }
-    return {-10000, -10000};
-}
-
-bool click(Shell &shell, QWidget *widget, const QPoint &local)
-{
-    const auto position = outputPosition(shell, widget, local);
-    return shell.handlePointerPress(position, Qt::LeftButton)
-        && shell.handlePointerRelease(position, Qt::LeftButton);
-}
-
-DesktopSettingsView *settingsView(const Shell &shell)
-{
-    for (const auto &layer : shell.layers()) {
-        if (auto *view = qobject_cast<DesktopSettingsView *>(layer.widget))
-            return view;
-    }
-    return nullptr;
-}
 }
 
 class TestSurface final : public bqs::wm::ShellSurface
 {
 public:
+    explicit TestSurface(const QString &applicationId = {}) : m_applicationId(applicationId) { }
     QWaylandSurface *surface() const override { return nullptr; }
     QString title() const override { return QStringLiteral("Desktop test window"); }
+    QString applicationId() const override { return m_applicationId; }
     QRect windowGeometry() const override { return {0, 0, 320, 200}; }
     void configure(const QSize &, bool, bool, bool, bool) override { }
     void requestClose() override { }
+
+private:
+    QString m_applicationId;
+};
+
+//! Backgrounds' view of B.QS, in memory.
+class FakeDesktopBackend final : public bqs::preferences::DesktopBackend
+{
+public:
+    bqs::settings::DesktopSettings current = bqs::settings::DesktopSettings::defaults();
+    QList<bqs::settings::DesktopSettings> applied;
+
+    bool isConnected() const override { return true; }
+    bqs::settings::DesktopSettings settings() override { return current; }
+    QString apply(const bqs::settings::DesktopSettings &settings) override
+    {
+        QString error;
+        if (!settings.validate(&error))
+            return error;
+        applied.append(settings);
+        current = settings;
+        return {};
+    }
+    QSize screenSize() override { return {1600, 900}; }
 };
 
 class DesktopTest final : public QObject
@@ -84,11 +92,12 @@ private Q_SLOTS:
     void placementPersistenceAndFailure();
     void iconWatchAndCache();
     void labelsOnBackdrop();
-    void settingsAndChooser();
     void showDesktopAndRouting();
-    void chooserThroughShell();
+    void preferencesAreApplications();
+    void desktopServiceOverBus();
+    void backgroundsWindow();
+    void wallpaperPackages();
     void iconsWithoutTheme();
-    void settingsTitleBar();
 };
 
 void DesktopTest::placementPersistenceAndFailure()
@@ -111,12 +120,12 @@ void DesktopTest::placementPersistenceAndFailure()
     QCOMPARE(image.pixelColor(2, 3), QColor(Qt::red));
     QCOMPARE(image.pixelColor(5, 4), QColor(Qt::red));
     QCOMPARE(image.pixelColor(6, 4), QColor(Qt::blue));
-    options.mode = Desktop::Mode::Stretched;
+    options.placement = Desktop::Mode::Stretched;
     QVERIFY(desktop.apply(options, &error));
     image = desktop.backdrop({8, 8});
     QCOMPARE(image.pixelColor(0, 0), QColor(Qt::red));
     QCOMPARE(image.pixelColor(7, 7), QColor(Qt::red));
-    options.mode = Desktop::Mode::Fit;
+    options.placement = Desktop::Mode::Fit;
     QVERIFY(desktop.apply(options, &error));
     image = desktop.backdrop({8, 8}, 2.0);
     QCOMPARE(image.size(), QSize(16, 16));
@@ -165,6 +174,29 @@ void DesktopTest::labelsOnBackdrop()
     QCoreApplication::processEvents();
     // White, not black: the default desktop blue is dark.
     QCOMPARE(view.backingImage(1.0).pixelColor(padding), QColor(Qt::white));
+
+    // "Icon label outline" rings white text in black; without it there is no
+    // black in the label at all, antialiasing included.
+    const auto blackPixels = [&view](const QRect &area) {
+        const QImage image = view.backingImage(1.0);
+        int count = 0;
+        for (int y = area.top(); y <= area.bottom(); ++y) {
+            for (int x = area.left(); x <= area.right(); ++x)
+                count += image.pixelColor(x, y) == QColor(Qt::black);
+        }
+        return count;
+    };
+    QKeyEvent escape(QEvent::KeyPress, Qt::Key_Escape, Qt::NoModifier);
+    QVERIFY(view.handleKey(&escape));
+    QCoreApplication::processEvents();
+    const QRect label = view.iconRect(1).adjusted(0, 36, 0, 0);
+    QCOMPARE(blackPixels(label), 0);
+    auto options = desktop.options();
+    options.iconLabelOutline = true;
+    QString error;
+    QVERIFY2(desktop.apply(options, &error), qPrintable(error));
+    QCoreApplication::processEvents();
+    QVERIFY(blackPixels(view.iconRect(1).adjusted(0, 36, 0, 0)) > 10);
 }
 
 void DesktopTest::iconWatchAndCache()
@@ -222,45 +254,6 @@ void DesktopTest::iconWatchAndCache()
     QCOMPARE(secondaryImage.pixelColor(20, 20), desktop.options().color);
 }
 
-void DesktopTest::settingsAndChooser()
-{
-    QTemporaryDir dir;
-    Desktop desktop(dir.filePath("config.ini"), dir.filePath("Desktop"));
-    Session session(QStringLiteral("desktop-test"));
-    DesktopSettingsView settings(&desktop, &session);
-    settings.resize(settings.sizeHint());
-    settings.show();
-    auto *color = settings.findChild<QLineEdit *>(QStringLiteral("desktopColor"));
-    auto *apply = settings.findChild<QPushButton *>(QStringLiteral("applyDesktop"));
-    auto *icons = settings.findChild<QCheckBox *>(QStringLiteral("desktopIcons"));
-    QVERIFY(color && apply && icons);
-    color->setText(QStringLiteral("#234567"));
-    icons->setChecked(false);
-    apply->click();
-    QCOMPARE(desktop.options().color, QColor("#234567"));
-    QVERIFY(!desktop.options().icons);
-    color->setText(QStringLiteral("invalid"));
-    apply->click();
-    QCOMPARE(desktop.options().color, QColor("#234567"));
-    QVERIFY(!settings.findChild<QLabel *>(QStringLiteral("desktopStatus"))->text().isEmpty());
-    QSignalSpy close(&settings, &DesktopSettingsView::closeRequested);
-    for (auto *button : settings.findChildren<QPushButton *>()) {
-        if (button->text().contains(QStringLiteral("Browse"))) {
-            button->click();
-            break;
-        }
-    }
-    auto *chooser = settings.findChild<QWidget *>(QStringLiteral("wallpaperChooser"));
-    QVERIFY(chooser);
-    QVERIFY(!chooser->isWindow());
-    settings.escape();
-    QCOMPARE(close.size(), 0);
-    settings.escape();
-    QCOMPARE(close.size(), 1);
-    settings.refresh();
-    settings.backingImage(1.0).save(qEnvironmentVariable("BQS_DESKTOP_PREVIEW", dir.filePath("settings.png")));
-}
-
 void DesktopTest::showDesktopAndRouting()
 {
     QWaylandCompositor compositor;
@@ -288,80 +281,150 @@ void DesktopTest::showDesktopAndRouting()
     QVERIFY(!shell.handleKeyPress(&letter));
     QVERIFY(shell.handleDesktopPress({200, 500}, Qt::LeftButton));
     QVERIFY(shell.handleKeyPress(&letter));
-    shell.openDesktopSettings();
-    QVERIFY(shell.layers().last().widget->objectName() == QStringLiteral("desktopSettings"));
-    QKeyEvent escape(QEvent::KeyPress, Qt::Key_Escape, Qt::NoModifier);
-    QVERIFY(shell.handleKeyPress(&escape));
-    QVERIFY(!shell.layers().last().widget->objectName().contains(QStringLiteral("Settings")));
 }
 
-void DesktopTest::chooserThroughShell()
+/*
+ * Backgrounds and Screen are clients with windows of their own, so they get
+ * a tab, a place in the stack and the Deskbar like any other window. The shell
+ * starts them, or raises the window of the one that is running.
+ */
+void DesktopTest::preferencesAreApplications()
 {
     QTemporaryDir directory;
     const auto environment = isolateDesktop(directory);
-    const auto folder = directory.filePath(QString::fromUtf8("Poze și imagini"));
-    QVERIFY(QDir().mkpath(folder));
-    QImage image(8, 8, QImage::Format_RGBA8888);
-    image.fill(Qt::red);
-    const auto imagePath = QDir(folder).filePath("wallpaper.png");
-    QVERIFY(image.save(imagePath));
     QWaylandCompositor compositor;
-    bqs::deco::Decoration decoration(QGuiApplication::font());
+    const bqs::deco::Decoration decoration(QGuiApplication::font());
     bqs::wm::WindowManager manager(&decoration);
     manager.setOutputSize({1024, 768});
-    Shell shell(&manager, QStringLiteral("chooser-input-test"));
+    Shell shell(&manager, QStringLiteral("preferences-test"));
     shell.setOutputSize({1024, 768});
+    const qsizetype layers = shell.layers().size();
+    QSignalSpy requested(&shell, &Shell::preferencesRequested);
     shell.openDesktopSettings();
-    auto *view = settingsView(shell);
-    QVERIFY(view);
-    auto *imageEdit = view->findChild<QLineEdit *>(QStringLiteral("desktopImage"));
-    imageEdit->setText(directory.filePath("seed.png"));
-    QCoreApplication::processEvents();
-    QPushButton *browse = nullptr;
-    for (auto *button : view->findChildren<QPushButton *>()) {
-        if (button->text().contains(QStringLiteral("Browse"))) browse = button;
-    }
-    QVERIFY(browse);
-    QVERIFY(click(shell, browse, browse->rect().center()));
-    QCoreApplication::processEvents();
-    auto *picker = view->findChild<QWidget *>(QStringLiteral("wallpaperChooser"));
-    QVERIFY(picker);
-    auto *files = picker->findChild<QListWidget *>();
-    auto *path = picker->findChild<QLineEdit *>();
-    QVERIFY(files && path);
-    const auto row = [files](const QString &name) {
-        const auto matches = files->findItems(name, Qt::MatchExactly);
-        return matches.isEmpty() ? nullptr : matches.first();
+    shell.openDisplaySettings();
+    QCOMPARE(requested.size(), 2);
+    QCOMPARE(requested[0][0].toString(), QStringLiteral("bqs-backgrounds"));
+    QCOMPARE(requested[1][0].toString(), QStringLiteral("bqs-screen"));
+    QCOMPARE(shell.layers().size(), layers);
+
+    auto *other = manager.addWindow(new TestSurface);
+    auto *backgrounds = manager.addWindow(new TestSurface(QStringLiteral("bqs-backgrounds")));
+    manager.setMinimized(backgrounds, true);
+    manager.activate(other);
+    shell.openDesktopSettings();
+    QVERIFY(!backgrounds->isMinimized());
+    QCOMPARE(manager.activeWindow(), backgrounds);
+}
+
+//! org.bqs.Desktop, through the same backend class Backgrounds uses.
+void DesktopTest::desktopServiceOverBus()
+{
+    QTemporaryDir dir;
+    Desktop desktop(dir.filePath("config.ini"), dir.filePath("Desktop"));
+    DesktopService service(&desktop);
+    QVERIFY2(QDBusConnection::sessionBus().isConnected(), "run under dbus-run-session");
+    QVERIFY(exportSettingsService(&service, bqs::settings::bus::desktopPath));
+    const auto withdraw = qScopeGuard([] { withdrawSettingsService(bqs::settings::bus::desktopPath); });
+
+    bqs::preferences::BusDesktopBackend backend;
+    QVERIFY(backend.isConnected());
+    QCOMPARE(backend.settings(), desktop.options());
+    QSignalSpy changed(&backend, &bqs::preferences::DesktopBackend::changed);
+    auto settings = backend.settings();
+    settings.color = QColor("#234567");
+    settings.icons = false;
+    settings.iconLabelOutline = true;
+    QCOMPARE(backend.apply(settings), QString());
+    QCOMPARE(desktop.options().color, QColor("#234567"));
+    QVERIFY(!desktop.options().icons);
+    QVERIFY(desktop.options().iconLabelOutline);
+    QCOMPARE(bqs::settings::DesktopSettings::load(dir.filePath("config.ini")), desktop.options());
+    QTRY_VERIFY(changed.size() >= 1);
+    // B.QS validates; a bad colour is refused with a reason and changes nothing.
+    settings.color = QColor();
+    QVERIFY(!backend.apply(settings).isEmpty());
+    QCOMPARE(desktop.options().color, QColor("#234567"));
+    settings.color = QColor("#234567");
+    settings.image = dir.filePath("missing.png");
+    QVERIFY(!backend.apply(settings).isEmpty());
+    QVERIFY(desktop.options().image.isEmpty());
+}
+
+void DesktopTest::backgroundsWindow()
+{
+    QTemporaryDir directory;
+    const auto environment = isolateDesktop(directory);
+    FakeDesktopBackend backend;
+    bqs::preferences::BackgroundsWindow window(&backend);
+    window.show();
+    QCOMPARE(window.draft(), backend.current);
+    auto *apply = window.findChild<QPushButton *>(QStringLiteral("backgroundsApply"));
+    auto *revert = window.findChild<QPushButton *>(QStringLiteral("backgroundsRevert"));
+    auto *red = window.findChild<QSpinBox *>(QStringLiteral("backgroundsChannel0"));
+    auto *outline = window.findChild<QCheckBox *>(QStringLiteral("backgroundsOutline"));
+    auto *image = window.findChild<QComboBox *>(QStringLiteral("backgroundsImage"));
+    auto *preview = window.findChild<QLabel *>(QStringLiteral("backgroundsPreview"));
+    QVERIFY(apply && revert && red && outline && image && preview);
+    // Nothing to apply or revert until something is edited.
+    QVERIFY(!apply->isEnabled());
+    QVERIFY(!revert->isEnabled());
+    QVERIFY(!preview->pixmap().isNull());
+    QCOMPARE(image->itemData(0).toString(), QString());
+    QCOMPARE(image->itemText(image->count() - 1), QStringLiteral("Other…"));
+
+    red->setValue(200);
+    outline->setChecked(true);
+    QCOMPARE(window.draft().color.red(), 200);
+    QVERIFY(window.draft().iconLabelOutline);
+    QVERIFY(apply->isEnabled());
+    QTest::mouseClick(apply, Qt::LeftButton);
+    QCOMPARE(backend.applied.size(), 1);
+    QCOMPARE(backend.applied.first().color.red(), 200);
+    QVERIFY(backend.applied.first().iconLabelOutline);
+    QVERIFY(!apply->isEnabled());
+
+    outline->setChecked(false);
+    QVERIFY(revert->isEnabled());
+    QTest::mouseClick(revert, Qt::LeftButton);
+    QVERIFY(outline->isChecked());
+    QCOMPARE(window.draft(), backend.current);
+
+    // A change applied elsewhere shows up when there are no edits here.
+    backend.current.color = QColor("#102030");
+    emit backend.changed();
+    QCOMPARE(window.draft().color, QColor("#102030"));
+}
+
+void DesktopTest::wallpaperPackages()
+{
+    QTemporaryDir data;
+    const QDir root(data.path());
+    QImage pixel(1, 1, QImage::Format_RGB32);
+    pixel.fill(Qt::red);
+    QVERIFY(root.mkpath(QStringLiteral("wallpapers/Pkg/contents/images")));
+    QVERIFY(root.mkpath(QStringLiteral("backgrounds")));
+    for (const char *name : {"1280x800.png", "1920x1080.png", "3840x2160.png"})
+        QVERIFY(pixel.save(root.filePath(QStringLiteral("wallpapers/Pkg/contents/images/") + QLatin1String(name))));
+    QVERIFY(pixel.save(root.filePath(QStringLiteral("backgrounds/Loose.png"))));
+    const QByteArray old = qgetenv("XDG_DATA_DIRS");
+    qputenv("XDG_DATA_DIRS", data.path().toUtf8());
+    const auto restore = qScopeGuard([old] { qputenv("XDG_DATA_DIRS", old); });
+    const auto path = [](const QList<QPair<QString, QString>> &list, const QString &name) {
+        for (const auto &[entry, file] : list) {
+            if (entry == name)
+                return QFileInfo(file).fileName();
+        }
+        return QString();
     };
-    const auto clickRow = [&](const QString &name) {
-        auto *item = row(name);
-        if (!item) return false;
-        files->scrollToItem(item);
-        return click(shell, files->viewport(), files->visualItemRect(item).center());
-    };
-    const auto folderLabel = QFileInfo(folder).fileName() + QLatin1Char('/');
-    // Two presses/releases through Shell, as real compositor input arrives.
-    QVERIFY(clickRow(folderLabel));
-    QVERIFY(clickRow(folderLabel));
-    QCOMPARE(path->text(), folder);
-    QPushButton *open = nullptr;
-    for (auto *button : picker->findChildren<QPushButton *>()) {
-        if (button->text() == QStringLiteral("Open")) open = button;
-    }
-    QVERIFY(open);
-    QVERIFY(clickRow(QStringLiteral("../")));
-    QVERIFY(click(shell, open, open->rect().center()));
-    QCOMPARE(path->text(), directory.path());
-    QVERIFY(clickRow(folderLabel));
-    QKeyEvent enter(QEvent::KeyPress, Qt::Key_Return, Qt::NoModifier);
-    QVERIFY(shell.handleKeyPress(&enter));
-    QCOMPARE(path->text(), folder);
-    QVERIFY(clickRow(QStringLiteral("wallpaper.png")));
-    QVERIFY(click(shell, open, open->rect().center()));
-    QCOMPARE(imageEdit->text(), imagePath);
-    QVERIFY(click(shell, view->findChild<QPushButton *>(QStringLiteral("applyDesktop")),
-                  view->findChild<QPushButton *>(QStringLiteral("applyDesktop"))->rect().center()));
-    QCOMPARE(shell.findChild<Desktop *>()->options().image, imagePath);
+    // One entry per package, named after it: the smallest image that covers
+    // the screen, or the largest when none does.
+    auto found = bqs::preferences::BackgroundsWindow::installedWallpapers({1920, 1080});
+    QCOMPARE(path(found, QStringLiteral("Pkg")), QStringLiteral("1920x1080.png"));
+    QCOMPARE(path(found, QStringLiteral("Loose")), QStringLiteral("Loose.png"));
+    found = bqs::preferences::BackgroundsWindow::installedWallpapers({1600, 1200});
+    QCOMPARE(path(found, QStringLiteral("Pkg")), QStringLiteral("3840x2160.png"));
+    found = bqs::preferences::BackgroundsWindow::installedWallpapers({5120, 2880});
+    QCOMPARE(path(found, QStringLiteral("Pkg")), QStringLiteral("3840x2160.png"));
 }
 
 void DesktopTest::iconsWithoutTheme()
@@ -396,42 +459,6 @@ void DesktopTest::iconsWithoutTheme()
     QVERIFY(!folder.isNull());
     QVERIFY(!document.isNull());
     QVERIFY(folder != document);
-}
-
-void DesktopTest::settingsTitleBar()
-{
-    QTemporaryDir directory;
-    const auto environment = isolateDesktop(directory);
-    QWaylandCompositor compositor;
-    bqs::deco::Decoration decoration(QGuiApplication::font());
-    bqs::wm::WindowManager manager(&decoration);
-    manager.setOutputSize({1024, 768});
-    Shell shell(&manager, QStringLiteral("titlebar-input-test"));
-    shell.setOutputSize({1024, 768});
-    shell.openDesktopSettings();
-    QCoreApplication::processEvents();
-    auto *view = settingsView(shell);
-    QVERIFY(view);
-    auto *title = view->findChild<QWidget *>(QStringLiteral("desktopTitleBar"));
-    auto *close = view->findChild<QPushButton *>(QStringLiteral("closeDesktopTitleBar"));
-    QVERIFY(title && close);
-    auto before = shell.layers().last().geometry;
-    const auto start = outputPosition(shell, title, title->rect().center());
-    const QPoint delta(60, 40);
-    QVERIFY(shell.handlePointerPress(start, Qt::LeftButton));
-    QVERIFY(shell.handlePointerMove(start + delta));
-    QVERIFY(shell.handlePointerRelease(start + delta, Qt::LeftButton));
-    QCOMPARE(shell.layers().last().geometry.topLeft(), before.topLeft() + delta);
-    QVERIFY(!shell.isPointerGrabbed());
-    // App/Deskbar layout changes must not recenter a dialog the user moved.
-    manager.addWindow(new TestSurface);
-    QCoreApplication::processEvents();
-    QCOMPARE(shell.layers().last().geometry.topLeft(), before.topLeft() + delta);
-    manager.setOutputSize({800, 700});
-    shell.setOutputSize({800, 700});
-    QVERIFY(QRect(0, 0, 800, 700).contains(shell.layers().last().geometry));
-    QVERIFY(click(shell, close, close->rect().center()));
-    QVERIFY(!shell.desktopSettingsVisible());
 }
 
 QTEST_MAIN(DesktopTest)

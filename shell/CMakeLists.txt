@@ -1,31 +1,20 @@
+add_subdirectory(applications)
+
 qt_add_library(bqs_shell STATIC
     Desktop.cpp
     Desktop.hpp
-    DesktopSettingsView.cpp
-    DesktopSettingsView.hpp
     MenuView.cpp
     MenuView.hpp
     Session.cpp
     Session.hpp
     Shell.cpp
     Shell.hpp
+    SettingsService.cpp
+    SettingsService.hpp
     ShellWidget.cpp
     ShellWidget.hpp
-    DisplaySettingsView.cpp
-    DisplaySettingsView.hpp
     ToolTipView.cpp
     ToolTipView.hpp
-    applications/ApplicationEntry.hpp
-    applications/ApplicationIcon.cpp
-    applications/ApplicationIcon.hpp
-    applications/ApplicationLauncher.cpp
-    applications/ApplicationLauncher.hpp
-    applications/ApplicationRegistry.cpp
-    applications/ApplicationRegistry.hpp
-    applications/DesktopEntry.cpp
-    applications/DesktopEntry.hpp
-    applications/DesktopMenu.cpp
-    applications/DesktopMenu.hpp
     audio/AudioBackend.hpp
     audio/AudioIcon.cpp
     audio/AudioIcon.hpp
@@ -108,6 +97,8 @@ target_include_directories(bqs_shell
 
 target_link_libraries(bqs_shell
     PUBLIC
+        BQS::Applications
+        BQS::Settings
         BQS::Decorations
         BQS::Wm
         BQS::Platform

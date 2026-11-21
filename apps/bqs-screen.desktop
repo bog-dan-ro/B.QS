@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=Screen
+GenericName=Display Settings
+Comment=Resolution, refresh rate, layout and UI scale
+Exec=bqs-screen
+Icon=preferences-desktop-display
+Categories=Qt;Settings;HardwareSettings;
+Keywords=display;monitor;resolution;dpi;
+OnlyShowIn=BQS;
+# The B.QS launcher lists it itself; the entry names its window and icon.
+NoDisplay=true

@@ -4,6 +4,7 @@
 #include "shell/ShellWidget.hpp"
 #include <vector>
 #include <memory>
+#include "settings/DesktopSettings.hpp"
 #include "shell/applications/ApplicationIcon.hpp"
 #ifdef BQS_HAVE_STYLE
 #  include <bqs/style/BQSStyle.hpp>
@@ -178,7 +179,7 @@ int main(int argc, char *argv[])
     QCoreApplication::setOrganizationName(QStringLiteral("BQS"));
     QCoreApplication::setApplicationName(QStringLiteral("B.QS"));
     QCoreApplication::setApplicationVersion(QStringLiteral("0.1.0"));
-    bqs::shell::configureApplicationIconTheme();
+    bqs::shell::configureApplicationIconTheme(bqs::settings::DesktopSettings::load().iconTheme);
     installQuitOnSignal(&app);
     installStallWatch(&app);
 

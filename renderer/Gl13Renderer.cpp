@@ -255,7 +255,7 @@ void Gl13Renderer::drawSolidRect(const QRect &rect, const QColor &color)
 }
 
 void Gl13Renderer::drawImage(const void *key, const QImage &image, quint64 revision, const QRect &rect,
-                             const QRegion &revisionDamage)
+                             const QRegion &revisionDamage, const QRectF &source)
 {
     if (!m_initialized || rect.isEmpty() || image.isNull())
         return;
@@ -281,7 +281,7 @@ void Gl13Renderer::drawImage(const void *key, const QImage &image, quint64 revis
     }
 
     if (texture.ready)
-        drawTexturedQuad(texture, rect);
+        drawTexturedQuad(texture, rect, source);
 }
 
 void Gl13Renderer::syncSurface(SurfaceView *view)

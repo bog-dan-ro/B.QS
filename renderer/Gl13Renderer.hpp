@@ -98,9 +98,12 @@ public:
      * \a revisionDamage, in image pixels, is what changed from revision - 1;
      * when the cache holds exactly that revision only those pixels are
      * uploaded. Empty means unknown, and the image is uploaded whole.
+     *
+     * \a source, in image pixels, draws only that part of the image into
+     * \a rect; empty draws all of it.
      */
     void drawImage(const void *key, const QImage &image, quint64 revision, const QRect &rect,
-                   const QRegion &revisionDamage = QRegion());
+                   const QRegion &revisionDamage = QRegion(), const QRectF &source = QRectF());
 
     //! Latch the client's newest buffer and upload its damage. Once per frame.
     void syncSurface(SurfaceView *view);

@@ -810,11 +810,13 @@ void Compositor::renderFrame(Gl13Renderer *renderer, const QString &id)
     if (!desktopDamage.isEmpty()) {
         if (auto *desktop = m_shell->desktopView(outputRect)) {
             const QImage &image = desktop->backingImage(devicePixelRatio);
+            // Each exposed rectangle as a quad of its own size, sampling just
+            // its part of the image - not the whole output cut down by a clip.
             for (const QRect &rect : desktopDamage) {
-                renderer->setClip(rect);
-                renderer->drawImage(desktop, image, desktop->revision(), outputRect, desktop->revisionDamage());
+                const QRectF source(QPointF(rect.topLeft() - outputRect.topLeft()) * devicePixelRatio,
+                                    QSizeF(rect.size()) * devicePixelRatio);
+                renderer->drawImage(desktop, image, desktop->revision(), rect, desktop->revisionDamage(), source);
             }
-            renderer->clearClip();
         }
     }
 

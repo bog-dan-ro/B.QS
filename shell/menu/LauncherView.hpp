@@ -38,6 +38,8 @@ public:
     QSize preferredSize() const;
     QSize sizeHint() const override;
     void clearHighlight();
+    //! Forget the search, so that the next time the launcher opens it lists everything.
+    void resetSearch();
     bool handleKey(QKeyEvent *event);
     bool scroll(int angleDelta, const QPoint &localPos = QPoint());
     void handleMouseMove(const QPoint &pos);

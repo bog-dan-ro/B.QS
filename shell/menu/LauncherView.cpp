@@ -309,8 +309,10 @@ LauncherView::LauncherView(QWidget *parent) : QFrame(parent)
         }
     });
 
+    // Not QListView::activated as well: with a platform theme that activates
+    // on a single click (Plasma's) one click would launch twice. Enter comes
+    // through handleKey().
     connect(m_appView, &QListView::clicked, this, &LauncherView::onAppActivated);
-    connect(m_appView, &QListView::activated, this, &LauncherView::onAppActivated);
     connect(m_categoryView->verticalScrollBar(), &QScrollBar::valueChanged, this, [this] {
         update();
         emit needsUpdate();
@@ -414,6 +416,12 @@ void LauncherView::clearHighlight()
             : QModelIndex();
     if (m_appView->currentIndex() != first)
         m_appView->setCurrentIndex(first);
+}
+
+void LauncherView::resetSearch()
+{
+    if (!m_searchEdit->text().isEmpty())
+        m_searchEdit->clear();
 }
 
 bool LauncherView::handleKey(QKeyEvent *event)

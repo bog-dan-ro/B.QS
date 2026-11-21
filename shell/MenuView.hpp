@@ -74,6 +74,8 @@ public:
     Mode mode() const { return m_mode; }
 
     void clearHighlight();
+    //! The launcher starts from an empty search each time it opens.
+    void resetLauncherSearch();
     //! Keyboard navigation: returns true when the key was used.
     bool handleKey(QKeyEvent *event);
     //! Scroll the launcher by a mouse-wheel angle delta.

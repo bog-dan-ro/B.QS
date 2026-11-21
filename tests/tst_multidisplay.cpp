@@ -255,6 +255,10 @@ void MultiDisplayTest::kmsKeysReachLauncherSearch()
     key(kKeyLeftShift, false);
     tap(kKeyE);
     QCOMPARE(search->text(), QStringLiteral("dEe"));
+    // Escape closes the launcher, and it opens with an empty search again.
+    constexpr quint32 kKeyEsc = 1;
+    tap(kKeyEsc);
+    QVERIFY(search->text().isEmpty());
 }
 
 void MultiDisplayTest::desktopMouseWorkflow()

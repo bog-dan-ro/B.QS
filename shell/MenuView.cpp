@@ -79,6 +79,11 @@ void MenuView::clearHighlight()
     }
 }
 
+void MenuView::resetLauncherSearch()
+{
+    m_launcherView->resetSearch();
+}
+
 bool MenuView::handleKey(QKeyEvent *event)
 {
     bool handled = false;

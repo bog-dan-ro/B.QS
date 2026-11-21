@@ -1067,6 +1067,7 @@ void Shell::closeMenu()
     m_runningApplicationMenuId.clear();
     m_damage |= QRegion(m_menuGeometry);
     m_menu->clearHighlight();
+    m_menu->resetLauncherSearch();
     m_deskbar->setMenuOpen(false);
     m_activeDBusMenu = nullptr;
     if (m_pointerLayer == m_menu) {

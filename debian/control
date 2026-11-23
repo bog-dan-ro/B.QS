@@ -45,7 +45,8 @@ Vcs-Git: https://bog-dan.go.ro/bqs.git
 Package: bqs
 Architecture: any
 Depends: ${shlibs:Depends}, ${misc:Depends},
-         breeze-icon-theme
+         breeze-icon-theme,
+         seatd
 Recommends: xwayland,
             xdg-utils,
             pipewire-pulse | pulseaudio

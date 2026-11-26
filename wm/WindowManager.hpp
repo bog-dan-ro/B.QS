@@ -106,6 +106,8 @@ public:
 
     Window *activeWindow() const;
     void activate(Window *window);
+    bool cycleWindows(bool reverse);
+    void endWindowCycle();
     bool activateMinimizedForProcess(qint64 processId);
     void setMinimized(Window *window, bool minimized);
     void raise(Window *window);
@@ -154,6 +156,7 @@ private:
     enum class Interaction { None, Move, Resize, Button };
 
     void beginMove(Window *window, const QPoint &position);
+    void focusWindow(Window *window);
     void mapWindow(Window *window);
     void unmapWindow(Window *window, bool removing = false);
     void beginResize(Window *window, const QPoint &position, Qt::Edges edges);
@@ -177,6 +180,9 @@ private:
     QRegion m_damage;
     QList<Window *> m_windows;
     QList<Window *> m_creationOrder;
+    QList<Window *> m_focusOrder;
+    //! Freeze the focus order for the duration of one Alt+Tab gesture.
+    QList<Window *> m_windowCycle;
     QSet<Window *> m_knownWindows;
     //! Last frame geometry that reached the compositor, retained across role teardown.
     QHash<Window *, QRect> m_paintedFrames;

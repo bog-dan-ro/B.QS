@@ -228,6 +228,19 @@ void Compositor::initialize()
     qputenv("QT_WAYLAND_CLIENT_BUFFER_INTEGRATION", "bqs-dmabuf");
     m_windowManager->setOutput(m_output);
     QWaylandCompositor::create();
+    connect(qGuiApp, &QGuiApplication::applicationStateChanged, this, [this](Qt::ApplicationState state) {
+        if (m_ownsInput || state != Qt::ApplicationInactive)
+            return;
+        // Qt resets the keys it tracks. A consumed modifier is tracked by B.QS
+        // instead and may lose its release when the host takes focus.
+        auto *keyboard = QWaylandKeyboardPrivate::get(defaultSeat()->keyboard());
+        for (quint32 code : std::as_const(m_shellKeys)) {
+            if (code)
+                keyboard->updateModifierState(code, WL_KEYBOARD_KEY_STATE_RELEASED);
+        }
+        m_shellKeys.clear();
+        m_windowManager->endWindowCycle();
+    });
 
     // Games need both globals: relative motion carries unclipped mouse deltas,
     // while pointer lock suppresses the ordinary absolute cursor motion.
@@ -886,6 +899,7 @@ void Compositor::setFullRepaint(bool enabled)
 
 void Compositor::handleMousePress(const QPoint &position, Qt::MouseButton button)
 {
+    m_windowManager->endWindowCycle();
     m_pointerPosition = position;
     if (m_windowManager->dismissPopupGrabAt(position, m_shell->coversPoint(position))) {
         m_pointerConsumed = true;
@@ -1104,19 +1118,48 @@ std::unique_ptr<QKeyEvent> Compositor::translateKey(const QKeyEvent *event, bool
                                        event->isAutoRepeat());
 }
 
+void Compositor::consumeKeyPress(const QKeyEvent *event)
+{
+    if (event->isAutoRepeat())
+        return;
+
+    const quint32 code = event->nativeScanCode();
+    m_shellKeys.insert(code);
+    // Qt's held-key list goes into wl_keyboard.enter on a focus change.
+    // Keep compositor shortcuts out of it, while retaining XKB modifier state.
+    if (code)
+        QWaylandKeyboardPrivate::get(defaultSeat()->keyboard())->keyEvent(code, WL_KEYBOARD_KEY_STATE_RELEASED);
+}
+
 void Compositor::handleKeyPress(QKeyEvent *event)
 {
     const std::unique_ptr<QKeyEvent> translated = translateKey(event, true);
     QKeyEvent *key = translated ? translated.get() : event;
     updateKeyboardState(key, true);
+    if (!key->isAutoRepeat())
+        m_shellKeys.remove(key->nativeScanCode());
+    else if (m_shellKeys.contains(key->nativeScanCode()))
+        return;
+
+    const auto modifiers = key->modifiers();
+    if ((key->key() == Qt::Key_Tab || key->key() == Qt::Key_Backtab)
+        && (modifiers == Qt::AltModifier || modifiers == (Qt::AltModifier | Qt::ShiftModifier))) {
+        consumeKeyPress(key);
+        if (!key->isAutoRepeat())
+            m_shell->cycleWindows(modifiers.testFlag(Qt::ShiftModifier));
+        return;
+    }
+    if (key->key() == Qt::Key_Alt && !key->isAutoRepeat())
+        m_windowManager->endWindowCycle();
+
     if (key->key() == Qt::Key_Print) {
         if (!key->isAutoRepeat())
             requestScreenshot();
-        m_shellKeys.insert(key->nativeScanCode());
+        consumeKeyPress(key);
         return;
     }
     if (m_shell->handleKeyPress(key)) {
-        m_shellKeys.insert(key->nativeScanCode());
+        consumeKeyPress(key);
         return;
     }
 
@@ -1128,8 +1171,13 @@ void Compositor::handleKeyRelease(QKeyEvent *event)
     const std::unique_ptr<QKeyEvent> translated = translateKey(event, false);
     QKeyEvent *key = translated ? translated.get() : event;
     updateKeyboardState(key, false);
-    if (m_shellKeys.remove(key->nativeScanCode())) {
-        m_shell->handleKeyRelease(key);
+    if (key->key() == Qt::Key_Alt && !key->isAutoRepeat())
+        m_windowManager->endWindowCycle();
+    if (m_shellKeys.contains(key->nativeScanCode())) {
+        if (!key->isAutoRepeat()) {
+            m_shellKeys.remove(key->nativeScanCode());
+            m_shell->handleKeyRelease(key);
+        }
         return;
     }
     defaultSeat()->sendKeyReleaseEvent(key->nativeScanCode());

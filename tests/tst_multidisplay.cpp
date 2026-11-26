@@ -34,8 +34,11 @@
 #include <QTimer>
 #include <QtPlugin>
 #include <QWaylandOutput>
+#include <QWaylandSeat>
 #include <QWaylandSurface>
+#include <qpa/qwindowsysteminterface.h>
 #include <unistd.h>
+#include <wayland-server-core.h>
 
 Q_IMPORT_PLUGIN(BqsDmabufIntegrationPlugin)
 
@@ -149,6 +152,8 @@ private Q_SLOTS:
     void extendedDesktop();
     void wallpaperOnBothDisplays();
     void kmsKeysReachLauncherSearch();
+    void altTabWindowFocus_data();
+    void altTabWindowFocus();
     void printScreenSavesBothDisplays();
 
 private:
@@ -266,6 +271,128 @@ void MultiDisplayTest::kmsKeysReachLauncherSearch()
     constexpr quint32 kKeyEsc = 1;
     tap(kKeyEsc);
     QVERIFY(search->text().isEmpty());
+}
+
+void MultiDisplayTest::altTabWindowFocus_data()
+{
+    QTest::addColumn<bool>("ownsInput");
+    QTest::newRow("nested") << false;
+    QTest::newRow("kms") << true;
+}
+
+void MultiDisplayTest::altTabWindowFocus()
+{
+    QFETCH(bool, ownsInput);
+    bqs::Compositor compositor;
+    bqs::NestedWindow inputWindow(&compositor, QStringLiteral("BQS-1"));
+    compositor.setSocketName(QStringLiteral("bqs-alt-tab-%1").arg(QCoreApplication::applicationPid()).toUtf8());
+    compositor.setOutputSize({640, 480}, 60000);
+    compositor.setOwnsInput(ownsInput);
+    compositor.initialize();
+    auto *wm = compositor.findChild<bqs::wm::WindowManager *>();
+    QVERIFY(wm);
+
+    QProcessEnvironment environment = QProcessEnvironment::systemEnvironment();
+    environment.insert(QStringLiteral("QT_QPA_PLATFORM"), QStringLiteral("wayland"));
+    environment.insert(QStringLiteral("WAYLAND_DISPLAY"), QString::fromUtf8(compositor.socketName()));
+    environment.insert(QStringLiteral("QT_WAYLAND_CLIENT_BUFFER_INTEGRATION"), QStringLiteral("shm"));
+    environment.insert(QStringLiteral("QT_WAYLAND_DISABLE_WINDOWDECORATION"), QStringLiteral("1"));
+    bqs::shell::ShellWidget::restoreClientEnvironment(environment);
+    QProcess clients[3];
+    const auto stopClients = qScopeGuard([&] {
+        for (auto &client : clients) {
+            if (client.state() != QProcess::NotRunning) {
+                client.kill();
+                client.waitForFinished();
+            }
+        }
+    });
+    for (qsizetype i = 0; i < 3; ++i) {
+        clients[i].setProcessEnvironment(environment);
+        clients[i].start(QCoreApplication::applicationFilePath(), {QStringLiteral("--probe-client")});
+        QTRY_COMPARE(wm->windows().size(), i + 1);
+    }
+    const auto windows = wm->windowsInCreationOrder();
+    auto *first = windows.at(0);
+    auto *second = windows.at(1);
+    auto *third = windows.at(2);
+
+    // Observe both ordinary key events and the held keys sent to a new client.
+    struct TabEvents { int key = 0; int enter = 0; } tabEvents;
+    constexpr quint32 kKeyTab = 15, kKeyAlt = 56, kKeyShift = 42;
+    auto *logger = wl_display_add_protocol_logger(compositor.display(),
+            [](void *data, wl_protocol_logger_type type, const wl_protocol_logger_message *message) {
+                if (type != WL_PROTOCOL_LOGGER_EVENT
+                    || QByteArrayView(wl_resource_get_class(message->resource)) != "wl_keyboard") {
+                    return;
+                }
+                auto &events = *static_cast<TabEvents *>(data);
+                const QByteArrayView name(message->message->name);
+                if (name == "enter") {
+                    const wl_array *array = message->arguments[2].a;
+                    const auto *keys = static_cast<const quint32 *>(array->data);
+                    for (size_t i = 0; i < array->size / sizeof(*keys); ++i) {
+                        if (keys[i] == kKeyTab)
+                            ++events.enter;
+                    }
+                } else if (name == "key" && message->arguments[2].u == kKeyTab) {
+                    ++events.key;
+                }
+            }, &tabEvents);
+    QVERIFY(logger);
+    const auto stopLogging = qScopeGuard([&] { wl_protocol_logger_destroy(logger); });
+
+    const auto key = [&](quint32 evdev, bool pressed, bool repeat = false) {
+        const QEvent::Type type = pressed ? QEvent::KeyPress : QEvent::KeyRelease;
+        if (ownsInput) {
+            QKeyEvent event(type, Qt::Key_unknown, Qt::NoModifier, evdev + 8, evdev, 0, {}, repeat);
+            if (pressed)
+                compositor.handleKeyPress(&event);
+            else
+                compositor.handleKeyRelease(&event);
+        } else {
+            QWindowSystemInterface::handleExtendedKeyEvent(&inputWindow, type, Qt::Key_unknown,
+                                                          Qt::NoModifier, evdev + 8, evdev, 0, {}, repeat);
+            QWindowSystemInterface::flushWindowSystemEvents();
+        }
+    };
+    const auto tapTab = [&] { key(kKeyTab, true); key(kKeyTab, false); };
+    const auto altTab = [&] { key(kKeyAlt, true); tapTab(); key(kKeyAlt, false); };
+
+    wm->activate(first);
+    tapTab();
+    QCOMPARE(tabEvents.key, 2);
+    QCOMPARE(wm->activeWindow(), first);
+
+    key(kKeyAlt, true);
+    key(kKeyTab, true);
+    QCOMPARE(wm->activeWindow(), third);
+    QCOMPARE(compositor.defaultSeat()->keyboardFocus(), third->view()->surface());
+    key(kKeyTab, true, true);
+    QCOMPARE(wm->activeWindow(), third);
+    key(kKeyTab, false);
+    tapTab();
+    QCOMPARE(wm->activeWindow(), second);
+    key(kKeyShift, true);
+    key(kKeyTab, true);
+    QCOMPARE(wm->activeWindow(), third);
+    key(kKeyAlt, false);
+    key(kKeyShift, false);
+    key(kKeyTab, false);
+    QCOMPARE(tabEvents.enter, 0);
+    QCOMPARE(tabEvents.key, 2);
+
+    altTab();
+    QCOMPARE(wm->activeWindow(), second);
+    altTab();
+    QCOMPARE(wm->activeWindow(), third);
+    wm->setMinimized(second, true);
+    altTab();
+    QCOMPARE(wm->activeWindow(), first);
+    QVERIFY(second->isMinimized());
+    tapTab();
+    QCOMPARE(tabEvents.key, 4);
+    QCOMPARE(tabEvents.enter, 0);
 }
 
 void MultiDisplayTest::wallpaperOnBothDisplays()

@@ -654,6 +654,19 @@ bool Shell::handleKeyRelease(QKeyEvent *event)
     return false;
 }
 
+void Shell::cycleWindows(bool reverse)
+{
+    if (!m_windowManager->cycleWindows(reverse))
+        return;
+
+    closeMenu();
+    closeAudioManager();
+    closeNotificationManager();
+    hideToolTip();
+    m_desktopFocused = false;
+    m_keyboardTarget = nullptr;
+}
+
 bool Shell::isPointerGrabbed() const
 {
     return !m_pointerTarget.isNull();

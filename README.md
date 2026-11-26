@@ -16,6 +16,10 @@ Show Desktop. **Super+D** hides the
 visible windows; pressing it again restores them and their focus. **Print**
 saves a screenshot of every display to your Pictures folder.
 
+**Alt+Tab** raises the previous visible window. Keep Alt held and press Tab
+again to cycle through visible windows in recent-focus order. **Alt+Shift+Tab**
+cycles in reverse.
+
 ## Preferences
 
 Settings are applications of their own, as in Haiku - windows with a tab, in

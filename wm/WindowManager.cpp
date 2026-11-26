@@ -396,6 +396,7 @@ void WindowManager::mapWindow(Window *window)
     window->setMinimized(false);
     m_windows.append(window);
     m_creationOrder.append(window);
+    m_focusOrder.append(window);
     activate(window);
 
     // The size is known now, so a fullscreen request that could not be answered
@@ -412,6 +413,8 @@ void WindowManager::unmapWindow(Window *window, bool removing)
     const QRect paintedFrame = m_paintedFrames.take(window);
     const bool wasVisible = m_windows.removeOne(window);
     const bool wasListed = m_creationOrder.removeOne(window);
+    m_focusOrder.removeOne(window);
+    m_windowCycle.removeOne(window);
     if (!wasVisible && !wasListed)
         return;
 
@@ -551,6 +554,37 @@ Window *WindowManager::activeWindow() const
     return m_activeWindow;
 }
 
+bool WindowManager::cycleWindows(bool reverse)
+{
+    if (m_windowCycle.isEmpty())
+        m_windowCycle = m_focusOrder;
+
+    const qsizetype count = m_windowCycle.size();
+    qsizetype index = m_windowCycle.indexOf(m_activeWindow.data());
+    if (index < 0 && reverse)
+        index = 0;
+
+    for (qsizetype step = 0; step < count; ++step) {
+        index = (index + count + (reverse ? -1 : 1)) % count;
+        Window *window = m_windowCycle.at(index);
+        // The dialog has its own entry. Skip its blocked parent so a second
+        // Tab can move on from the dialog to another window.
+        if (window->isMinimized() || findModalChild(window))
+            continue;
+        if (window != m_activeWindow) {
+            dismissPopupGrabAt({}, true);
+            focusWindow(window);
+        }
+        return true;
+    }
+    return false;
+}
+
+void WindowManager::endWindowCycle()
+{
+    m_windowCycle.clear();
+}
+
 Window *WindowManager::windowForSurface(const QWaylandSurface *surface) const
 {
     if (!surface)
@@ -629,6 +663,12 @@ Window *WindowManager::findModalChild(const Window *window) const
 
 void WindowManager::activate(Window *window)
 {
+    endWindowCycle();
+    focusWindow(window);
+}
+
+void WindowManager::focusWindow(Window *window)
+{
     if (window && window->isMinimized()) {
         window->setMinimized(false);
         if (!m_windows.contains(window))
@@ -655,6 +695,8 @@ void WindowManager::activate(Window *window)
             m_activeWindow->setActive(false);
 
         m_activeWindow = target;
+        m_focusOrder.removeOne(target);
+        m_focusOrder.prepend(target);
         target->setActive(true);
 
         m_damage |= QRegion(target->frameRect());

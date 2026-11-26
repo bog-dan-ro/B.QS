@@ -172,6 +172,7 @@ private:
     void handlePopupCreated(QWaylandXdgPopup *popup, QWaylandXdgSurface *xdgSurface);
     void forwardPointerMove(const QPoint &position);
     void updateKeyboardState(QKeyEvent *event, bool pressed);
+    void consumeKeyPress(const QKeyEvent *event);
     std::unique_ptr<QKeyEvent> translateKey(const QKeyEvent *event, bool pressed) const;
     void syncOutputs();
     void renderFrame(Gl13Renderer *renderer, const QString &id);

@@ -118,6 +118,7 @@ public:
     //! A press that reached the desktop, i.e. no shell layer and no window.
     bool handleDesktopPress(const QPoint &position, Qt::MouseButton button);
     bool handleKeyPress(QKeyEvent *event);
+    void cycleWindows(bool reverse);
 
     bool isPointerGrabbed() const;
     //! True when a shell layer is under \a position, so the pointer is ours.

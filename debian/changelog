@@ -1,3 +1,12 @@
+bqs (0.2.13-1) unstable; urgency=medium
+
+  * Add Alt+Tab and Alt+Shift+Tab to cycle visible windows by recent focus.
+  * Repaint the old title tab area when a title gets shorter.
+  * Use the Haiku hand as the default cursor and honor hidden cursors when
+    running nested.
+
+ -- BogDan Vatra <bogdan@kde.org>  Thu, 26 Nov 2026 15:19:53 +0200
+
 bqs (0.2.12-2) unstable; urgency=medium
 
   * Depend on seatd. Started from a console, B.QS takes the seat through

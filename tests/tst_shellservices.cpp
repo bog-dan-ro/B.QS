@@ -299,6 +299,7 @@ private Q_SLOTS:
     void iconThemeSelection();
     void trayKnobbles();
     void windowMappingLifecycle();
+    void shorteningTitleDamagesOldTab();
     void windowUnmapDamagesPaintedDecoration();
     void windowRemovalAfterRoleDestruction();
     void largeInteractiveResizeConfigures();
@@ -1418,6 +1419,22 @@ void ShellServicesTest::windowMappingLifecycle()
     QVERIFY(manager.windowsInCreationOrder().isEmpty());
     QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
     QVERIFY(window.isNull());
+}
+
+void ShellServicesTest::shorteningTitleDamagesOldTab()
+{
+    bqs::deco::Decoration decoration(QApplication::font());
+    auto *surface = new FakeShellSurface;
+    surface->setTitle(QStringLiteral("A much longer editor window title"));
+    bqs::wm::Window window(surface, &decoration);
+    window.setPosition(QPoint(80, 70));
+    const QRect oldTab = window.tabRect();
+    (void)window.takeDamage();
+
+    surface->setTitle(QStringLiteral("Editor"));
+    const QRect newTab = window.tabRect();
+    QVERIFY(oldTab.width() > newTab.width());
+    QCOMPARE(window.takeDamage(), QRegion(oldTab));
 }
 
 void ShellServicesTest::windowUnmapDamagesPaintedDecoration()

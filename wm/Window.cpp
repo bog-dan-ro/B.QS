@@ -18,7 +18,9 @@ Window::Window(ShellSurface *shellSurface, const deco::Decoration *decoration, Q
     m_view->setWindowPosition(m_position);
 
     connect(m_shellSurface, &ShellSurface::titleChanged, this, [this] {
-        const QRect previousTab = tabRect();
+        // The role already has the new title. Keep the cached bounds so a
+        // shorter tab also repaints the strip it used to cover.
+        const QRect previousTab = m_tabRect;
         invalidateTab();
         m_frameDamage |= QRegion(previousTab) | QRegion(tabRect());
         emit titleChanged();

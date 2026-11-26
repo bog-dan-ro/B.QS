@@ -20,7 +20,7 @@ struct CursorSprite
     QPoint hotspot;
 };
 
-//! The Haiku cursor for \a shape, or the pointer when the theme has no such shape.
+//! The sprite for \a shape, an empty image for BlankCursor, or the default hand.
 const CursorSprite &cursorSprite(Qt::CursorShape shape);
 
 } // namespace bqs::platform

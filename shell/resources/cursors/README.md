@@ -1,6 +1,7 @@
 # Cursors
 
-Haiku's own pointer artwork, at the size the Wildcat cursor plane takes (32x32).
+Haiku's hand is the default cursor in B.QS. The hand and resize images fit the
+Wildcat cursor plane (32x32).
 
 | File | Haiku icon | Qt shape | Hotspot | Drawing |
 | --- | --- | --- | --- | --- |

@@ -22,7 +22,7 @@ struct ThemeEntry
     int hotspotY;
 };
 
-// The pointer comes first: it is what an unknown shape falls back to.
+// Haiku's hand is the default cursor and the fallback for unknown shapes.
 constexpr ThemeEntry kTheme[] = {
     { Qt::ArrowCursor, "Pointer", 2, 2 },
     { Qt::SizeHorCursor, "ResizeEastWest", 14, 12 },
@@ -37,6 +37,11 @@ constexpr size_t kCount = std::size(kTheme);
 
 const CursorSprite &cursorSprite(Qt::CursorShape shape)
 {
+    if (shape == Qt::BlankCursor) {
+        static const CursorSprite blank;
+        return blank;
+    }
+
     // A fixed array rather than a hash: these references outlive the call, and
     // the theme is small enough that the lookup is not worth a container.
     static std::array<CursorSprite, kCount> sprites;

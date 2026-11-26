@@ -44,7 +44,7 @@ private:
     QString m_outputId;
     Gl13Renderer m_renderer;
     bool m_rendererReady = false;
-    Qt::CursorShape m_cursorShape = Qt::ArrowCursor;
+    Qt::CursorShape m_cursorShape = Qt::CustomCursor;
 };
 
 } // namespace bqs

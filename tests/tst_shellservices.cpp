@@ -36,6 +36,7 @@
 #include "shell/statusnotifier/StatusNotifierItemProxy.hpp"
 #include "shell/statusnotifier/StatusNotifierWatcher.hpp"
 #include "compositor/SurfaceView.hpp"
+#include "platform/CursorTheme.hpp"
 #include "renderer/PixelConversion.hpp"
 #include "settings/DeskbarSettings.hpp"
 #include "shell/deskbar/RunningAppsArea.hpp"
@@ -295,6 +296,7 @@ private Q_SLOTS:
     void shellLayerDamage();
     void launcherHoverDamage();
     void menuIcons();
+    void cursorSpritesFollowQtShapes();
     void applicationIcons();
     void iconThemeSelection();
     void trayKnobbles();
@@ -1314,6 +1316,17 @@ void ShellServicesTest::menuIcons()
     QCoreApplication::sendEvent(&menu, &popupRelease);
     QCOMPARE(popupSpy.count(), 1);
     QCOMPARE(popupSpy.first(), QVariantList({ 42 }));
+}
+
+void ShellServicesTest::cursorSpritesFollowQtShapes()
+{
+    using bqs::platform::cursorSprite;
+    const QImage hand(QStringLiteral(":/bqs/cursors/Pointer.png"));
+    QCOMPARE(hand.size(), QSize(32, 32));
+    QCOMPARE(cursorSprite(Qt::ArrowCursor).image, hand.convertToFormat(QImage::Format_ARGB32));
+    QCOMPARE(cursorSprite(Qt::ArrowCursor).hotspot, QPoint(2, 2));
+    QCOMPARE(cursorSprite(Qt::ForbiddenCursor).image, cursorSprite(Qt::ArrowCursor).image);
+    QVERIFY(cursorSprite(Qt::BlankCursor).image.isNull());
 }
 
 void ShellServicesTest::applicationIcons()

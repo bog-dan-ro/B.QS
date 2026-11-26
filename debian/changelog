@@ -1,3 +1,11 @@
+bqs (0.2.12-2) unstable; urgency=medium
+
+  * Depend on seatd. Started from a console, B.QS takes the seat through
+    libseat, which tries seatd first and then logind; without seatd on a
+    fresh install it went the logind way and the Blade stopped responding.
+
+ -- BogDan Vatra <bogdan@kde.org>  Thu, 26 Nov 2026 12:00:00 +0200
+
 bqs (0.2.12-1) unstable; urgency=medium
 
   * Remove desktop icons; pinned Deskbar applications replace them.

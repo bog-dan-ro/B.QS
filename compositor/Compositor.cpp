@@ -1298,6 +1298,15 @@ void Compositor::handlePopupCreated(QWaylandXdgPopup *popup, QWaylandXdgSurface 
 void Compositor::forwardPointerMove(const QPoint &position)
 {
     SurfaceView *view = m_pointerGrab ? m_pointerGrab.data() : m_windowManager->hitTest(position).view;
+
+    // A locked pointer does not move: its client steers by relative motion alone, and a
+    // wl_pointer.motion carrying the frozen position ahead of a button makes it compute
+    // a delta back to that position (SDL turns it into a jump of the view on every
+    // click). Focus is already established, so there is nothing to deliver.
+    if (view && m_pointerConstraints && defaultSeat()->mouseFocus() == view
+            && m_pointerConstraints->isLocked(view->surface()))
+        return;
+
     defaultSeat()->sendMouseMoveEvent(view, view ? view->mapToSurface(position) : position, position);
 }
 

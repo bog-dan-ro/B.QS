@@ -114,6 +114,15 @@ public:
         return false;
     }
 
+    bool isLocked(const QWaylandSurface *surface) const
+    {
+        for (const LockedPointer *lock : m_locks) {
+            if (lock->active() && lock->surface() == surface)
+                return true;
+        }
+        return false;
+    }
+
     void remove(RelativePointer *pointer) { m_relativePointers.removeOne(pointer); }
     void remove(LockedPointer *pointer) { m_locks.removeOne(pointer); }
     void remove(ConfinedPointer *pointer) { m_confines.removeOne(pointer); }
@@ -346,6 +355,11 @@ bool PointerConstraints::sendRelativeMotion(QWaylandSurface *focus, const QPoint
                                             const QPointF &unaccelerated, quint64 timeUsec)
 {
     return m_impl->sendRelativeMotion(focus, delta, unaccelerated, timeUsec);
+}
+
+bool PointerConstraints::isLocked(const QWaylandSurface *surface) const
+{
+    return m_impl->isLocked(surface);
 }
 
 } // namespace bqs

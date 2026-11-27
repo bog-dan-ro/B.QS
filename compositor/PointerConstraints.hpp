@@ -27,6 +27,9 @@ public:
     bool sendRelativeMotion(QWaylandSurface *focus, const QPointF &delta,
                             const QPointF &unaccelerated, quint64 timeUsec);
 
+    //! True while an active pointer lock holds the compositor pointer still over \a surface.
+    bool isLocked(const QWaylandSurface *surface) const;
+
 private:
     class Impl;
     std::unique_ptr<Impl> m_impl;

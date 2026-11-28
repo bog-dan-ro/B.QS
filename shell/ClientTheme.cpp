@@ -5,6 +5,7 @@
 #include <QGuiApplication>
 #include <QIcon>
 #include <QLibraryInfo>
+#include <QStyleFactory>
 
 namespace bqs::shell {
 
@@ -42,9 +43,14 @@ ClientTheme currentClientTheme()
 {
     ClientTheme theme;
     theme.iconTheme = QIcon::themeName();
-#ifdef BQS_HAVE_STYLE
-    theme.style = QStringLiteral("BQS");
-#endif
+    // Asked of Qt rather than of a compile-time switch: BQS_HAVE_STYLE is defined for the bqs
+    // executable only, not for this library. The clients load the same plugin directory.
+    for (const QString &key : QStyleFactory::keys()) {
+        if (key.compare(QLatin1String("BQS"), Qt::CaseInsensitive) == 0) {
+            theme.style = key;
+            break;
+        }
+    }
     theme.font = QGuiApplication::font();
     theme.fixedFont = QFontDatabase::systemFont(QFontDatabase::FixedFont);
     return theme;

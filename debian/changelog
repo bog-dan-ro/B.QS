@@ -1,3 +1,11 @@
+bqs (0.2.14-1) unstable; urgency=medium
+
+  * Do not send wl_pointer.motion ahead of a button while the pointer is
+    locked: the frozen position made SDL 3 clients' mouse-look jump back
+    on every click.
+
+ -- BogDan Vatra <bogdan@kde.org>  Sat, 28 Nov 2026 13:12:21 +0200
+
 bqs (0.2.13-1) unstable; urgency=medium
 
   * Add Alt+Tab and Alt+Shift+Tab to cycle visible windows by recent focus.

@@ -1,3 +1,14 @@
+bqs (0.2.16-1) unstable; urgency=medium
+
+  * Tell the Qt applications B.QS launches which icon theme to use, through
+    lxqt-qtplugin and a lxqt.conf of its own that never replaces the user's:
+    PCManFM-Qt showed no icons for places and drives on a fresh install
+    because Qt's generic theme is hicolor and its own fallback, Oxygen, is
+    not installed. Recommend lxqt-qtplugin.
+  * The authentication dialog's window title no longer repeats itself.
+
+ -- BogDan Vatra <bogdan@kde.org>  Sat, 28 Nov 2026 17:33:55 +0200
+
 bqs (0.2.15-1) unstable; urgency=medium
 
   * Add bqs-polkit-agent, a polkit authentication agent started with the

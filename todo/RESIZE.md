@@ -2,16 +2,17 @@
 
 Reported by Bogdan on 2026-09-28 for qterminal ("We need to profile again the resize as it's still
 quite slow"), and on 2026-09-29 for other Qt applications too: "not only qterminal is slow when
-resizing, also other qt apps".  A 2026-09-27 profile of the qterminal resize exists (see
-`todo/INPUT_LATENCY.md`); it predates the frame pacing and the ABI 1.67/1.70 upload work.
+resizing, also other qt apps". The 2026-09-27 qterminal resize profile predates
+the frame pacing and the ABI 1.67/1.70 upload work. See the
+[input latency notes](INPUT_LATENCY.md).
 
 ## Interactive profiles — 2026-10-01
 
 Bogdan dragged qterminal's edge under B.QS while `perf record -g -F 99` sampled both processes.
 He then dragged an xterm edge under a fresh B.QS session, and reported that Qt felt slower. xterm
 uses XWayland, so this is a different protocol path and the gestures were not controlled; the
-sample percentages describe each run, not a speed ratio. The `perf.data`, reports, B.QS logs and
-timing markers are in `../../findings/phase7_dri/interactive_20261001/`.
+sample percentages describe each run, not a speed ratio. The Wildcat project's
+`interactive_20261001` capture contains the raw profiles, B.QS logs and timing markers.
 
 | resize run | client share of sampled cycles | B.QS share | largest self-time symbols |
 |---|---:|---:|---|

@@ -243,8 +243,9 @@ the menu test therefore does not meet the acceptance below. `perf record -g -F 9
 samples without loss. The largest flat self-time symbols were `__memcpy_large` (4.03%), `memset`
 (3.35%), Qt raster fill (3.16% and 2.13%), kernel `wc_ring_drain` (2.72%) and `udelay` (2.00%).
 These are shares of the full recording, including work outside individual menu opens; they do not
-attribute a single stall to a call chain. The log, report, perf data and timing markers are in
-`../../findings/phase7_dri/interactive_20261001/`.
+attribute a single stall to a call chain. The Wildcat project's
+`interactive_20261001` capture contains the raw logs, profiles and timing markers.
+The [resize notes](RESIZE.md) summarize the resize profiles from the same capture.
 
 The symbolized stacks show where the menu's CPU goes. Inclusive, weighted by sample period,
 `ShellWidget::backingImage` is 30.14%, `renderRegion` is 28.98%, and `AppItemDelegate::paint` is

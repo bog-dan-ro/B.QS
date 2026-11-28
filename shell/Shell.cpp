@@ -7,6 +7,7 @@
 
 #include "decorations/BeLook.hpp"
 #include "shell/MenuView.hpp"
+#include "shell/HelperSupervisor.hpp"
 #include "shell/Session.hpp"
 #include "shell/ShellWidget.hpp"
 #include "shell/ToolTipView.hpp"
@@ -52,6 +53,13 @@ constexpr int kDesktopItemId = std::numeric_limits<int>::max() - 1;
 //! The preference applications, by the executable name they are launched, raised and pinned by.
 constexpr QLatin1StringView kDesktopPreferences("bqs-desktop-settings");
 constexpr QLatin1StringView kDisplayPreferences("bqs-display-settings");
+
+//! A helper executable of ours: beside bqs first, as installed and as built, then on PATH.
+QString findHelperProgram(const QString &name)
+{
+    const QString beside = QStandardPaths::findExecutable(name, {QCoreApplication::applicationDirPath()});
+    return beside.isEmpty() ? QStandardPaths::findExecutable(name) : beside;
+}
 
 } // namespace
 
@@ -256,6 +264,23 @@ void Shell::setDisplayManager(platform::DisplayManager *manager)
     syncWindowList();
 }
 
+void Shell::startPolkitAgent()
+{
+    if (m_polkitAgent)
+        return;
+    const QString program = findHelperProgram(QStringLiteral("bqs-polkit-agent"));
+    if (program.isEmpty()) {
+        qInfo() << "bqs-polkit-agent is not installed; actions that need authorization will be refused";
+        return;
+    }
+    // Exit 0 is "another agent of ours is already running"; 2 is "polkitd refused the
+    // registration", which a restart does not change.
+    HelperSupervisor::Policy policy;
+    policy.finalExitCodes = {0, 2};
+    m_polkitAgent = new HelperSupervisor(program, {}, m_session->environment(), policy, this);
+    m_polkitAgent->start();
+}
+
 void Shell::openDisplaySettings()
 {
     launchPreferences(kDisplayPreferences, tr("Displays"));
@@ -288,9 +313,7 @@ void Shell::launchPreferences(const QString &desktopId, const QString &name)
     if (starting != m_launches.cend() && starting->isValid() && starting->elapsed() < 5000)
         return;
 
-    QString program = QStandardPaths::findExecutable(desktopId, {QCoreApplication::applicationDirPath()});
-    if (program.isEmpty())
-        program = QStandardPaths::findExecutable(desktopId);
+    const QString program = findHelperProgram(desktopId);
     if (program.isEmpty()) {
         qWarning().noquote() << "B.QS cannot find" << desktopId << "beside" << QCoreApplication::applicationDirPath()
                              << "or on PATH";

@@ -339,6 +339,13 @@ void Compositor::initialize()
     qInfo().noquote() << "B.QS Wayland socket:" << socketName();
 }
 
+void Compositor::startSessionServices()
+{
+    // BQS_NO_POLKIT_AGENT lets a nested B.QS run beside a desktop whose own agent holds the session.
+    if (m_shell && !qEnvironmentVariableIsSet("BQS_NO_POLKIT_AGENT"))
+        m_shell->startPolkitAgent();
+}
+
 void Compositor::addOutput(const platform::Display &display, QWindow *window)
 {
     Q_ASSERT(!m_initialized);

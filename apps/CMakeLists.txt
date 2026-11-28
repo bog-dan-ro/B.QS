@@ -47,3 +47,5 @@ foreach(app bqs-desktop-settings bqs-display-settings)
     install(TARGETS ${app} RUNTIME DESTINATION "${CMAKE_INSTALL_BINDIR}")
     install(FILES ${app}.desktop DESTINATION "${CMAKE_INSTALL_DATADIR}/applications")
 endforeach()
+
+add_subdirectory(polkit)

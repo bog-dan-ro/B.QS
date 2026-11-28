@@ -70,6 +70,11 @@ class Compositor final : public QWaylandCompositor
     Q_OBJECT
 
 public:
+    /*!
+     * Start the helpers a desktop session needs: the polkit authentication agent. Called by the
+     * program once the outputs exist, and not by the constructor, so that tests do not start them.
+     */
+    void startSessionServices();
     explicit Compositor(QObject *parent = nullptr);
     ~Compositor() override;
 

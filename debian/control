@@ -36,6 +36,7 @@ Build-Depends: debhelper-compat (= 13),
                libxcb1-dev,
                libxcb-composite0-dev,
                libxcb-icccm4-dev,
+               libpolkit-qt6-1-dev,
                libpulse-dev,
 Standards-Version: 4.7.2
 Rules-Requires-Root: no
@@ -47,7 +48,8 @@ Architecture: any
 Depends: ${shlibs:Depends}, ${misc:Depends},
          breeze-icon-theme,
          seatd
-Recommends: xwayland,
+Recommends: polkitd,
+            xwayland,
             xdg-utils,
             pipewire-pulse | pulseaudio
 Description: BeOS-inspired Wayland compositor and desktop shell
@@ -61,6 +63,9 @@ Description: BeOS-inspired Wayland compositor and desktop shell
  nothing at all.  Accelerated clients are imported through linux-dmabuf rather
  than copied, and legacy X11 applications run through XWayland with B.QS acting
  as their window manager.
+ .
+ It carries a polkit authentication agent, so that actions needing an
+ administrator - mounting a disk, for one - can be authorized from the session.
  .
  Its preferences are applications of their own, as in Haiku: Desktop
  (desktop colour, wallpaper and icon theme) and Displays (resolution,

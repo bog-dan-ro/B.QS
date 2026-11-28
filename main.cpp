@@ -225,6 +225,7 @@ int main(int argc, char *argv[])
         bqs::KmsBackend backend(&compositor);
         if (!backend.start(parser.value(deviceOption), requestedSize))
             return 1;
+        compositor.startSessionServices();
         return app.exec();
     }
 
@@ -271,6 +272,7 @@ int main(int argc, char *argv[])
         if (!compositor.displayManager()->restoreSaved(&error))
             qInfo().noquote() << "B.QS uses the default display layout:" << error;
     });
+    compositor.startSessionServices();
 
     return app.exec();
 }

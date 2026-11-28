@@ -82,3 +82,32 @@ if(TARGET BQS::Style)
     target_link_libraries(tst_multidisplay PRIVATE BQS::Style)
     target_compile_definitions(tst_multidisplay PRIVATE BQS_HAVE_STYLE)
 endif()
+
+qt_add_executable(tst_helpersupervisor
+    tst_helpersupervisor.cpp
+)
+target_include_directories(tst_helpersupervisor PRIVATE ${PROJECT_SOURCE_DIR})
+target_link_libraries(tst_helpersupervisor
+    PRIVATE
+        BQS::Shell
+        Qt6::Test
+)
+add_test(NAME helpersupervisor COMMAND tst_helpersupervisor)
+set_tests_properties(helpersupervisor PROPERTIES
+    ENVIRONMENT "QT_QPA_PLATFORM=offscreen"
+)
+
+if(TARGET BQS::Polkit)
+    qt_add_executable(tst_polkit
+        tst_polkit.cpp
+    )
+    target_link_libraries(tst_polkit
+        PRIVATE
+            BQS::Polkit
+            Qt6::Test
+    )
+    add_test(NAME polkit COMMAND tst_polkit)
+    set_tests_properties(polkit PROPERTIES
+        ENVIRONMENT "QT_QPA_PLATFORM=offscreen"
+    )
+endif()

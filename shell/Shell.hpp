@@ -38,6 +38,7 @@ struct MenuItem;
 class MenuView;
 class NotificationManagerView;
 class Session;
+class HelperSupervisor;
 class ShellWidget;
 class StatusNotifierItemProxy;
 class StatusNotifierManager;
@@ -83,6 +84,11 @@ public:
     DesktopView *desktopView(const QRect &output);
     //! Start the Desktop preferences, or bring its window forward.
     void openDesktopSettings();
+    /*!
+     * Start the session's polkit authentication agent, if bqs-polkit-agent is installed, and keep it
+     * running. Not done by the constructor: tests build shells and must not start session services.
+     */
+    void startPolkitAgent();
     //! Pass the XWayland display on to the applications the shell launches.
     void setX11Display(const QString &display);
 
@@ -188,6 +194,7 @@ private:
 
     wm::WindowManager *m_windowManager = nullptr;
     Session *m_session = nullptr;
+    HelperSupervisor *m_polkitAgent = nullptr;
     StatusNotifierManager *m_statusNotifierManager = nullptr;
     Deskbar *m_deskbar = nullptr;
     MenuView *m_menu = nullptr;

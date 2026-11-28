@@ -1,3 +1,11 @@
+bqs (0.2.17-1) unstable; urgency=medium
+
+  * Pin the BQS style in the client theme file. 0.2.16 meant to, but tested
+    a macro the shell library never had, so the line was never written;
+    clients still got the style from startbqs's QT_STYLE_OVERRIDE.
+
+ -- BogDan Vatra <bogdan@kde.org>  Sat, 28 Nov 2026 17:56:47 +0200
+
 bqs (0.2.16-1) unstable; urgency=medium
 
   * Tell the Qt applications B.QS launches which icon theme to use, through

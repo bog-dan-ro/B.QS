@@ -5,6 +5,7 @@
 #include <QString>
 #include <QUrl>
 
+#include "shell/ClientTheme.hpp"
 #include "shell/applications/ApplicationEntry.hpp"
 
 namespace bqs::shell {
@@ -34,6 +35,17 @@ public:
 
     void launch(const ApplicationEntry &application, const QList<QUrl> &urls = {});
 
+    /*!
+     * Give the Qt clients this session launches its icon theme, font and toolbar style, through
+     * lxqt-qtplugin (see ClientTheme.hpp). The settings go in a file of B.QS's own under \a directory
+     * (default: a directory in the runtime dir), reached through XDG_CONFIG_DIRS, so that the user's
+     * own ~/.config/lxqt/lxqt.conf, if any, still wins and is never written. Returns whether it is
+     * active: not without the plugin, and not when the user chose a platform theme already.
+     */
+    bool setUpClientTheme(const QString &directory = {}, bool pluginInstalled = lxqtPlatformThemeInstalled());
+    //! Rewrite the client theme after the icon theme changed; clients started from now on get it.
+    void updateClientTheme();
+
     //! Tell launched clients about the X display, once XWayland has one.
     void setX11Display(const QString &display);
 
@@ -42,6 +54,7 @@ Q_SIGNALS:
 
 private:
     QString m_waylandSocket;
+    QString m_clientThemeFile;
     QProcessEnvironment m_environment;
     ApplicationRegistry *m_applicationRegistry = nullptr;
     ApplicationLauncher *m_applicationLauncher = nullptr;

@@ -85,10 +85,12 @@ public:
     //! Start the Desktop preferences, or bring its window forward.
     void openDesktopSettings();
     /*!
-     * Start the session's polkit authentication agent, if bqs-polkit-agent is installed, and keep it
-     * running. Not done by the constructor: tests build shells and must not start session services.
+     * Start what a desktop session needs: the icon theme for Qt clients (Session::setUpClientTheme)
+     * and the polkit authentication agent, if bqs-polkit-agent is installed, kept running. Not done
+     * by the constructor: tests build shells and must not start session services.
+     * BQS_NO_POLKIT_AGENT skips the agent.
      */
-    void startPolkitAgent();
+    void startSessionServices();
     //! Pass the XWayland display on to the applications the shell launches.
     void setX11Display(const QString &display);
 
@@ -195,6 +197,7 @@ private:
     wm::WindowManager *m_windowManager = nullptr;
     Session *m_session = nullptr;
     HelperSupervisor *m_polkitAgent = nullptr;
+    void startPolkitAgent();
     StatusNotifierManager *m_statusNotifierManager = nullptr;
     Deskbar *m_deskbar = nullptr;
     MenuView *m_menu = nullptr;

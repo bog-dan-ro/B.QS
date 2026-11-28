@@ -49,6 +49,7 @@ Depends: ${shlibs:Depends}, ${misc:Depends},
          breeze-icon-theme,
          seatd
 Recommends: polkitd,
+            lxqt-qtplugin,
             xwayland,
             xdg-utils,
             pipewire-pulse | pulseaudio
@@ -66,6 +67,8 @@ Description: BeOS-inspired Wayland compositor and desktop shell
  .
  It carries a polkit authentication agent, so that actions needing an
  administrator - mounting a disk, for one - can be authorized from the session.
+ With lxqt-qtplugin installed it also tells the Qt applications it launches
+ which icon theme to use, so that they show icons for places and drives.
  .
  Its preferences are applications of their own, as in Haiku: Desktop
  (desktop colour, wallpaper and icon theme) and Displays (resolution,

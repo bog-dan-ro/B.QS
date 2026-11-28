@@ -79,6 +79,7 @@ Shell::Shell(wm::WindowManager *windowManager, const QString &waylandSocket, QOb
         addDamage(m_displayManager ? m_displayManager->desktopGeometry() : m_outputGeometry);
     });
     connect(m_desktop, &Desktop::iconThemeChanged, this, [this] {
+        m_session->updateClientTheme();
         reloadMenu();
         if (!m_menuVisible)
             prepareLauncher();
@@ -262,6 +263,14 @@ void Shell::setDisplayManager(platform::DisplayManager *manager)
     reloadMenu();
     // A Displays pin can start something now.
     syncWindowList();
+}
+
+void Shell::startSessionServices()
+{
+    // First: every client launched from here on, the agent included, gets the theme.
+    m_session->setUpClientTheme();
+    if (!qEnvironmentVariableIsSet("BQS_NO_POLKIT_AGENT"))
+        startPolkitAgent();
 }
 
 void Shell::startPolkitAgent()

@@ -6,6 +6,8 @@
 
 #include <QDebug>
 #include <QDir>
+#include <QSaveFile>
+#include <QStandardPaths>
 
 namespace bqs::shell {
 
@@ -82,6 +84,49 @@ ApplicationRegistry *Session::applicationRegistry() const
 void Session::launch(const ApplicationEntry &application, const QList<QUrl> &urls)
 {
     m_applicationLauncher->launch(application, urls);
+}
+
+bool Session::setUpClientTheme(const QString &directory, bool pluginInstalled)
+{
+    // A platform theme the user chose (qt6ct, a KDE one) is theirs to keep.
+    if (!pluginInstalled || m_environment.contains(QStringLiteral("QT_QPA_PLATFORMTHEME")))
+        return false;
+    QString root = directory;
+    if (root.isEmpty()) {
+        const QString runtime = QStandardPaths::writableLocation(QStandardPaths::RuntimeLocation);
+        if (runtime.isEmpty())
+            return false;
+        root = runtime + QStringLiteral("/bqs/xdg");
+    }
+    const QString folder = root + QStringLiteral("/lxqt");
+    if (!QDir().mkpath(folder)) {
+        qWarning().noquote() << "B.QS cannot create" << folder << "- clients keep Qt's default icon theme";
+        return false;
+    }
+    m_clientThemeFile = folder + QStringLiteral("/lxqt.conf");
+    updateClientTheme();
+    if (m_clientThemeFile.isEmpty())
+        return false;
+
+    // The plugin reads lxqt.conf through QSettings, which falls back to the system-wide files in
+    // XDG_CONFIG_DIRS for any key the user's own file lacks. Ours goes first among them.
+    const QString inherited = m_environment.value(QStringLiteral("XDG_CONFIG_DIRS"), QStringLiteral("/etc/xdg"));
+    m_environment.insert(QStringLiteral("QT_QPA_PLATFORMTHEME"), QStringLiteral("lxqt"));
+    m_environment.insert(QStringLiteral("XDG_CONFIG_DIRS"), root + QLatin1Char(':') + inherited);
+    m_applicationLauncher->setEnvironment(m_environment);
+    return true;
+}
+
+void Session::updateClientTheme()
+{
+    if (m_clientThemeFile.isEmpty())
+        return;
+    QSaveFile file(m_clientThemeFile);
+    if (!file.open(QIODevice::WriteOnly) || file.write(clientThemeConfig(currentClientTheme())) < 0
+        || !file.commit()) {
+        qWarning().noquote() << "B.QS cannot write" << m_clientThemeFile << "-" << file.errorString();
+        m_clientThemeFile.clear();
+    }
 }
 
 void Session::setX11Display(const QString &display)

@@ -14,7 +14,7 @@ namespace bqs::polkit {
 
 AuthDialog::AuthDialog(QWidget *parent) : QDialog(parent)
 {
-    setWindowTitle(tr("Authentication Required"));
+    setWindowTitle(tr("Authentication"));
     setModal(false);
 
     m_icon = new QLabel;

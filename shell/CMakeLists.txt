@@ -1,6 +1,8 @@
 add_subdirectory(applications)
 
 qt_add_library(bqs_shell STATIC
+    ClientTheme.cpp
+    ClientTheme.hpp
     Desktop.cpp
     Desktop.hpp
     HelperSupervisor.cpp

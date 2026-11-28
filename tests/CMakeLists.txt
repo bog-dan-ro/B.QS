@@ -83,6 +83,20 @@ if(TARGET BQS::Style)
     target_compile_definitions(tst_multidisplay PRIVATE BQS_HAVE_STYLE)
 endif()
 
+qt_add_executable(tst_clienttheme
+    tst_clienttheme.cpp
+)
+target_include_directories(tst_clienttheme PRIVATE ${PROJECT_SOURCE_DIR})
+target_link_libraries(tst_clienttheme
+    PRIVATE
+        BQS::Shell
+        Qt6::Test
+)
+add_test(NAME clienttheme COMMAND tst_clienttheme)
+set_tests_properties(clienttheme PROPERTIES
+    ENVIRONMENT "QT_QPA_PLATFORM=offscreen"
+)
+
 qt_add_executable(tst_helpersupervisor
     tst_helpersupervisor.cpp
 )

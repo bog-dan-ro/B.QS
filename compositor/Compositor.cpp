@@ -341,9 +341,8 @@ void Compositor::initialize()
 
 void Compositor::startSessionServices()
 {
-    // BQS_NO_POLKIT_AGENT lets a nested B.QS run beside a desktop whose own agent holds the session.
-    if (m_shell && !qEnvironmentVariableIsSet("BQS_NO_POLKIT_AGENT"))
-        m_shell->startPolkitAgent();
+    if (m_shell)
+        m_shell->startSessionServices();
 }
 
 void Compositor::addOutput(const platform::Display &display, QWindow *window)

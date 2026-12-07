@@ -108,7 +108,14 @@ target_link_libraries(bqs
 install(TARGETS bqs
     RUNTIME DESTINATION "${CMAKE_INSTALL_BINDIR}"
 )
-install(PROGRAMS startbqs
+# startbqs starts the session's bus with B.Secret's config when the BSecret package was found: the
+# Secret Service name stays B.Secret's and nothing can monitor the bus (B.Secret docs/secret-service.md).
+set(BQS_SESSION_BUS_CONFIG "")
+if(TARGET BSecret::Prompt AND BSecret_SESSION_BUS_CONFIG)
+    set(BQS_SESSION_BUS_CONFIG "${BSecret_SESSION_BUS_CONFIG}")
+endif()
+configure_file(startbqs "${CMAKE_CURRENT_BINARY_DIR}/startbqs" @ONLY)
+install(PROGRAMS "${CMAKE_CURRENT_BINARY_DIR}/startbqs"
     DESTINATION "${CMAKE_INSTALL_BINDIR}"
 )
 

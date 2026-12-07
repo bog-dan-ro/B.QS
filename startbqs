@@ -19,6 +19,14 @@ if [ -z "$BQS_SESSION_BUS_STARTED" ]; then
 		BQS_SESSION_BUS_STARTED=1
 		export BQS_SESSION_BUS_STARTED
 		unset DBUS_SESSION_BUS_ADDRESS
+		# With B.Secret (found when B.QS was built), its bus config keeps
+		# org.freedesktop.secrets for B.Secret and lets no process monitor the
+		# bus, which carries released secrets. BQS_NO_SECRET gives the stock bus,
+		# and no B.Secret.
+		bus_config="@BQS_SESSION_BUS_CONFIG@"
+		if [ -z "${BQS_NO_SECRET+set}" ] && [ -r "$bus_config" ]; then
+			exec dbus-run-session --config-file="$bus_config" -- "$0" "$@"
+		fi
 		exec dbus-run-session -- "$0" "$@"
 	fi
 	echo "startbqs: dbus-run-session is required for the B.QS desktop bus" >&2

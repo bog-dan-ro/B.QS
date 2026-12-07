@@ -7,6 +7,8 @@
 #include <QStringList>
 #include <QTimer>
 
+#include <functional>
+
 namespace bqs::shell {
 
 /*!
@@ -37,6 +39,12 @@ public:
                      const Policy &policy, QObject *parent = nullptr);
     ~HelperSupervisor() override;
 
+    /*!
+     * Run \a prepare before every start, restarts included, to set up what one run needs - a fresh
+     * socketpair for the helper's fd 3, say. Returning false gives up instead of starting.
+     */
+    void setPrepare(std::function<bool(QProcess &)> prepare) { m_prepare = std::move(prepare); }
+
     void start();
     //! Stop the helper and do not start it again.
     void stop();
@@ -47,11 +55,16 @@ public:
     //! True once the supervisor decided not to start it again.
     bool gaveUp() const { return m_gaveUp; }
 
+Q_SIGNALS:
+    //! The helper ended, for whatever reason; emitted before any restart is scheduled.
+    void exited();
+
 private:
     void launch();
     void handleFinished(int exitCode, QProcess::ExitStatus status);
 
     QProcess m_process;
+    std::function<bool(QProcess &)> m_prepare;
     QTimer m_restartTimer;
     QString m_program;
     Policy m_policy;

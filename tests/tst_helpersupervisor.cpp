@@ -16,6 +16,8 @@ private slots:
     void givesUpOnAHelperThatKeepsDying();
     void missingProgramGivesUp();
     void stopEndsTheHelperForGood();
+    void prepareRunsBeforeEveryStart();
+    void prepareCanRefuse();
 };
 
 static HelperSupervisor::Policy fast()
@@ -85,6 +87,34 @@ void tst_helpersupervisor::stopEndsTheHelperForGood()
     QTest::qWait(150);
     QVERIFY(!helper.isRunning());
     QCOMPARE(helper.restarts(), 0);
+}
+
+void tst_helpersupervisor::prepareRunsBeforeEveryStart()
+{
+    HelperSupervisor::Policy policy = fast();
+    policy.maxQuickFailures = 3;
+    HelperSupervisor *helper = shellHelper(QStringLiteral("exit 1"), policy, this);
+    int prepared = 0, exited = 0;
+    helper->setPrepare([&](QProcess &process) {
+        ++prepared;
+        // What a prepare is for: something set up per run, here an argument the run sees.
+        process.setArguments({ QStringLiteral("-c"), QStringLiteral("exit 1"), QString::number(prepared) });
+        return true;
+    });
+    connect(helper, &HelperSupervisor::exited, this, [&] { ++exited; });
+    helper->start();
+    QTRY_VERIFY(helper->gaveUp());
+    QCOMPARE(prepared, 3);
+    QCOMPARE(exited, 3);
+}
+
+void tst_helpersupervisor::prepareCanRefuse()
+{
+    HelperSupervisor *helper = shellHelper(QStringLiteral("exit 0"), fast(), this);
+    helper->setPrepare([](QProcess &) { return false; });
+    helper->start();
+    QVERIFY(helper->gaveUp());
+    QVERIFY(!helper->isRunning());
 }
 
 QTEST_MAIN(tst_helpersupervisor)

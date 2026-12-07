@@ -59,6 +59,11 @@ void HelperSupervisor::launch()
 {
     if (m_stopping || m_gaveUp || m_process.state() != QProcess::NotRunning)
         return;
+    if (m_prepare && !m_prepare(m_process)) {
+        qWarning().noquote() << "B.QS cannot prepare" << m_program << "- not starting it";
+        m_gaveUp = true;
+        return;
+    }
     m_startedAt = QDateTime::currentMSecsSinceEpoch();
     m_process.start();
     qInfo().noquote() << "B.QS started" << m_program;
@@ -66,6 +71,7 @@ void HelperSupervisor::launch()
 
 void HelperSupervisor::handleFinished(int exitCode, QProcess::ExitStatus status)
 {
+    emit exited();
     if (m_stopping)
         return;
     if (status == QProcess::NormalExit && m_policy.finalExitCodes.contains(exitCode)) {

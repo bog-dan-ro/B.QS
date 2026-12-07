@@ -113,6 +113,17 @@ target_link_libraries(bqs_shell
         Qt6::Concurrent
 )
 
+if(TARGET BSecret::Prompt)
+    target_sources(bqs_shell PRIVATE
+        secret/SecretChannel.cpp
+        secret/SecretChannel.hpp
+        secret/SecretPromptView.cpp
+        secret/SecretPromptView.hpp
+    )
+    target_link_libraries(bqs_shell PUBLIC BSecret::Prompt)
+    target_compile_definitions(bqs_shell PUBLIC BQS_HAVE_BSECRET PRIVATE BQS_BSECRET_CORE="${BSecret_CORE}")
+endif()
+
 if(TARGET PkgConfig::PulseAudio)
     target_sources(bqs_shell PRIVATE
         audio/PulseAudioBackend.cpp

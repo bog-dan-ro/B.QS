@@ -53,6 +53,15 @@ if(NOT TARGET PkgConfig::PulseAudio)
     message(WARNING "PulseAudio client libraries (libpulse, libpulse-mainloop-glib) not found. B.QS will build with mock audio backend.")
 endif()
 
+# B.Secret's prompts (optional): B.QS draws them and answers bsecret-core over its fd 3. From an
+# installed bsecret-dev, or a B.Secret build tree with -DBSecret_DIR=<B.Secret build dir>.
+find_package(BSecret CONFIG QUIET)
+if(TARGET BSecret::Prompt)
+    message(STATUS "B.Secret prompts: on (core ${BSecret_CORE})")
+else()
+    message(STATUS "B.Secret prompts: off (no BSecret package)")
+endif()
+
 qt_standard_project_setup(REQUIRES 6.10)
 
 # Optional development uAPI. Ordinary builds retain GL composition, and old

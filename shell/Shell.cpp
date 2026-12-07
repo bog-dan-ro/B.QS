@@ -29,7 +29,12 @@
 #include <QCoreApplication>
 #include <QApplication>
 #include <QDir>
+#include <QFileInfo>
 #include <QKeyEvent>
+
+// Qt-only headers: the layer comparisons below need the type; the code using B.Secret is #ifdef'd.
+#include "shell/secret/SecretChannel.hpp"
+#include "shell/secret/SecretPromptView.hpp"
 #include <QMouseEvent>
 #include <QResizeEvent>
 #include <QStandardPaths>
@@ -271,6 +276,108 @@ void Shell::startSessionServices()
     m_session->setUpClientTheme();
     if (!qEnvironmentVariableIsSet("BQS_NO_POLKIT_AGENT"))
         startPolkitAgent();
+    if (!qEnvironmentVariableIsSet("BQS_NO_SECRET"))
+        startSecretService();
+}
+
+void Shell::startSecretService()
+{
+#ifdef BQS_HAVE_BSECRET
+    if (m_secretChannel)
+        return;
+    const QString core = QStringLiteral(BQS_BSECRET_CORE);
+    if (!QFileInfo(core).isExecutable()) {
+        qInfo().noquote() << "bsecret-core is not installed (" << core << "); no B.Secret in this session";
+        return;
+    }
+    auto *channel = new SecretChannel(core, m_session->environment());
+    attachSecretChannel(channel);
+    channel->start();
+#endif
+}
+
+#ifdef BQS_HAVE_BSECRET
+void Shell::attachSecretChannel(SecretChannel *channel)
+{
+    delete m_secretChannel;
+    m_secretChannel = channel;
+    channel->setParent(this);
+    if (!m_secretPrompt) {
+        // One view for the shell's life; the answers are wired to each channel, with it as context.
+        m_secretPrompt = new SecretPromptView;
+        m_secretPrompt->hide();
+        connect(m_secretPrompt, &ShellWidget::damaged, this, [this](const QRegion &region) {
+            if (m_secretPromptVisible)
+                addDamage(region.translated(m_secretPromptGeometry.topLeft()) & QRegion(m_secretPromptGeometry));
+        });
+        connect(m_secretPrompt, &SecretPromptView::sizeChanged, this, [this] {
+            if (m_secretPromptVisible)
+                placeSecretPrompt();
+        });
+    }
+    connect(m_secretPrompt, &SecretPromptView::answeredSecret, channel, [this](std::optional<QByteArray> secret) {
+        const SecretChannel::Prompt prompt = m_secretPrompt->prompt();
+        closeSecretPrompt();
+        m_secretChannel->answerSecret(prompt, std::move(secret));
+    });
+    connect(m_secretPrompt, &SecretPromptView::answeredConsent, channel, [this](uint8_t consent) {
+        const SecretChannel::Prompt prompt = m_secretPrompt->prompt();
+        closeSecretPrompt();
+        m_secretChannel->answerConsent(prompt, consent);
+    });
+    connect(channel, &SecretChannel::promptReceived, this, [this](const SecretChannel::Prompt &prompt) {
+        m_secretPrompt->showPrompt(prompt);
+        showSecretPrompt();
+    });
+    connect(channel, &SecretChannel::promptWithdrawn, this, &Shell::closeSecretPrompt);
+}
+#endif
+
+void Shell::showSecretPrompt()
+{
+#ifdef BQS_HAVE_BSECRET
+    // Modal and on top: nothing else of the shell stays open under it.
+    closeMenu();
+    closeAudioManager();
+    closeNotificationManager();
+    hideToolTip();
+    m_keyboardTarget = nullptr;
+    m_secretPromptVisible = true;
+    m_secretPrompt->show();
+    placeSecretPrompt();
+#endif
+}
+
+void Shell::placeSecretPrompt()
+{
+#ifdef BQS_HAVE_BSECRET
+    const QSize size = m_secretPrompt->sizeHint();
+    m_secretPrompt->resize(size);
+    m_damage |= QRegion(m_secretPromptGeometry);
+    m_secretPromptGeometry = QRect(QPoint(m_outputGeometry.x() + (m_outputGeometry.width() - size.width()) / 2,
+                                          m_outputGeometry.y() + (m_outputGeometry.height() - size.height()) / 2),
+                                   size);
+    m_damage |= QRegion(m_secretPromptGeometry);
+    emit damaged();
+#endif
+}
+
+void Shell::closeSecretPrompt()
+{
+    if (!m_secretPromptVisible)
+        return;
+    m_secretPromptVisible = false;
+    if (m_pointerLayer == m_secretPrompt) {
+        m_pointerLayer = nullptr;
+        m_pointerTarget = nullptr;
+    }
+    if (m_hoverLayer == m_secretPrompt)
+        m_hoverLayer = nullptr;
+#ifdef BQS_HAVE_BSECRET
+    m_secretPrompt->hide();
+#endif
+    m_damage |= QRegion(m_secretPromptGeometry);
+    emit damaged();
 }
 
 void Shell::startPolkitAgent()
@@ -445,6 +552,10 @@ QList<Shell::Layer> Shell::layers() const
         result.append({ m_notificationManager, m_notificationManagerGeometry });
     if (m_toolTipVisible)
         result.append({ m_toolTip, m_toolTipGeometry, true, false });
+#ifdef BQS_HAVE_BSECRET
+    if (m_secretPromptVisible)
+        result.append({ m_secretPrompt, m_secretPromptGeometry });
+#endif
     return result;
 }
 
@@ -458,6 +569,11 @@ bool Shell::handlePointerPress(const QPoint &position, Qt::MouseButton button)
     QPoint local;
     ShellWidget *layer = layerAt(position, &local);
 
+#ifdef BQS_HAVE_BSECRET
+    // A B.Secret prompt is modal: a click elsewhere, or during its input guard, does nothing.
+    if (m_secretPromptVisible && (layer != m_secretPrompt || !m_secretPrompt->acceptsInput()))
+        return true;
+#endif
     if (m_menuVisible && layer != m_menu) {
         // A click that dismisses a menu is swallowed, so it cannot also land in
         // whatever the menu was covering.
@@ -514,7 +630,8 @@ bool Shell::handlePointerMove(const QPoint &position)
     // If a widget has grabbed the pointer (e.g. scrollbar, button, view),
     // it MUST receive the drag move events.
     if (m_pointerTarget && m_pointerLayer) {
-        const QRect layerGeom = (m_pointerLayer == m_notificationManager) ? m_notificationManagerGeometry
+        const QRect layerGeom = (m_pointerLayer == m_secretPrompt) ? m_secretPromptGeometry
+                              : (m_pointerLayer == m_notificationManager) ? m_notificationManagerGeometry
                               : (m_pointerLayer == m_menu) ? m_menuGeometry
                               : (m_pointerLayer == m_audioManager) ? m_audioManagerGeometry
                               : m_deskbarGeometry;
@@ -543,6 +660,11 @@ bool Shell::handlePointerMove(const QPoint &position)
 bool Shell::handlePointerRelease(const QPoint &position, Qt::MouseButton button)
 {
     m_pointerPosition = position;
+#ifdef BQS_HAVE_BSECRET
+    // Modal: a release whose press the prompt swallowed must not reach a client either.
+    if (m_secretPromptVisible && !(m_pointerTarget && m_pointerLayer == m_secretPrompt))
+        return true;
+#endif
     // A menu is opened by the release, never by the press: a menu that appeared
     // under the pointer on press would be dismissed by its own release.
     if (m_desktopMenuPending) {
@@ -562,7 +684,8 @@ bool Shell::handlePointerRelease(const QPoint &position, Qt::MouseButton button)
         m_pointerTarget = nullptr;
         m_pointerLayer = nullptr;
 
-        const QRect layerGeometry = (pointerLayer == m_menu) ? m_menuGeometry
+        const QRect layerGeometry = (pointerLayer == m_secretPrompt) ? m_secretPromptGeometry
+                                  : (pointerLayer == m_menu) ? m_menuGeometry
                                   : (pointerLayer == m_audioManager) ? m_audioManagerGeometry
                                   : (pointerLayer == m_notificationManager) ? m_notificationManagerGeometry
                                   : m_deskbarGeometry;
@@ -636,6 +759,11 @@ bool Shell::handleDesktopPress(const QPoint &position, Qt::MouseButton button)
 
 bool Shell::handleKeyPress(QKeyEvent *event)
 {
+#ifdef BQS_HAVE_BSECRET
+    // Every key goes to an open B.Secret prompt and none to a client: the PIN is typed into B.QS.
+    if (m_secretPromptVisible)
+        return m_secretPrompt->handleKey(event);
+#endif
     if (m_menuVisible)
         return m_menu->handleKey(event);
     if (event->key() == Qt::Key_D && event->modifiers() == Qt::MetaModifier) {

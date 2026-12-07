@@ -37,6 +37,8 @@ class DBusMenuModel;
 struct MenuItem;
 class MenuView;
 class NotificationManagerView;
+class SecretChannel;
+class SecretPromptView;
 class Session;
 class HelperSupervisor;
 class ShellWidget;
@@ -91,6 +93,14 @@ public:
      * BQS_NO_POLKIT_AGENT skips the agent.
      */
     void startSessionServices();
+#ifdef BQS_HAVE_BSECRET
+    /*!
+     * Draw and answer the prompts of B.Secret's core on \a channel (taken over). startSessionServices()
+     * does this with the installed bsecret-core; tests attach a channel of their own.
+     */
+    void attachSecretChannel(SecretChannel *channel);
+    SecretPromptView *secretPrompt() const { return m_secretPromptVisible ? m_secretPrompt : nullptr; }
+#endif
     //! Pass the XWayland display on to the applications the shell launches.
     void setX11Display(const QString &display);
 
@@ -198,6 +208,15 @@ private:
     Session *m_session = nullptr;
     HelperSupervisor *m_polkitAgent = nullptr;
     void startPolkitAgent();
+    // B.Secret's prompts (null without B.Secret): the topmost layer while one is up, and modal.
+    SecretChannel *m_secretChannel = nullptr;
+    SecretPromptView *m_secretPrompt = nullptr;
+    bool m_secretPromptVisible = false;
+    QRect m_secretPromptGeometry;
+    void startSecretService();
+    void showSecretPrompt();
+    void placeSecretPrompt();
+    void closeSecretPrompt();
     StatusNotifierManager *m_statusNotifierManager = nullptr;
     Deskbar *m_deskbar = nullptr;
     MenuView *m_menu = nullptr;

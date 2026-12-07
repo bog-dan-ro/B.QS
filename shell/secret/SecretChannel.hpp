@@ -1,0 +1,96 @@
+#pragma once
+
+#include <QByteArray>
+#include <QList>
+#include <QObject>
+#include <QProcessEnvironment>
+#include <QString>
+
+#include <optional>
+#include <utility>
+
+class QSocketNotifier;
+
+namespace bqs::shell {
+
+class HelperSupervisor;
+
+/*!
+ * B.QS's end of B.Secret's prompt channel (B.Secret docs/protocols.md §3).
+ *
+ * B.QS starts bsecret-core with one end of a socketpair as its fd 3 and keeps the other end: that
+ * socket is the trusted path. Only B.QS can answer the core's prompts - a PIN, a passphrase, a
+ * consent - and nothing typed into them reaches a Wayland client or the core's broker. The core
+ * gets fd 3 and stdin/out/err only (every other B.QS descriptor, the DRM one included, is closed
+ * in the child) and an environment cut down to what it needs.
+ *
+ * One prompt at a time: the core waits for each answer. A core that dies is started again with a
+ * new channel; a prompt it left open is withdrawn.
+ */
+class SecretChannel final : public QObject
+{
+    Q_OBJECT
+
+public:
+    // The prompt types and custodies of B.Secret's protocol (static_asserts in the .cpp keep them so).
+    static constexpr uint16_t kUnlockPrompt = 0x0200;
+    static constexpr uint16_t kConsentPrompt = 0x0201;
+    static constexpr uint16_t kConfirmEnrolPrompt = 0x0203;
+    static constexpr uint16_t kNewSecretPrompt = 0x0204;
+    static constexpr uint16_t kShowSecretPrompt = 0x0205;
+    static constexpr uint16_t kCustodyCard = 2;
+    static constexpr uint16_t kCustodyTpm = 3;
+    static constexpr uint16_t kCustodyPassphrase = 4;
+    static constexpr uint16_t kCustodyRecovery = 5;
+    //! Unlock and NewSecret are answered with a secret, the others with a yes or no.
+    static bool takesSecret(uint16_t type) { return type == kUnlockPrompt || type == kNewSecretPrompt; }
+
+    struct Prompt
+    {
+        uint16_t type = 0; // B.Secret proto::k*Prompt
+        uint32_t id = 0;
+        uint16_t custody = 0; // the recipient type: 2 card, 3 TPM, 4 passphrase, 5 recovery key
+        int tries = -1; // Unlock: PIN tries left, -1 unknown
+        QString label; // Unlock: the card's label; Consent: the secret's label
+        QString exe; // Consent, ConfirmEnrol: the program asking
+        QString text; // ShowSecret: the recovery key
+        QList<std::pair<uint16_t, QString>> items; // ConfirmEnrol: custody and label, in order
+    };
+
+    //! Starts \a core with \a environment reduced to what the core may see.
+    SecretChannel(const QString &core, const QProcessEnvironment &environment, QObject *parent = nullptr);
+    //! A channel on an already connected socket and no process, for tests.
+    explicit SecretChannel(int socket, QObject *parent = nullptr);
+    ~SecretChannel() override;
+
+    void start();
+    bool isLocked() const { return m_locked; }
+
+    //! Answers an Unlock or NewSecret prompt; no \a secret = cancelled. The secret is wiped after use.
+    void answerSecret(const Prompt &prompt, std::optional<QByteArray> secret);
+    //! Answers a Consent, ConfirmEnrol or ShowSecret prompt: 0 no, 1 yes (once), 2 yes until lock.
+    void answerConsent(const Prompt &prompt, uint8_t consent);
+
+    //! The core's environment: what B.Secret's core accepts from B.QS, nothing else (no LD_*).
+    static QProcessEnvironment coreEnvironment(const QProcessEnvironment &session);
+
+Q_SIGNALS:
+    void promptReceived(const bqs::shell::SecretChannel::Prompt &prompt);
+    //! The core went away with a prompt open: hide it, its answer has nowhere to go.
+    void promptWithdrawn();
+    void lockedChanged(bool locked);
+
+private:
+    void attach(int socket);
+    void detach();
+    void readPrompt();
+    void send(const uint8_t *data, size_t size);
+
+    HelperSupervisor *m_core = nullptr;
+    int m_socket = -1;
+    QSocketNotifier *m_notifier = nullptr;
+    std::optional<uint32_t> m_open; // the id of the prompt awaiting an answer
+    bool m_locked = true;
+};
+
+} // namespace bqs::shell

@@ -340,6 +340,7 @@ void tst_secretprompt::shellIsModal()
     QCOMPARE(geometry.left(), (800 - geometry.width()) / 2);
     QCOMPARE(geometry.top(), (600 - geometry.height()) / 2);
 
+    QVERIFY(!shell.allowsScreenshot()); // a prompt can show a recovery key
     // A click outside does nothing and does not close it; every key goes to it.
     QVERIFY(shell.handlePointerPress(QPoint(5, 5), Qt::LeftButton));
     QVERIFY(shell.handlePointerRelease(QPoint(5, 5), Qt::LeftButton));
@@ -351,6 +352,7 @@ void tst_secretprompt::shellIsModal()
     QKeyEvent enter(QEvent::KeyPress, Qt::Key_Return, Qt::NoModifier);
     QVERIFY(shell.handleKeyPress(&enter));
     QVERIFY(!shell.secretPrompt());
+    QVERIFY(shell.allowsScreenshot());
     const auto a = core.receive();
     QVERIFY(a);
     const auto &unlock = std::get<proto::UnlockAnswer>(a->answer);

@@ -93,6 +93,8 @@ public:
      * BQS_NO_POLKIT_AGENT skips the agent.
      */
     void startSessionServices();
+    //! False while a B.Secret prompt is up: no screenshot may keep a recovery key or a prompt.
+    bool allowsScreenshot() const { return !m_secretPromptVisible; }
 #ifdef BQS_HAVE_BSECRET
     /*!
      * Draw and answer the prompts of B.Secret's core on \a channel (taken over). startSessionServices()

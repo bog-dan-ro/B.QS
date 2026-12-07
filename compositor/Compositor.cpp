@@ -469,6 +469,12 @@ void Compositor::captureScreenshot(Gl13Renderer *renderer, const QString &id)
 {
     if (!m_screenshotPending)
         return;
+    if (!m_shell->allowsScreenshot()) {
+        // A B.Secret prompt appeared between Print and this frame: drop the screenshot.
+        m_screenshotPending = false;
+        m_screenshotParts.clear();
+        return;
+    }
     const auto configurations = m_displayManager->configurations();
     const auto found = std::find_if(configurations.cbegin(), configurations.cend(),
                                     [&id](const auto &configuration) { return configuration.id == id; });
@@ -1159,7 +1165,8 @@ void Compositor::handleKeyPress(QKeyEvent *event)
         m_windowManager->endWindowCycle();
 
     if (key->key() == Qt::Key_Print) {
-        if (!key->isAutoRepeat())
+        // Never while a B.Secret prompt is up: it can show a recovery key.
+        if (!key->isAutoRepeat() && m_shell->allowsScreenshot())
             requestScreenshot();
         consumeKeyPress(key);
         return;

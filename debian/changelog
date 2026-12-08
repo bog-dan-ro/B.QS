@@ -1,3 +1,18 @@
+bqs (0.2.18-1) unstable; urgency=medium
+
+  * Start B.Secret with the session when it is installed, and draw its
+    prompts - unlock, consent and enrolment - in the shell itself: above
+    every window, with the keyboard to themselves, starting on "no", and
+    deaf to input for 500 ms after they appear. BQS_NO_SECRET skips it.
+  * With B.Secret, run the session bus with its configuration: only
+    B.Secret can own the Secret Service name, and nothing can monitor the
+    bus that carries released secrets.
+  * Ignore Print while a B.Secret prompt is up, so a recovery key cannot
+    end up in ~/Pictures.
+  * Build against bsecret-dev; recommend bsecret.
+
+ -- BogDan Vatra <bogdan@kde.org>  Tue, 08 Dec 2026 10:50:00 +0200
+
 bqs (0.2.17-1) unstable; urgency=medium
 
   * Pin the BQS style in the client theme file. 0.2.16 meant to, but tested

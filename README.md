@@ -1,4 +1,4 @@
-# B.QS
+# B.QS: What happens in the GPU stays in the GPU!
 
 **B.QS** is a Wayland compositor and desktop shell inspired by **BeOS/Haiku and KDE**, designed for legacy workstations and initially targeting a **Sun Blade 2500** with a **3DLabs Wildcat 4 / XVR-1200** GPU.
 

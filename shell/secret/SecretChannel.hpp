@@ -47,6 +47,8 @@ public:
     static constexpr uint8_t kAskConfirm = 4; // yes or no
     static constexpr uint8_t kAskMessage = 5; // one button
     static constexpr qsizetype kMaxAskAnswer = 255;
+    //! A signature for ssh through B.Secret's SSH agent: answered with answerSsh().
+    static constexpr uint16_t kSshSignPrompt = 0x0207;
     static constexpr uint16_t kCustodyCard = 2;
     static constexpr uint16_t kCustodyTpm = 3;
     static constexpr uint16_t kCustodyPassphrase = 4;
@@ -73,6 +75,12 @@ public:
         uint8_t askKind = 0;
         QString requester, requesterName, starter, starterName, reported;
         QString askTitle, description, fieldPrompt, okLabel, cancelLabel;
+        // SshSign: exe is ssh, starter/starterName who started it; host is empty unless B.Secret confirmed
+        // it through known_hosts; askPin: B.Secret wants the card PIN too (tries above); untilLock: whether
+        // "until locked" may be offered.
+        QString user, host, fingerprint, keyLabel;
+        bool askPin = false;
+        bool untilLock = false;
     };
 
     //! Starts \a core with \a environment reduced to what the core may see.
@@ -89,6 +97,9 @@ public:
     void answerSecret(const Prompt &prompt, std::optional<QByteArray> secret);
     //! Answers a Consent, ConfirmEnrol or ShowSecret prompt: 0 no, 1 yes (once), 2 yes until lock.
     void answerConsent(const Prompt &prompt, uint8_t consent);
+    //! Answers an SshSign prompt: the consent as above and, when the prompt asked for it, the PIN (wiped
+    //! after use). No PIN with a no.
+    void answerSsh(const Prompt &prompt, uint8_t consent, std::optional<QByteArray> pin);
 
     //! The core's environment: what B.Secret's core accepts from B.QS, nothing else (no LD_*).
     static QProcessEnvironment coreEnvironment(const QProcessEnvironment &session);

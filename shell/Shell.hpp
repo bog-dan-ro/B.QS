@@ -217,7 +217,9 @@ private:
     wm::WindowManager *m_windowManager = nullptr;
     Session *m_session = nullptr;
     HelperSupervisor *m_polkitAgent = nullptr;
+    HelperSupervisor *m_sshAgent = nullptr; // the plain ssh-agent, when B.Secret's is turned off
     void startPolkitAgent();
+    void startSshAgent(bool bsecret);
     // B.Secret's prompts (null without B.Secret): the topmost layer while one is up, and modal.
     SecretChannel *m_secretChannel = nullptr;
     SecretPromptView *m_secretPrompt = nullptr;

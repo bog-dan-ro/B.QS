@@ -18,6 +18,8 @@ namespace {
 constexpr int kWidth = 420;
 constexpr qsizetype kMaxSecret = 64; // B.Secret's prompt answers carry at most 64 bytes
 constexpr qsizetype kMaxTpmPin = 32; // a TPM authValue is at most a SHA-256 digest
+constexpr int kMinCardPin = 6; // a PIV PIN
+constexpr int kMaxCardPin = 8;
 
 QString custodyName(uint16_t custody, const QString &label)
 {
@@ -182,6 +184,9 @@ void SecretPromptView::showPrompt(const SecretChannel::Prompt &prompt)
     case SecretChannel::kAskPrompt:
         showAsk(prompt);
         break;
+    case SecretChannel::kSshSignPrompt:
+        showSshSign(prompt);
+        break;
     case SecretChannel::kShowSecretPrompt:
         m_title->setText(tr("Your recovery key"));
         m_message->setText(tr("Write this key down and keep it away from this computer. It opens your secrets "
@@ -279,6 +284,69 @@ void SecretPromptView::showAsk(const SecretChannel::Prompt &prompt)
     }
 }
 
+namespace {
+
+QString triesText(int tries)
+{
+    if (tries == 1)
+        return SecretPromptView::tr("One try is left before the card locks.");
+    if (tries > 1)
+        return SecretPromptView::tr("%1 tries left.").arg(tries);
+    return {};
+}
+
+} // namespace
+
+void SecretPromptView::showSshSign(const SecretChannel::Prompt &prompt)
+{
+    m_title->setText(tr("An SSH login with your smart card"));
+    const QString key = prompt.keyLabel.isEmpty() ? tr("your card's key") : tr("the key ‘%1’").arg(prompt.keyLabel);
+    const QString program = prompt.starter.isEmpty() && prompt.starterName.isEmpty()
+            ? prompt.exe
+            : tr("%1, started by %2,").arg(prompt.exe, who(prompt.starter, prompt.starterName));
+    QString from = prompt.host.isEmpty()
+            ? tr("%1 wants to log in as “%2” to a host that known_hosts does not confirm, with %3.")
+                      .arg(program, prompt.user, key)
+            : tr("%1 wants to log in as “%2” to %3 with %4.").arg(program, prompt.user, prompt.host, key);
+    from += QLatin1Char('\n') + tr("Host key: %1").arg(prompt.fingerprint);
+    m_from->setText(from);
+    m_from->show();
+    if (prompt.askPin) {
+        QString text = tr("Type the card's PIN to allow it.");
+        if (const QString tries = triesText(prompt.tries); !tries.isEmpty())
+            text += QLatin1Char(' ') + tries;
+        m_message->setText(text);
+        m_first->setPlaceholderText(tr("PIN"));
+        m_first->setMaxLength(kMaxCardPin);
+        m_first->show();
+        m_focusChain = { m_first };
+    } else {
+        m_message->setText(QString());
+    }
+    addButton(tr("Deny"), [this] { answerSsh(0); });
+    addButton(tr("Allow once"), [this] { answerSsh(1); });
+    if (prompt.untilLock)
+        addButton(tr("Allow until locked"), [this] { answerSsh(2); });
+}
+
+// A yes needs the PIN when it was asked for: 6 to 8 characters, or the prompt stays.
+void SecretPromptView::answerSsh(uint8_t consent)
+{
+    if (consent == 0 || !m_prompt.askPin) {
+        clearFields();
+        emit answeredSsh(consent, std::nullopt);
+        return;
+    }
+    QByteArray pin = m_first->text().toUtf8();
+    if (pin.size() < kMinCardPin || pin.size() > kMaxCardPin) {
+        showError(tr("The card's PIN has %1 to %2 characters.").arg(kMinCardPin).arg(kMaxCardPin));
+        focusAt(0);
+        return;
+    }
+    clearFields();
+    emit answeredSsh(consent, std::move(pin));
+}
+
 void SecretPromptView::setMark(const SecretMark &mark)
 {
     m_mark = mark;
@@ -369,7 +437,9 @@ void SecretPromptView::moveFocus(int step)
 void SecretPromptView::cancel()
 {
     clearFields();
-    if (SecretChannel::takesSecret(m_prompt.type))
+    if (isSsh())
+        emit answeredSsh(0, std::nullopt);
+    else if (SecretChannel::takesSecret(m_prompt.type))
         emit answeredSecret(std::nullopt);
     else
         emit answeredConsent(0);
@@ -378,6 +448,11 @@ void SecretPromptView::cancel()
 void SecretPromptView::submit()
 {
     const QString first = m_first->text();
+    if (isSsh()) {
+        if (!first.isEmpty())
+            answerSsh(1); // Enter after typing the PIN: the deliberate yes, once
+        return;
+    }
     if (isAsk()) {
         // A program's question: an empty answer is an answer; at most what the channel carries.
         if (!m_second->isHidden() && m_second->text() != first) {

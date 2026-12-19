@@ -29,6 +29,10 @@ namespace bqs::shell {
  * appearing is dropped, so a key or click meant for a window cannot answer it. A consent or an
  * enrolment step starts on its "no" button: Enter alone does not say yes.
  *
+ * A signature for ssh (B.Secret's SSH agent) names the program, who started it, the account and the host
+ * (by name only when B.Secret confirmed it, and always by its key's fingerprint); with the card PIN asked
+ * too, Enter in the PIN field allows once, otherwise the prompt starts on Deny.
+ *
  * B.Secret's own prompts carry the session's mark; another program's question (Ask) never does. An Ask
  * is drawn apart: B.QS's line naming the requester and who started it, then the program's own text as a
  * quotation. Every text a program supplies is shown as plain text, never as rich text.
@@ -61,6 +65,8 @@ Q_SIGNALS:
     void answeredSecret(std::optional<QByteArray> secret);
     //! Consent, ConfirmEnrol, ShowSecret: 0 no, 1 yes (once), 2 yes until lock.
     void answeredConsent(uint8_t consent);
+    //! SshSign: the consent as above and the PIN typed (only when asked, never with a no).
+    void answeredSsh(uint8_t consent, std::optional<QByteArray> pin);
     //! The prompt changed its size (a new prompt, an error line): place it again.
     void sizeChanged();
 
@@ -77,7 +83,10 @@ private:
     void showError(const QString &error);
     void clearFields();
     void showAsk(const SecretChannel::Prompt &prompt);
+    void showSshSign(const SecretChannel::Prompt &prompt);
+    void answerSsh(uint8_t consent);
     bool isAsk() const { return m_prompt.type == SecretChannel::kAskPrompt; }
+    bool isSsh() const { return m_prompt.type == SecretChannel::kSshSignPrompt; }
 
     SecretChannel::Prompt m_prompt;
     QLabel *m_title = nullptr;

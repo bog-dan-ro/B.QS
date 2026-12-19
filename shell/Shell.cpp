@@ -30,6 +30,7 @@
 #include <QCoreApplication>
 #include <QApplication>
 #include <QDir>
+#include <QFile>
 #include <QFileInfo>
 #include <QKeyEvent>
 
@@ -39,6 +40,7 @@
 #include "shell/secret/SecretPromptView.hpp"
 #include <QMouseEvent>
 #include <QResizeEvent>
+#include <QSettings>
 #include <QStandardPaths>
 #include <QTimer>
 #include <QUrl>
@@ -286,12 +288,13 @@ void Shell::setSecretMarkHidden(bool hidden)
 
 void Shell::startSessionServices()
 {
-    // First: every client launched from here on, the agent included, gets the theme.
+    // First: every client launched from here on, the agent included, gets the theme, and B.Secret's SSH
+    // environment (set as it starts).
     m_session->setUpClientTheme();
-    if (!qEnvironmentVariableIsSet("BQS_NO_POLKIT_AGENT"))
-        startPolkitAgent();
     if (!qEnvironmentVariableIsSet("BQS_NO_SECRET"))
         startSecretService();
+    if (!qEnvironmentVariableIsSet("BQS_NO_POLKIT_AGENT"))
+        startPolkitAgent();
 }
 
 void Shell::startSecretService()
@@ -304,9 +307,55 @@ void Shell::startSecretService()
         qInfo().noquote() << "bsecret-core is not installed (" << core << "); no B.Secret in this session";
         return;
     }
-    auto *channel = new SecretChannel(core, m_session->environment());
+    // [Secret] sshAgent, on unless set to false: B.Secret is the session's SSH agent (handoff 05, A1).
+    const QString key = QStringLiteral("Secret/sshAgent");
+    const bool sshAgent = qEnvironmentVariableIsSet("BQS_SETTINGS_FILE")
+            ? QSettings(qEnvironmentVariable("BQS_SETTINGS_FILE"), QSettings::IniFormat).value(key, true).toBool()
+            : QSettings(QStringLiteral("BQS"), QStringLiteral("B.QS")).value(key, true).toBool();
+    QProcessEnvironment environment = m_session->environment();
+    if (sshAgent)
+        environment.insert(QStringLiteral("BSECRET_SSH_AGENT"), QStringLiteral("1"));
+    auto *channel = new SecretChannel(core, environment);
     attachSecretChannel(channel);
     channel->start();
+    startSshAgent(sshAgent);
+#endif
+}
+
+/*!
+ * The session's SSH agent: B.Secret's socket when \a bsecret, else a plain ssh-agent whose confirmations
+ * (keys added with ssh-add -c) go through bsecret-askpass. Either way SSH_ASKPASS is bsecret-askpass. Off,
+ * the card stays verified after ssh-agent's PKCS#11 use and any program of the user signs (handoff 05, F3/F4).
+ */
+void Shell::startSshAgent(bool bsecret)
+{
+#ifdef BQS_HAVE_BSECRET
+    const QString askpass = QStringLiteral(BQS_BSECRET_ASKPASS);
+    const QString usedAskpass = QFileInfo(askpass).isExecutable() ? askpass : QString();
+    const QString runtime = qEnvironmentVariable("XDG_RUNTIME_DIR");
+    if (runtime.isEmpty()) {
+        m_session->setSshEnvironment({}, usedAskpass);
+        return;
+    }
+    if (bsecret) {
+        m_session->setSshEnvironment(runtime + QStringLiteral("/bsecret/ssh-agent"), usedAskpass);
+        return;
+    }
+    m_session->setSshEnvironment({}, usedAskpass); // ssh-agent runs askpass with its own environment
+    const QString program = QStandardPaths::findExecutable(QStringLiteral("ssh-agent"));
+    if (program.isEmpty() || m_sshAgent)
+        return;
+    const QString socket = runtime + QStringLiteral("/bqs-ssh-agent");
+    m_sshAgent = new HelperSupervisor(program, { QStringLiteral("-D"), QStringLiteral("-a"), socket },
+                                      m_session->environment(), {}, this);
+    m_sshAgent->setPrepare([socket](QProcess &) {
+        QFile::remove(socket); // an earlier agent's: ssh-agent refuses to bind over it
+        return true;
+    });
+    m_sshAgent->start();
+    m_session->setSshEnvironment(socket, usedAskpass);
+#else
+    Q_UNUSED(bsecret);
 #endif
 }
 
@@ -346,6 +395,12 @@ void Shell::attachSecretChannel(SecretChannel *channel)
         closeSecretPrompt();
         m_secretChannel->answerConsent(prompt, consent);
     });
+    connect(m_secretPrompt, &SecretPromptView::answeredSsh, channel,
+            [this](uint8_t consent, std::optional<QByteArray> pin) {
+                const SecretChannel::Prompt prompt = m_secretPrompt->prompt();
+                closeSecretPrompt();
+                m_secretChannel->answerSsh(prompt, consent, std::move(pin));
+            });
     connect(channel, &SecretChannel::promptReceived, this, [this](const SecretChannel::Prompt &prompt) {
         m_secretPrompt->showPrompt(prompt);
         showSecretPrompt();

@@ -123,7 +123,8 @@ if(TARGET BSecret::Prompt)
         secret/SecretPromptView.hpp
     )
     target_link_libraries(bqs_shell PUBLIC BSecret::Prompt)
-    target_compile_definitions(bqs_shell PUBLIC BQS_HAVE_BSECRET PRIVATE BQS_BSECRET_CORE="${BSecret_CORE}")
+    target_compile_definitions(bqs_shell PUBLIC BQS_HAVE_BSECRET PRIVATE BQS_BSECRET_CORE="${BSecret_CORE}"
+                                                                     BQS_BSECRET_ASKPASS="${BSecret_ASKPASS}")
 endif()
 
 if(TARGET PkgConfig::PulseAudio)

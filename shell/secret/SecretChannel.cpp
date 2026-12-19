@@ -25,7 +25,8 @@ static_assert(SecretChannel::kUnlockPrompt == proto::kUnlockPrompt
               && SecretChannel::kConfirmEnrolPrompt == proto::kConfirmEnrolPrompt
               && SecretChannel::kNewSecretPrompt == proto::kNewSecretPrompt
               && SecretChannel::kShowSecretPrompt == proto::kShowSecretPrompt
-              && SecretChannel::kAskPrompt == proto::kAskPrompt);
+              && SecretChannel::kAskPrompt == proto::kAskPrompt
+              && SecretChannel::kSshSignPrompt == proto::kSshSignPrompt);
 static_assert(SecretChannel::kAskSecret == uint8_t(proto::AskKind::Secret)
               && SecretChannel::kAskNewSecret == uint8_t(proto::AskKind::NewSecret)
               && SecretChannel::kAskText == uint8_t(proto::AskKind::Text)
@@ -107,7 +108,8 @@ QProcessEnvironment SecretChannel::coreEnvironment(const QProcessEnvironment &se
 {
     static const QStringList kKeep = {
         QStringLiteral("HOME"),           QStringLiteral("XDG_RUNTIME_DIR"),          QStringLiteral("XDG_DATA_HOME"),
-        QStringLiteral("XDG_STATE_HOME"), QStringLiteral("DBUS_SESSION_BUS_ADDRESS"), QStringLiteral("LANG")
+        QStringLiteral("XDG_STATE_HOME"), QStringLiteral("DBUS_SESSION_BUS_ADDRESS"), QStringLiteral("LANG"),
+        QStringLiteral("BSECRET_SSH_AGENT") // the session's SSH agent setting, passed on to the broker
     };
     QProcessEnvironment core;
     for (const QString &name : session.keys()) {
@@ -200,6 +202,17 @@ void SecretChannel::readPrompt()
                     prompt.fieldPrompt = fromView(p.prompt);
                     prompt.okLabel = fromView(p.ok);
                     prompt.cancelLabel = fromView(p.cancel);
+                } else if constexpr (std::is_same_v<T, proto::SshSignPrompt>) {
+                    prompt.exe = fromView(p.exe);
+                    prompt.starter = fromView(p.starter);
+                    prompt.starterName = fromView(p.starterName);
+                    prompt.user = fromView(p.user);
+                    prompt.host = fromView(p.host);
+                    prompt.fingerprint = fromView(p.fingerprint);
+                    prompt.keyLabel = fromView(p.key);
+                    prompt.askPin = p.askPin;
+                    prompt.tries = p.tries;
+                    prompt.untilLock = p.untilLock;
                 }
             },
             decoded->prompt);
@@ -231,11 +244,32 @@ void SecretChannel::answerSecret(const Prompt &prompt, std::optional<QByteArray>
 
 void SecretChannel::answerConsent(const Prompt &prompt, uint8_t consent)
 {
-    if (m_open != prompt.id || proto::takesSecret(prompt.type))
+    if (m_open != prompt.id || proto::takesSecret(prompt.type) || prompt.type == kSshSignPrompt)
         return;
     std::vector<uint8_t> buffer(proto::kMaxMessage);
     if (const auto encoded = proto::encodeAnswer(buffer, prompt.type, prompt.id, proto::Consent(consent)))
         send(encoded->data(), encoded->size());
+}
+
+void SecretChannel::answerSsh(const Prompt &prompt, uint8_t consent, std::optional<QByteArray> pin)
+{
+    if (m_open != prompt.id || prompt.type != kSshSignPrompt) {
+        if (pin)
+            wipe(*pin);
+        return;
+    }
+    std::vector<uint8_t> buffer(proto::kMaxMessage);
+    proto::SshAnswer answer; // Deny unless it is a yes this protocol knows
+    if (consent == uint8_t(proto::Consent::AllowOnce) || consent == uint8_t(proto::Consent::AllowUntilLock)) {
+        answer.consent = proto::Consent(consent);
+        if (pin && size_t(pin->size()) <= proto::kMaxPin)
+            answer.pin = bsecret::ByteView(reinterpret_cast<const uint8_t *>(pin->constData()), size_t(pin->size()));
+    }
+    if (const auto encoded = proto::encodeAnswer(buffer, prompt.type, prompt.id, answer))
+        send(encoded->data(), encoded->size());
+    if (pin)
+        wipe(*pin);
+    wipe(buffer);
 }
 
 void SecretChannel::send(const uint8_t *data, size_t size)

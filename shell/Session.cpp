@@ -134,6 +134,17 @@ void Session::updateClientTheme()
     }
 }
 
+void Session::setSshEnvironment(const QString &agentSocket, const QString &askpass)
+{
+    if (!agentSocket.isEmpty())
+        m_environment.insert(QStringLiteral("SSH_AUTH_SOCK"), agentSocket);
+    if (!askpass.isEmpty()) {
+        m_environment.insert(QStringLiteral("SSH_ASKPASS"), askpass);
+        m_environment.insert(QStringLiteral("SSH_ASKPASS_REQUIRE"), QStringLiteral("prefer"));
+    }
+    m_applicationLauncher->setEnvironment(m_environment);
+}
+
 void Session::setX11Display(const QString &display)
 {
     if (display.isEmpty())

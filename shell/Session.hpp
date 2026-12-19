@@ -48,6 +48,12 @@ public:
 
     //! Tell launched clients about the X display, once XWayland has one.
     void setX11Display(const QString &display);
+    /*!
+     * The session's SSH setup (B.Secret handoff 05): \a agentSocket as SSH_AUTH_SOCK (empty: left as it
+     * is), \a askpass as SSH_ASKPASS with SSH_ASKPASS_REQUIRE=prefer, so that ssh, ssh-add and ssh-agent ask
+     * on B.Secret's trusted path rather than in a terminal or a client window (empty: left as it is).
+     */
+    void setSshEnvironment(const QString &agentSocket, const QString &askpass);
 
 Q_SIGNALS:
     void applicationsChanged();

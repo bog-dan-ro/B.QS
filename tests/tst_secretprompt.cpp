@@ -2,6 +2,7 @@
 // own codec on the other end of a socketpair), the shell's modal routing, and the real bsecret-core
 // and bsecret client end to end. Built only with B.Secret (BQS_HAVE_BSECRET).
 #include "decorations/BeDecoration.hpp"
+#include "shell/Session.hpp"
 #include "shell/Shell.hpp"
 #include "shell/ShellWidget.hpp"
 #include "shell/secret/SecretChannel.hpp"
@@ -130,6 +131,10 @@ private Q_SLOTS:
     void askKinds();
     void markOnOwnPromptsOnly();
     void channelDecodesAsk();
+    void sshSignNamesProgramUserHost();
+    void sshSignPinAndChoices();
+    void channelDecodesSshSign();
+    void sessionSshEnvironment();
     void shellHidesMarkForScreenshot();
     void coreGetsOnlyItsChannel();
     void realCoreEndToEnd();
@@ -384,6 +389,30 @@ SecretChannel::Prompt askPrompt(uint8_t kind)
     return p;
 }
 
+SecretChannel::Prompt sshPrompt(bool askPin, bool untilLock, const QString &host = QStringLiteral("blade"))
+{
+    SecretChannel::Prompt p = prompt(SecretChannel::kSshSignPrompt);
+    p.exe = QStringLiteral("/usr/bin/ssh");
+    p.starter = QStringLiteral("/usr/bin/bash");
+    p.starterName = QStringLiteral("bash");
+    p.user = QStringLiteral("bogdan");
+    p.host = host;
+    p.fingerprint = QStringLiteral("SHA256:KiXIkranibh+mG8+jkJCstD4RM6Z2jiww1M2mHuI5qY");
+    p.keyLabel = QStringLiteral("PIV AUTH");
+    p.askPin = askPin;
+    p.tries = askPin ? 4 : -1;
+    p.untilLock = untilLock;
+    return p;
+}
+
+QStringList buttonTexts(const SecretPromptView &view)
+{
+    QStringList texts;
+    for (const QPushButton *b : view.findChildren<QPushButton *>())
+        texts.append(b->text());
+    return texts;
+}
+
 } // namespace
 
 void tst_secretprompt::askNamesRequesterAndQuotes()
@@ -531,6 +560,139 @@ void tst_secretprompt::channelDecodesAsk()
     a = core.receive();
     QVERIFY(a);
     QVERIFY(std::get<proto::UnlockAnswer>(a->answer).cancelled);
+}
+
+void tst_secretprompt::sshSignNamesProgramUserHost()
+{
+    SecretPromptView view;
+    view.setInputGuard(std::chrono::milliseconds(0));
+    view.setMark(bqs::shell::SecretMark{ 1, 2 });
+    view.showPrompt(sshPrompt(false, true));
+    const QString text = textOf(view);
+    QVERIFY2(text.contains(QStringLiteral(
+                     "/usr/bin/ssh, started by /usr/bin/bash, wants to log in as “bogdan” to blade with the key ‘PIV AUTH’.")),
+             qPrintable(text));
+    QVERIFY(text.contains(QStringLiteral("Host key: SHA256:KiXIkranibh+mG8+jkJCstD4RM6Z2jiww1M2mHuI5qY")));
+    QVERIFY(view.showsMark()); // B.Secret's own prompt
+    // A host B.Secret could not confirm is not named: the fingerprint is all there is.
+    view.showPrompt(sshPrompt(false, true, QString()));
+    QVERIFY(textOf(view).contains(QStringLiteral("to a host that known_hosts does not confirm, with the key")));
+    // Not a requester the broker could identify: the name it gives itself, said so.
+    auto anonymous = sshPrompt(false, false);
+    anonymous.starter.clear();
+    anonymous.starterName = QStringLiteral("<b>sh</b>");
+    view.showPrompt(anonymous);
+    QVERIFY(textOf(view).contains(QStringLiteral("a program that cannot be identified (it calls itself “<b>sh</b>”)")));
+    for (const QLabel *label : view.findChildren<QLabel *>())
+        QCOMPARE(label->textFormat(), Qt::PlainText);
+}
+
+void tst_secretprompt::sshSignPinAndChoices()
+{
+    SecretPromptView view;
+    view.setInputGuard(std::chrono::milliseconds(0));
+    QSignalSpy ssh(&view, &SecretPromptView::answeredSsh);
+    QSignalSpy consent(&view, &SecretPromptView::answeredConsent);
+
+    // The PIN kept, "until locked" offered: three buttons, the field hidden, Enter alone says no.
+    view.showPrompt(sshPrompt(false, true));
+    QCOMPARE(buttonTexts(view), QStringList({ QStringLiteral("Deny"), QStringLiteral("Allow once"),
+                                              QStringLiteral("Allow until locked") }));
+    QVERIFY(view.findChild<QLineEdit *>()->isHidden());
+    press(view, Qt::Key_Return);
+    QCOMPARE(ssh.size(), 1);
+    QCOMPARE(ssh.at(0).at(0).value<uint8_t>(), uint8_t(0));
+    QVERIFY(!ssh.at(0).at(1).value<std::optional<QByteArray>>());
+    view.showPrompt(sshPrompt(false, true));
+    press(view, Qt::Key_Tab);
+    press(view, Qt::Key_Tab);
+    press(view, Qt::Key_Return); // "Allow until locked"
+    QCOMPARE(ssh.size(), 2);
+    QCOMPARE(ssh.at(1).at(0).value<uint8_t>(), uint8_t(2));
+    QVERIFY(!ssh.at(1).at(1).value<std::optional<QByteArray>>());
+
+    // No vault unlocked: no "until locked"; the PIN asked, with the tries left.
+    view.showPrompt(sshPrompt(true, false));
+    QCOMPARE(buttonTexts(view), QStringList({ QStringLiteral("Deny"), QStringLiteral("Allow once") }));
+    QVERIFY(textOf(view).contains(QStringLiteral("4 tries left.")));
+    press(view, Qt::Key_Return); // an empty field: nothing
+    QCOMPARE(ssh.size(), 2);
+    type(view, QStringLiteral("12345"));
+    press(view, Qt::Key_Return); // too short for a card PIN: the prompt stays
+    QCOMPARE(ssh.size(), 2);
+    QVERIFY(textOf(view).contains(QStringLiteral("The card's PIN has 6 to 8 characters.")));
+    type(view, QStringLiteral("6"));
+    press(view, Qt::Key_Return); // the PIN typed and Enter: allow once
+    QCOMPARE(ssh.size(), 3);
+    QCOMPARE(ssh.at(2).at(0).value<uint8_t>(), uint8_t(1));
+    QCOMPARE(*ssh.at(2).at(1).value<std::optional<QByteArray>>(), QByteArray("123456"));
+    view.showPrompt(sshPrompt(true, false));
+    type(view, QStringLiteral("123456"));
+    press(view, Qt::Key_Escape); // a no carries no PIN
+    QCOMPARE(ssh.size(), 4);
+    QCOMPARE(ssh.at(3).at(0).value<uint8_t>(), uint8_t(0));
+    QVERIFY(!ssh.at(3).at(1).value<std::optional<QByteArray>>());
+    QCOMPARE(consent.size(), 0); // never answered as a plain consent: the core would wait for ever
+}
+
+void tst_secretprompt::channelDecodesSshSign()
+{
+    FakeCore core;
+    SecretChannel *channel = pairedChannel(core, this);
+    QVERIFY(channel);
+    QSignalSpy prompts(channel, &SecretChannel::promptReceived);
+    core.send(41, proto::SshSignPrompt{ "/usr/bin/ssh", "/usr/bin/bash", "bash", "bogdan", "[127.0.0.1]:2222",
+                                        "SHA256:abc", "PIV AUTH", true, 3, true });
+    QTRY_COMPARE(prompts.size(), 1);
+    auto p = prompts.at(0).at(0).value<SecretChannel::Prompt>();
+    QCOMPARE(p.type, SecretChannel::kSshSignPrompt);
+    QCOMPARE(p.exe, QStringLiteral("/usr/bin/ssh"));
+    QCOMPARE(p.starterName, QStringLiteral("bash"));
+    QCOMPARE(p.user, QStringLiteral("bogdan"));
+    QCOMPARE(p.host, QStringLiteral("[127.0.0.1]:2222"));
+    QCOMPARE(p.fingerprint, QStringLiteral("SHA256:abc"));
+    QCOMPARE(p.keyLabel, QStringLiteral("PIV AUTH"));
+    QVERIFY(p.askPin);
+    QCOMPARE(p.tries, 3);
+    QVERIFY(p.untilLock);
+    channel->answerConsent(p, 1); // the wrong answer type: nothing sent
+    QVERIFY(!core.receive());
+    channel->answerSsh(p, 2, QByteArray("123456"));
+    auto a = core.receive();
+    QVERIFY(a);
+    QCOMPARE(a->header.type, proto::kSshSignPrompt);
+    QCOMPARE(std::get<proto::SshAnswer>(a->answer).consent, proto::Consent::AllowUntilLock);
+    QCOMPARE(bsecret::text(std::get<proto::SshAnswer>(a->answer).pin), std::string("123456"));
+
+    core.send(42, proto::SshSignPrompt{ "/usr/bin/ssh", "", "", "u", "", "SHA256:x", "PIV AUTH", false, -1, false });
+    QTRY_COMPARE(prompts.size(), 2);
+    p = prompts.at(1).at(0).value<SecretChannel::Prompt>();
+    channel->answerSsh(p, 0, QByteArray("123456")); // a no: the PIN is dropped, not sent
+    a = core.receive();
+    QVERIFY(a);
+    QCOMPARE(std::get<proto::SshAnswer>(a->answer).consent, proto::Consent::Deny);
+    QVERIFY(std::get<proto::SshAnswer>(a->answer).pin.empty());
+
+    QProcessEnvironment session;
+    session.insert(QStringLiteral("BSECRET_SSH_AGENT"), QStringLiteral("1"));
+    session.insert(QStringLiteral("SSH_AUTH_SOCK"), QStringLiteral("/x"));
+    session.insert(QStringLiteral("LD_PRELOAD"), QStringLiteral("/evil.so"));
+    const QProcessEnvironment coreEnv = SecretChannel::coreEnvironment(session);
+    QCOMPARE(coreEnv.value(QStringLiteral("BSECRET_SSH_AGENT")), QStringLiteral("1"));
+    QVERIFY(!coreEnv.contains(QStringLiteral("SSH_AUTH_SOCK")));
+    QVERIFY(!coreEnv.contains(QStringLiteral("LD_PRELOAD")));
+}
+
+void tst_secretprompt::sessionSshEnvironment()
+{
+    bqs::shell::Session session(QStringLiteral("wayland-bqs-ssh-env-test"));
+    session.setSshEnvironment(QStringLiteral("/run/user/1000/bsecret/ssh-agent"),
+                              QStringLiteral("/usr/bin/bsecret-askpass"));
+    const QProcessEnvironment env = session.environment();
+    QCOMPARE(env.value(QStringLiteral("SSH_AUTH_SOCK")), QStringLiteral("/run/user/1000/bsecret/ssh-agent"));
+    QCOMPARE(env.value(QStringLiteral("SSH_ASKPASS")), QStringLiteral("/usr/bin/bsecret-askpass"));
+    QCOMPARE(env.value(QStringLiteral("SSH_ASKPASS_REQUIRE")), QStringLiteral("prefer"));
+    QVERIFY(!env.contains(QStringLiteral("BSECRET_SSH_AGENT"))); // the core's, not the clients'
 }
 
 void tst_secretprompt::shellHidesMarkForScreenshot()

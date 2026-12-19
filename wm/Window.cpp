@@ -34,6 +34,7 @@ Window::Window(ShellSurface *shellSurface, const deco::Decoration *decoration, Q
         emit damaged();
     });
     connect(m_shellSurface, &ShellSurface::windowGeometryChanged, this, &Window::adoptCommittedSize);
+    connect(m_view, &SurfaceView::subsurfaceBoundsChanged, this, &Window::adoptCommittedSize);
     if (QWaylandSurface *surface = m_view->surface()) {
         connect(surface, &QWaylandSurface::destinationSizeChanged, this, &Window::adoptCommittedSize);
         connect(surface, &QWaylandSurface::damaged, this, [this](const QRegion &region) { m_contentDamage |= region; });
@@ -289,6 +290,7 @@ void Window::setInteractive(bool interactive, Qt::Edges resizeEdges)
     // The size the client last acked stays in force when the drag ends: snapping
     // back to a buffer that is one frame behind would make the window flicker.
     m_interactive = interactive;
+    syncViewPosition();
     m_frameDamage |= QRegion(clientRect());
     emit damaged();
 }
@@ -486,7 +488,7 @@ void Window::adoptCommittedSize()
 void Window::syncViewPosition()
 {
     const QRect presentation = m_fullscreen ? presentationRect() : QRect();
-    const QPoint position = m_fullscreen ? presentation.topLeft() : m_position;
+    const QPoint position = presentationRect().topLeft();
     m_view->setWindowPosition(position);
     m_shellSurface->setWindowPosition(position);
     if (presentation != m_fullscreenPresentation) {

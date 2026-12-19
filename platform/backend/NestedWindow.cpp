@@ -26,6 +26,9 @@ NestedWindow::NestedWindow(Compositor *compositor, const QString &outputId)
     m_compositor->setFullRepaint(true);
     setMinimumSize({320, 240});
     connect(m_compositor, &Compositor::renderRequested, this, &NestedWindow::requestUpdate);
+    connect(this, &QOpenGLWindow::frameSwapped, this, [this] {
+        m_compositor->finishSubsurfaceFrame(m_outputId);
+    });
     connect(m_compositor, &Compositor::cursorShapeChanged, this, [this] {
         updateCursor(mapToOutput(mapFromGlobal(QCursor::pos())));
     });

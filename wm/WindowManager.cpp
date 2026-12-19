@@ -826,16 +826,17 @@ void WindowManager::raise(Window *window)
 WindowManager::Hit WindowManager::hitTest(const QPoint &position) const
 {
     for (auto it = m_popups.crbegin(); it != m_popups.crend(); ++it) {
-        if ((*it)->acceptsInputAt(position))
-            return { nullptr, *it, deco::Region::Client };
+        if (auto *target = (*it)->inputViewAt(position))
+            return { nullptr, target, deco::Region::Client };
     }
 
     for (auto it = m_windows.crbegin(); it != m_windows.crend(); ++it) {
         Window *window = *it;
         if (!window->isDecorated()) {
             if (window->clientRect().contains(position)) {
-                if (!window->view()->surface() || window->view()->acceptsInputAt(position))
-                    return { window, window->view(), deco::Region::Client };
+                auto *view = window->view();
+                if (auto *target = view->surface() ? view->inputViewAt(position) : view)
+                    return { window, target, deco::Region::Client };
             }
             continue;
         }
@@ -846,8 +847,9 @@ WindowManager::Hit WindowManager::hitTest(const QPoint &position) const
         if (region == deco::Region::Client) {
             // A surface with a restricted input region is transparent to the
             // pointer: keep looking underneath it.
-            if (!window->view()->surface() || window->view()->acceptsInputAt(position))
-                return { window, window->view(), deco::Region::Client };
+            auto *view = window->view();
+            if (auto *target = view->surface() ? view->inputViewAt(position) : view)
+                return { window, target, deco::Region::Client };
             continue;
         }
         return { window, nullptr, region };

@@ -292,9 +292,11 @@ void Gl13Renderer::syncSurface(SurfaceView *view)
     Texture &texture = textureFor(view);
     view->advance();
     const quint64 revision = view->bufferRevision();
-    if (texture.ready && texture.revision == revision)
+    const bool sameView = texture.viewId == view->id();
+    if (sameView && texture.ready && texture.revision == revision)
         return;
-    const bool consecutive = texture.ready && texture.revision + 1 == revision;
+    const bool consecutive = sameView && texture.ready && texture.revision + 1 == revision
+            && texture.owned && !texture.image;
 
     const QWaylandBufferRef buffer = view->currentBuffer();
     if (!buffer.hasContent()) {
@@ -307,14 +309,14 @@ void Gl13Renderer::syncSurface(SurfaceView *view)
         if (!importBuffer(texture, buffer))
             destroyTexture(texture);
         texture.revision = revision;
+        texture.viewId = view->id();
         return;
     }
 
-    if (!texture.owned) {
-        // The client went from a GPU buffer back to shared memory.
-        texture = {};
-        texture.lastUsedFrame = m_frameIndex;
-    }
+    // A view can switch from an EGLImage to SHM, including when a new
+    // subsurface reuses a destroyed view's texture-cache address.
+    if (!texture.owned || texture.image)
+        destroyTexture(texture);
 
     const QImage image = buffer.image();
     if (image.isNull()) {
@@ -331,6 +333,7 @@ void Gl13Renderer::syncSurface(SurfaceView *view)
                 || view->surface()->sourceGeometry() != QRectF(QPointF(0, 0), QSizeF(buffer.size())));
     uploadImage(texture, image, false, scaled || !consecutive ? QRegion() : view->currentDamage());
     texture.revision = revision;
+    texture.viewId = view->id();
     texture.originTopLeft = buffer.origin() == QWaylandSurface::OriginTopLeft;
 }
 
@@ -417,14 +420,14 @@ bool Gl13Renderer::importBuffer(Texture &texture, const QWaylandBufferRef &buffe
     return true;
 }
 
-void Gl13Renderer::drawSurface(SurfaceView *view, const QRect &rect, const QRectF &source)
+bool Gl13Renderer::drawSurface(SurfaceView *view, const QRect &rect, const QRectF &source)
 {
     if (!m_initialized || !view || rect.isEmpty())
-        return;
+        return false;
 
     const auto it = m_textures.find(view);
     if (it == m_textures.end() || !it->ready)
-        return;
+        return false;
 
     it->lastUsedFrame = m_frameIndex;
     // A surface the client declared opaque has no meaningful alpha; blending
@@ -436,6 +439,7 @@ void Gl13Renderer::drawSurface(SurfaceView *view, const QRect &rect, const QRect
     drawTexturedQuad(*it, rect, source);
     if (opaque)
         glEnable(GL_BLEND);
+    return true;
 }
 
 Gl13Renderer::Texture &Gl13Renderer::textureFor(const void *key)

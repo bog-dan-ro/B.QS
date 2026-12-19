@@ -114,7 +114,7 @@ public:
      * what a client using wp_viewport asks for; an empty rectangle means all of
      * it.
      */
-    void drawSurface(SurfaceView *view, const QRect &rect, const QRectF &source = QRectF());
+    bool drawSurface(SurfaceView *view, const QRect &rect, const QRectF &source = QRectF());
 
 private:
     struct Texture
@@ -125,6 +125,7 @@ private:
         //! The texture's own size, rounded up to a power of two when needed.
         QSize allocatedSize;
         quint64 revision = 0;
+        quint64 viewId = 0;
         bool ready = false;
         bool originTopLeft = true;
         bool smooth = false;

@@ -427,6 +427,8 @@ void DrmDesktop::renderFrames()
             qWarning() << "B.QS page flip failed on" << head.id << strerror(errno);
             continue;
         }
+        if (!m_validating)
+            m_compositor->finishSubsurfaceFrame(head.id);
         head.dirty = false;
     }
     updateCursor();

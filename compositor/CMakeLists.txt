@@ -1,4 +1,6 @@
 qt_add_library(bqs_surface_view STATIC
+    Subsurface.cpp
+    Subsurface.hpp
     SurfaceView.cpp
     SurfaceView.hpp
 )
@@ -14,6 +16,9 @@ target_link_libraries(bqs_surface_view
         Qt6::Core
         Qt6::Gui
         Qt6::WaylandCompositor
+    PRIVATE
+        Qt6::WaylandCompositorPrivate
+        PkgConfig::WaylandServer
 )
 
 qt_add_library(bqs_compositor STATIC

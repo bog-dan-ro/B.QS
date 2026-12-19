@@ -30,6 +30,7 @@
 #include <QSocketNotifier>
 #include <QSurfaceFormat>
 #include <QTemporaryDir>
+#include <QTemporaryFile>
 #include <QTest>
 #include <QTimer>
 #include <QtPlugin>
@@ -37,7 +38,10 @@
 #include <QWaylandSeat>
 #include <QWaylandSurface>
 #include <qpa/qwindowsysteminterface.h>
+#include <poll.h>
+#include <sys/socket.h>
 #include <unistd.h>
+#include <wayland-client.h>
 #include <wayland-server-core.h>
 
 Q_IMPORT_PLUGIN(BqsDmabufIntegrationPlugin)
@@ -155,6 +159,7 @@ private Q_SLOTS:
     void altTabWindowFocus_data();
     void altTabWindowFocus();
     void printScreenSavesBothDisplays();
+    void subsurfaceTree();
 
 private:
     QTemporaryDir m_pins;
@@ -210,6 +215,213 @@ void MultiDisplayTest::printScreenSavesBothDisplays()
     QCOMPARE(shot.pixelColor(200, 300), desktop);
     QCOMPARE(shot.pixelColor(840, 300), desktop);
     QVERIFY(shot.pixelColor(630, 5) != desktop);
+}
+
+void MultiDisplayTest::subsurfaceTree()
+{
+    QTemporaryDir temporary;
+    const QByteArray oldConfig = qgetenv("XDG_CONFIG_HOME");
+    qputenv("XDG_CONFIG_HOME", temporary.path().toUtf8());
+    const auto restoreConfig = qScopeGuard([&] {
+        if (oldConfig.isNull())
+            qunsetenv("XDG_CONFIG_HOME");
+        else
+            qputenv("XDG_CONFIG_HOME", oldConfig);
+    });
+    QFile userDirs(temporary.filePath(QStringLiteral("user-dirs.dirs")));
+    QVERIFY(userDirs.open(QIODevice::WriteOnly));
+    userDirs.write("XDG_PICTURES_DIR=\"" + temporary.path().toUtf8() + "\"\n");
+    userDirs.close();
+
+    bqs::Compositor server;
+    const QString outputId = QStringLiteral("Subsurface");
+    server.setSocketName(QStringLiteral("bqs-subsurface-%1").arg(QCoreApplication::applicationPid()).toUtf8());
+    bqs::NestedWindow window(&server, outputId);
+    const QWaylandOutputMode mode({640, 480}, 60000);
+    window.resize(mode.size());
+    server.addOutput({{outputId, mode, {}, 96, true, true}, outputId, {}, {mode}, true}, &window);
+    QImage frame;
+    connect(&window, &bqs::NestedWindow::frameRendered, this, [&] { frame = readCurrentFrame(); });
+    window.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&window));
+
+    int sockets[2];
+    QCOMPARE(socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, sockets), 0);
+    wl_client *peer = wl_client_create(server.display(), sockets[0]);
+    QVERIFY(peer);
+    wl_display *client = wl_display_connect_to_fd(sockets[1]);
+    QVERIFY(client);
+    const auto disconnectClient = qScopeGuard([&] {
+        wl_display_disconnect(client);
+        wl_client_destroy(peer);
+    });
+    const auto dispatch = [&] {
+        if (wl_display_flush(client) < 0
+            || wl_event_loop_dispatch(wl_display_get_event_loop(server.display()), 0) < 0)
+            return false;
+        wl_display_flush_clients(server.display());
+        pollfd fd{wl_display_get_fd(client), POLLIN, 0};
+        return poll(&fd, 1, 0) == 0 || wl_display_dispatch(client) >= 0;
+    };
+
+    struct Globals {
+        wl_compositor *compositor = nullptr;
+        wl_subcompositor *subcompositor = nullptr;
+        wl_shm *shm = nullptr;
+        wl_seat *seat = nullptr;
+    } globals;
+    static const wl_registry_listener registryListener{
+        [](void *data, wl_registry *registry, uint32_t name, const char *interface, uint32_t) {
+            auto &g = *static_cast<Globals *>(data);
+            const QByteArrayView iface(interface);
+            if (iface == "wl_compositor")
+                g.compositor = static_cast<wl_compositor *>(wl_registry_bind(registry, name, &wl_compositor_interface, 4));
+            else if (iface == "wl_subcompositor")
+                g.subcompositor = static_cast<wl_subcompositor *>(wl_registry_bind(registry, name, &wl_subcompositor_interface, 1));
+            else if (iface == "wl_shm")
+                g.shm = static_cast<wl_shm *>(wl_registry_bind(registry, name, &wl_shm_interface, 1));
+            else if (iface == "wl_seat")
+                g.seat = static_cast<wl_seat *>(wl_registry_bind(registry, name, &wl_seat_interface, 1));
+        },
+        [](void *, wl_registry *, uint32_t) {},
+    };
+    wl_registry_add_listener(wl_display_get_registry(client), &registryListener, &globals);
+    QVERIFY(dispatch());
+    QVERIFY(globals.compositor && globals.subcompositor && globals.shm && globals.seat);
+    auto *pointer = wl_seat_get_pointer(globals.seat);
+    struct PointerFocus { wl_surface *surface = nullptr; QPointF position; } focus;
+    static const auto pointerListener = [] {
+        wl_pointer_listener listener{};
+        listener.enter = [](void *data, wl_pointer *, uint32_t, wl_surface *surface, wl_fixed_t x, wl_fixed_t y) {
+            *static_cast<PointerFocus *>(data) = {surface, {wl_fixed_to_double(x), wl_fixed_to_double(y)}};
+        };
+        listener.leave = [](void *, wl_pointer *, uint32_t, wl_surface *) {};
+        listener.motion = [](void *, wl_pointer *, uint32_t, wl_fixed_t, wl_fixed_t) {};
+        listener.button = [](void *, wl_pointer *, uint32_t, uint32_t, uint32_t, uint32_t) {};
+        listener.axis = [](void *, wl_pointer *, uint32_t, uint32_t, wl_fixed_t) {};
+        return listener;
+    }();
+    wl_pointer_add_listener(pointer, &pointerListener, &focus);
+
+    constexpr int extent = 64;
+    constexpr int bufferBytes = extent * extent * 4;
+    QTemporaryFile pixels;
+    QVERIFY(pixels.open());
+    QVERIFY(pixels.resize(4 * bufferBytes));
+    uchar *mapping = pixels.map(0, pixels.size());
+    QVERIFY(mapping);
+    auto *pool = wl_shm_create_pool(globals.shm, pixels.handle(), pixels.size());
+    const auto colorBuffer = [&](int index, QRgb color) {
+        auto *words = reinterpret_cast<QRgb *>(mapping + index * bufferBytes);
+        std::fill_n(words, extent * extent, color);
+        return wl_shm_pool_create_buffer(pool, index * bufferBytes, extent, extent, extent * 4, WL_SHM_FORMAT_XRGB8888);
+    };
+    auto *red = colorBuffer(0, qRgb(255, 0, 0));
+    auto *green = colorBuffer(1, qRgb(0, 255, 0));
+    auto *blue = colorBuffer(2, qRgb(0, 0, 255));
+    auto *yellow = colorBuffer(3, qRgb(255, 255, 0));
+    const auto submit = [](wl_surface *surface, wl_buffer *buffer) {
+        wl_surface_attach(surface, buffer, 0, 0);
+        wl_surface_damage_buffer(surface, 0, 0, extent, extent);
+        wl_surface_commit(surface);
+    };
+
+    auto *root = wl_compositor_create_surface(globals.compositor);
+    auto *child = wl_compositor_create_surface(globals.compositor);
+    auto *grandchild = wl_compositor_create_surface(globals.compositor);
+    submit(root, red);
+    QVERIFY(dispatch());
+    auto *wm = server.findChild<bqs::wm::WindowManager *>();
+    auto *rootResource = wl_client_get_object(peer, wl_proxy_get_id(reinterpret_cast<wl_proxy *>(root)));
+    auto *rootSurface = QWaylandSurface::fromResource(rootResource);
+    QVERIFY(rootSurface);
+    auto *rootView = wm->addUnmanagedSurface(rootSurface, {100, 100});
+    QTRY_COMPARE(frame.pixelColor(120, 120), QColor(Qt::red));
+
+    auto *sub = wl_subcompositor_get_subsurface(globals.subcompositor, child, root);
+    auto *nested = wl_subcompositor_get_subsurface(globals.subcompositor, grandchild, child);
+    wl_subsurface_set_desync(nested);
+    wl_subsurface_set_position(sub, 16, 16);
+    wl_subsurface_set_position(nested, 32, 32);
+    submit(grandchild, blue);
+    int callbacks = 0;
+    static const wl_callback_listener frameListener{
+        [](void *data, wl_callback *callback, uint32_t) {
+            ++*static_cast<int *>(data);
+            wl_callback_destroy(callback);
+        }
+    };
+    wl_callback_add_listener(wl_surface_frame(child), &frameListener, &callbacks);
+    submit(child, green);
+    QVERIFY(dispatch());
+    QVERIFY(rootView->subsurfaceTree().isEmpty());
+    QCOMPARE(callbacks, 0);
+
+    // A request made after the cached child commit belongs to the next commit.
+    wl_callback_add_listener(wl_surface_frame(child), &frameListener, &callbacks);
+    wl_surface_commit(root);
+    QVERIFY(dispatch());
+    QTRY_COMPARE(frame.pixelColor(120, 120), QColor(Qt::green));
+    QTRY_COMPARE(frame.pixelColor(180, 180), QColor(Qt::blue));
+    QVERIFY(dispatch());
+    QCOMPARE(callbacks, 1);
+
+    server.handleMouseMove({180, 180});
+    QVERIFY(dispatch());
+    QCOMPARE(focus.surface, grandchild);
+    QCOMPARE(focus.position, QPointF(32, 32));
+
+    auto *empty = wl_compositor_create_region(globals.compositor);
+    wl_surface_set_input_region(grandchild, empty);
+    wl_region_destroy(empty);
+    wl_surface_commit(grandchild);
+    QVERIFY(dispatch());
+    QCOMPARE(wm->hitTest({170, 170}).view->surface(), rootView->subsurfaceTree().at(2)->surface());
+    wl_subsurface_set_desync(sub);
+    QVERIFY(dispatch());
+    server.handleMouseMove({170, 170});
+    QVERIFY(dispatch());
+    QCOMPARE(focus.surface, child);
+    QCOMPARE(focus.position, QPointF(54, 54));
+
+    auto *childView = rootView->subsurfaceTree().at(1);
+    const auto revision = childView->bufferRevision();
+    wl_surface_commit(child);
+    QVERIFY(dispatch());
+    QTRY_VERIFY_WITH_TIMEOUT((dispatch(), callbacks == 2), 1000);
+    QCOMPARE(childView->bufferRevision(), revision);
+
+    wl_subsurface_place_below(sub, root);
+    wl_subsurface_set_position(sub, 24, 24);
+    submit(child, yellow);
+    QVERIFY(dispatch());
+    QTRY_COMPARE(frame.pixelColor(120, 120), QColor(Qt::yellow));
+    QVERIFY(dispatch());
+    QCOMPARE(callbacks, 2);
+
+    wl_surface_commit(root);
+    QVERIFY(dispatch());
+    QTRY_COMPARE(frame.pixelColor(130, 130), QColor(Qt::red));
+    QTRY_COMPARE(frame.pixelColor(170, 130), QColor(Qt::yellow));
+    QTRY_COMPARE(frame.pixelColor(190, 190), QColor(Qt::blue));
+
+    QSignalSpy saved(&server, &bqs::Compositor::screenshotSaved);
+    QKeyEvent print(QEvent::KeyPress, Qt::Key_Print, Qt::NoModifier);
+    server.handleKeyPress(&print);
+    QTRY_COMPARE(saved.size(), 1);
+    const QImage screenshot(saved.first().first().toString());
+    QCOMPARE(screenshot.pixelColor(130, 130), QColor(Qt::red));
+    QCOMPARE(screenshot.pixelColor(170, 130), QColor(Qt::yellow));
+    QCOMPARE(screenshot.pixelColor(190, 190), QColor(Qt::blue));
+
+    wl_surface_destroy(root);
+    QVERIFY(dispatch());
+    QTRY_VERIFY(frame.pixelColor(190, 190) != QColor(Qt::blue));
+    wl_subsurface_destroy(nested);
+    wl_subsurface_destroy(sub);
+    wl_surface_destroy(grandchild);
+    wl_surface_destroy(child);
+    QVERIFY(dispatch());
 }
 
 /*

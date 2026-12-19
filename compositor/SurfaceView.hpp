@@ -1,11 +1,14 @@
 #pragma once
 
 #include <QPoint>
+#include <QPointer>
 #include <QRect>
 #include <QRegion>
 #include <QWaylandView>
 
 namespace bqs {
+
+class SurfaceState;
 
 /*!
  * A single Wayland surface placed on the B.QS output.
@@ -36,6 +39,13 @@ public:
 
     //! Where the complete committed surface lands on the output.
     QRect surfaceRect() const;
+
+    void setSubsurfacePosition(QWaylandSurface *parent, const QPoint &position);
+    //! The mapped tree in back-to-front order, or empty for a standalone view.
+    QList<SurfaceView *> subsurfaceTree();
+    QRect subsurfaceBounds() const { return m_subsurfaceBounds; }
+    void updateSubsurfaceBounds();
+    SurfaceView *inputViewAt(const QPoint &outputPosition);
 
     QPoint mapToSurface(const QPoint &outputPosition) const;
     bool hasContent() const;
@@ -86,15 +96,29 @@ public:
     void bufferCommitted(const QWaylandBufferRef &buffer, const QRegion &damage) override;
     bool advance() override;
     QRegion currentDamage() override;
+    quint64 id() const { return m_id; }
     quint64 bufferRevision() const { return m_bufferRevision; }
 
+Q_SIGNALS:
+    void subsurfaceBoundsChanged();
+
 private:
+    friend class SurfaceState;
+
+    QPoint surfaceOrigin() const;
+    static SurfaceState *subsurfaceStateFor(QWaylandSurface *surface);
+    SurfaceState *const m_subsurfaceState;
+    QPointer<QWaylandSurface> m_subsurfaceParent;
+    QPoint m_subsurfacePosition;
+    QRect m_subsurfaceBounds;
     QRect m_windowGeometry;
     QPoint m_windowPosition;
+    bool m_subsurfaceBufferUnchanged = false;
     //! Every commit's damage since the last buffer advance() latched.
     QRegion m_pendingDamage;
     //! What the latched buffer changed relative to the one latched before it.
     QRegion m_latchedDamage;
+    const quint64 m_id;
     quint64 m_bufferRevision = 0;
 };
 

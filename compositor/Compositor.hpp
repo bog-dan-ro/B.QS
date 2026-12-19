@@ -116,6 +116,7 @@ public:
     void addOutput(const platform::Display &display, QWindow *window = nullptr);
     void removeOutput(const QString &id);
     void renderOutput(Gl13Renderer *renderer, const QString &id);
+    void finishSubsurfaceFrame(const QString &id = {});
 
     void render(Gl13Renderer *renderer, const QSize &logicalSize, qreal devicePixelRatio);
 
@@ -190,10 +191,21 @@ private:
         QWaylandOutput *output = nullptr;
         QWaylandXdgOutputV1 *xdgOutput = nullptr;
         QRegion pendingDamage;
+        QList<QPointer<QWaylandSurface>> presentedSubsurfaces;
         QList<QRegion> damageHistory;
         QRect lastGeometry;
         int fullRepaintFrames = 4;
     };
+    struct SubsurfacePlacement
+    {
+        QRect rect;
+        QRect visible;
+        QRectF sample;
+        qsizetype order;
+        bool aboveRoot;
+        bool opaque;
+    };
+    QHash<quint64, SubsurfacePlacement> m_subsurfacePlacements;
     QHash<QString, OutputState> m_outputs;
     platform::DisplayManager *m_displayManager = nullptr;
     QWaylandXdgOutputManagerV1 *m_xdgOutputManager = nullptr;

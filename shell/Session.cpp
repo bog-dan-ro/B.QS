@@ -33,6 +33,11 @@ Session::Session(const QString &waylandSocket, QObject *parent)
         m_environment.insert(QStringLiteral("QT_PLUGIN_PATH"), pluginPaths.join(QDir::listSeparator()));
 #endif
     m_environment.insert(QStringLiteral("GDK_BACKEND"), QStringLiteral("wayland"));
+#if Q_BYTE_ORDER == Q_BIG_ENDIAN
+    // QtWayland reads these SHM formats as host-order QImage pixels.
+    if (!m_environment.contains(QStringLiteral("MOZ_WAYLAND_SHM_HOST_ORDER")))
+        m_environment.insert(QStringLiteral("MOZ_WAYLAND_SHM_HOST_ORDER"), QStringLiteral("1"));
+#endif
     m_environment.insert(QStringLiteral("SDL_VIDEODRIVER"), QStringLiteral("wayland"));
     // SDL emulates a fullscreen video mode on Wayland by scaling its buffer
     // with wp_viewport, and by default it stretches the mode over the output

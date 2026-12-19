@@ -68,6 +68,7 @@ endif()
 
 # This integration test opens real OpenGL windows. Run it explicitly inside a
 # graphical session; the ordinary headless CTest suite remains usable over SSH.
+pkg_check_modules(WaylandClient REQUIRED IMPORTED_TARGET wayland-client)
 qt_add_executable(tst_multidisplay
     tst_multidisplay.cpp
 )
@@ -75,6 +76,7 @@ target_compile_definitions(tst_multidisplay PRIVATE QT_STATICPLUGIN)
 target_link_libraries(tst_multidisplay
     PRIVATE
         BQS::Backends
+        PkgConfig::WaylandClient
         BQS::Preferences
         Qt6::Test
 )

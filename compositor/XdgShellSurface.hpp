@@ -13,6 +13,7 @@ class XdgShellSurface final : public wm::ShellSurface
     Q_OBJECT
 
 public:
+    static void handleWindowGeometryRequest(QWaylandXdgSurface *xdgSurface, const QRect &geometry);
     explicit XdgShellSurface(QWaylandXdgToplevel *toplevel, QObject *parent = nullptr);
 
     QWaylandSurface *surface() const override;

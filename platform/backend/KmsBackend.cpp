@@ -1206,7 +1206,9 @@ void KmsBackend::renderFrame()
     m_frameFinishNs = m_frameCopyNs = 0;
     m_compositor->render(&m_renderer, outputSize(), 1.0);
     const qint64 renderNs = m_tracePresentation ? timer.nsecsElapsed() : 0;
-    if (!m_framePresented && !eglSwapBuffers(m_display, m_surface))
+    if (m_framePresented || eglSwapBuffers(m_display, m_surface))
+        m_compositor->finishSubsurfaceFrame();
+    else
         qWarning() << "B.QS could not present a frame";
     if (m_tracePresentation) {
         const qint64 totalNs = timer.nsecsElapsed();

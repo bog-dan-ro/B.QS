@@ -1,4 +1,5 @@
 #include "compositor/XdgShellSurface.hpp"
+#include "compositor/SurfaceView.hpp"
 
 #include <QWaylandClient>
 #include <QWaylandSurface>
@@ -76,11 +77,29 @@ bool XdgShellSurface::isMapped() const
     return waylandSurface && waylandSurface->hasContent();
 }
 
+void XdgShellSurface::handleWindowGeometryRequest(QWaylandXdgSurface *xdgSurface, const QRect &geometry)
+{
+    if (xdgSurface->property("bqsExplicitWindowGeometry").toBool())
+        return;
+    xdgSurface->setProperty("bqsExplicitWindowGeometry", true);
+    // Qt won't notify us when the requested rectangle equals its fallback.
+    if (geometry == xdgSurface->windowGeometry())
+        emit xdgSurface->windowGeometryChanged();
+}
+
 QRect XdgShellSurface::windowGeometry() const
 {
-    if (m_toplevel)
-        return m_toplevel->xdgSurface()->windowGeometry();
-    return {};
+    if (!m_toplevel)
+        return {};
+    auto *xdg = m_toplevel->xdgSurface();
+    const QRect geometry = xdg->windowGeometry();
+    // Qt's fallback only uses the toplevel buffer. XDG's default geometry
+    // includes any mapped subsurface pixels extending beyond that buffer.
+    if (!xdg->property("bqsExplicitWindowGeometry").toBool()) {
+        if (auto *view = qobject_cast<SurfaceView *>(xdg->surface()->primaryView()))
+            return geometry.united(view->subsurfaceBounds());
+    }
+    return geometry;
 }
 
 QSize XdgShellSurface::minimumSize() const

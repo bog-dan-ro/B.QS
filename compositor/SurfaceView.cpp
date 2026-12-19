@@ -3,9 +3,14 @@
 #include <QWaylandBufferRef>
 #include <QWaylandSurface>
 
-namespace bqs {
+#include <limits>
 
-SurfaceView::SurfaceView(QWaylandSurface *surface, QObject *parent) : QWaylandView(nullptr, parent)
+namespace bqs {
+namespace {
+quint64 nextViewId = 0;
+}
+
+SurfaceView::SurfaceView(QWaylandSurface *surface, QObject *parent) : QWaylandView(nullptr, parent), m_subsurfaceState(subsurfaceStateFor(surface)), m_id(++nextViewId)
 {
     setSurface(surface);
     setPrimary();
@@ -49,12 +54,69 @@ QRect SurfaceView::surfaceRect() const
 {
     if (!surface())
         return {};
-    return QRect(m_windowPosition - windowOffset(), surface()->destinationSize());
+    return QRect(surfaceOrigin(), surface()->destinationSize());
+}
+
+void SurfaceView::setSubsurfacePosition(QWaylandSurface *parent, const QPoint &position)
+{
+    m_subsurfaceParent = parent;
+    m_subsurfacePosition = position;
+}
+
+QPoint SurfaceView::surfaceOrigin() const
+{
+    if (!m_subsurfaceParent)
+        return m_windowPosition - windowOffset();
+
+    // Accumulate in 64 bits. Wayland positions are signed 32-bit values and
+    // nesting can push an off-screen child past the range of a QPoint.
+    qint64 x = 0;
+    qint64 y = 0;
+    auto *view = this;
+    while (view->m_subsurfaceParent) {
+        x += view->m_subsurfacePosition.x();
+        y += view->m_subsurfacePosition.y();
+        const auto *parent = qobject_cast<SurfaceView *>(view->m_subsurfaceParent->primaryView());
+        if (!parent)
+            break;
+        view = parent;
+    }
+    const QPoint root = view->m_windowPosition - view->windowOffset();
+    constexpr qint64 limit = std::numeric_limits<int>::max() / 2;
+    return {int(qBound(-limit, x + root.x(), limit)), int(qBound(-limit, y + root.y(), limit))};
+}
+
+void SurfaceView::updateSubsurfaceBounds()
+{
+    QRect bounds;
+    const QPoint origin = surfaceOrigin();
+    for (SurfaceView *view : subsurfaceTree())
+        bounds |= view->surfaceRect().translated(-origin);
+    if (bounds != m_subsurfaceBounds) {
+        m_subsurfaceBounds = bounds;
+        emit subsurfaceBoundsChanged();
+    }
+}
+
+SurfaceView *SurfaceView::inputViewAt(const QPoint &outputPosition)
+{
+    const auto tree = subsurfaceTree();
+    if (tree.isEmpty())
+        return acceptsInputAt(outputPosition) ? this : nullptr;
+
+    for (auto it = tree.crbegin(); it != tree.crend(); ++it) {
+        SurfaceView *view = *it;
+        if (view == this ? acceptsInputAt(outputPosition)
+                         : view->surfaceRect().contains(outputPosition)
+                           && view->surface()->inputRegionContains(view->mapToSurface(outputPosition)))
+            return view;
+    }
+    return nullptr;
 }
 
 QPoint SurfaceView::mapToSurface(const QPoint &outputPosition) const
 {
-    return outputPosition - m_windowPosition + windowOffset();
+    return outputPosition - surfaceOrigin();
 }
 
 bool SurfaceView::isViewportScaled() const
@@ -108,6 +170,9 @@ bool SurfaceView::isOpaque()
 
 void SurfaceView::bufferCommitted(const QWaylandBufferRef &buffer, const QRegion &damage)
 {
+    if (m_subsurfaceBufferUnchanged)
+        return;
+
     m_pendingDamage |= damage;
     QWaylandView::bufferCommitted(buffer, damage);
 }

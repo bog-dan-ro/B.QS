@@ -8,6 +8,7 @@
 #include "compositor/LinuxDmabuf.hpp"
 #include "compositor/PointerConstraints.hpp"
 #include "compositor/SurfaceView.hpp"
+#include "compositor/Subsurface.hpp"
 #include "platform/BufferAge.hpp"
 #include "platform/XWaylandServer.hpp"
 #include "renderer/Gl13Renderer.hpp"
@@ -135,12 +136,13 @@ constexpr int kFullRepaintFrames = 4;
 } // namespace
 
 Compositor::Compositor(QObject *parent)
-    : QWaylandCompositor(parent), m_decoration(std::make_unique<deco::Decoration>(QGuiApplication::font()))
+    : QWaylandCompositor(createSubsurfaceCompositorPrivate(this), parent), m_decoration(std::make_unique<deco::Decoration>(QGuiApplication::font()))
 {
     // Accelerated clients are welcome: the extension tells a Qt client which
     // client buffer integration this compositor speaks. Clients that go through
     // Mesa's own wayland-egl find the same path without it.
     setUseHardwareIntegrationExtension(true);
+    connect(this, &QWaylandCompositor::subsurfaceChanged, this, &Compositor::renderRequested);
     m_forceFullRepaint = qEnvironmentVariableIsSet("BQS_FULL_REPAINT");
     m_debugDamage = qEnvironmentVariableIsSet("BQS_DAMAGE_DEBUG");
 
@@ -255,14 +257,20 @@ void Compositor::initialize()
     m_protocolLogger = wl_display_add_protocol_logger(
             display(),
             [](void *data, wl_protocol_logger_type direction, const wl_protocol_logger_message *message) {
-                if (direction != WL_PROTOCOL_LOGGER_REQUEST || !message || !message->message
-                    || std::strcmp(message->message->name, "grab") != 0
-                    || std::strcmp(wl_resource_get_class(message->resource), "xdg_popup") != 0) {
+                if (direction != WL_PROTOCOL_LOGGER_REQUEST || !message || !message->message)
                     return;
-                }
 
-                auto *compositor = static_cast<Compositor *>(data);
-                compositor->m_windowManager->registerPopupGrab(wl_resource_get_client(message->resource));
+                const QByteArrayView name(message->message->name);
+                const QByteArrayView interface(wl_resource_get_class(message->resource));
+                if (interface == "xdg_popup" && name == "grab") {
+                    auto *compositor = static_cast<Compositor *>(data);
+                    compositor->m_windowManager->registerPopupGrab(wl_resource_get_client(message->resource));
+                } else if (interface == "xdg_surface" && name == "set_window_geometry"
+                           && message->arguments[2].i > 0 && message->arguments[3].i > 0) {
+                    if (auto *xdg = QWaylandXdgSurface::fromResource(message->resource))
+                        XdgShellSurface::handleWindowGeometryRequest(xdg, QRect(message->arguments[0].i,
+                                message->arguments[1].i, message->arguments[2].i, message->arguments[3].i));
+                }
             },
             this);
 
@@ -452,6 +460,18 @@ void Compositor::renderOutput(Gl13Renderer *renderer, const QString &id)
     captureScreenshot(renderer, id);
 }
 
+void Compositor::finishSubsurfaceFrame(const QString &id)
+{
+    const auto it = m_outputs.find(id.isEmpty() ? m_displayManager->configurations().first().id : id);
+    if (it == m_outputs.end() || it->presentedSubsurfaces.isEmpty())
+        return;
+    for (const auto &surface : std::exchange(it->presentedSubsurfaces, {})) {
+        if (surface && !surface->isDestroyed())
+            surface->sendFrameCallbacks();
+    }
+    wl_display_flush_clients(display());
+}
+
 void Compositor::requestScreenshot()
 {
     m_screenshotPending = true;
@@ -564,21 +584,68 @@ void Compositor::renderFrame(Gl13Renderer *renderer, const QString &id)
     m_windowManager->updateViewOutputs();
     m_fractionalScale->update();
 
-    // Each swap chain consumes its own pending damage and buffer-age history.
-    const QRegion sceneDamage = m_windowManager->takeDamage() | m_shell->takeDamage();
-    for (auto &target : m_outputs)
-        target.pendingDamage |= sceneDamage;
-    QRegion damage = std::exchange(state.pendingDamage, QRegion());
-    if (output)
-        output->frameStarted();
+    state.presentedSubsurfaces.clear();
 
     // Latch every client's newest buffer before drawing anything, so that a
     // surface which is not composited this frame still releases its buffers.
     const QList<wm::Window *> &windows = m_windowManager->windows();
+    QRegion sceneDamage = m_windowManager->takeDamage() | m_shell->takeDamage();
+    QHash<SurfaceView *, QList<SurfaceView *>> trees;
+    QHash<quint64, SubsurfacePlacement> placements;
+    const auto advanceTree = [&](SurfaceView *root, const QRect &clip) {
+        root->advance();
+        auto tree = root->subsurfaceTree();
+        if (tree.size() <= 1)
+            return;
+        bool aboveRoot = false;
+        for (qsizetype order = 0; order < tree.size(); ++order) {
+            SurfaceView *view = tree.at(order);
+            if (view == root) {
+                aboveRoot = true;
+                continue;
+            }
+
+            const QRect rect = view->surfaceRect();
+            const QRect visible = clip.isValid() ? rect.intersected(clip) : rect;
+            auto *surface = view->surface();
+            const auto source = surface->sourceGeometry();
+            const int scale = surface->bufferScale();
+            const QRectF sample(source.topLeft() * scale, source.size() * scale);
+            const bool opaque = view->declaredOpaque();
+            placements.insert(view->id(), {rect, visible, sample, order, aboveRoot, opaque});
+            const auto previous = m_subsurfacePlacements.find(view->id());
+            if (previous == m_subsurfacePlacements.end()) {
+                sceneDamage |= visible;
+            } else {
+                if (previous->rect != rect || previous->visible != visible
+                    || previous->sample != sample || previous->opaque != opaque
+                    || previous->order != order || previous->aboveRoot != aboveRoot)
+                    sceneDamage |= QRegion(previous->visible) | visible;
+                m_subsurfacePlacements.erase(previous);
+            }
+            if (view->advance()) {
+                const QRegion damage = view->currentDamage();
+                if (damage.isEmpty() || view->isViewportScaled())
+                    sceneDamage |= visible;
+                else
+                    sceneDamage |= damage.translated(rect.topLeft()) & visible;
+            }
+        }
+        trees.insert(root, std::move(tree));
+    };
     for (wm::Window *window : windows)
-        window->view()->advance();
+        advanceTree(window->view(), window->clientRect());
     for (SurfaceView *popup : m_windowManager->popups())
-        popup->advance();
+        advanceTree(popup, {});
+    for (const auto &previous : std::as_const(m_subsurfacePlacements))
+        sceneDamage |= previous.visible;
+    m_subsurfacePlacements = std::move(placements);
+
+    // Each swap chain consumes its own pending damage and buffer-age history.
+    for (auto &target : m_outputs)
+        target.pendingDamage |= sceneDamage;
+    QRegion damage = std::exchange(state.pendingDamage, QRegion());
+    output->frameStarted();
 
     /*
      * A FULLSCREEN CLIENT GETS THE GLASS TO ITSELF.
@@ -626,7 +693,7 @@ void Compositor::renderFrame(Gl13Renderer *renderer, const QString &id)
     bool directExact = false;
     bool directAttempted = false;
     if (exclusive && m_outputs.size() == 1 && m_directPresenter && devicePixelRatio == 1.0 && noPopups
-        && !m_screenshotPending) {
+        && !m_screenshotPending && !trees.contains(exclusive->view())) {
         SurfaceView *view = exclusive->view();
         QWaylandSurface *surface = view->surface();
         QWaylandBufferRef buffer = view->currentBuffer();
@@ -755,6 +822,32 @@ void Compositor::renderFrame(Gl13Renderer *renderer, const QString &id)
     for (SurfaceView *popup : m_windowManager->popups())
         renderer->syncSurface(popup);
 
+    for (auto it = trees.cbegin(); it != trees.cend(); ++it) {
+        for (SurfaceView *view : it.value()) {
+            if (view != it.key() && m_subsurfacePlacements.constFind(view->id())->visible.intersects(outputRect))
+                renderer->syncSurface(view);
+        }
+    }
+
+    const auto drawTree = [&](SurfaceView *root) {
+        const auto tree = trees.constFind(root);
+        if (tree == trees.cend()) {
+            renderer->drawSurface(root, root->surfaceRect(), root->surface()->sourceGeometry());
+            return;
+        }
+        for (SurfaceView *view : tree.value()) {
+            const QRect rect = view->surfaceRect();
+            if (view == root) {
+                renderer->drawSurface(view, rect, view->surface()->sourceGeometry());
+            } else {
+                const auto &placement = *m_subsurfacePlacements.constFind(view->id());
+                if (placement.visible.intersects(outputRect)
+                    && renderer->drawSurface(view, rect, placement.sample))
+                    state.presentedSubsurfaces.append(view->surface());
+            }
+        }
+    };
+
     /*
      * Occlusion, walked from the front: a window whose whole decoration and
      * client area is already covered by opaque pixels above it is not drawn at
@@ -811,17 +904,14 @@ void Compositor::renderFrame(Gl13Renderer *renderer, const QString &id)
         for (const QRect &rect : QRegion(exclusive->clientRect()) - QRegion(exclusive->presentationRect()))
             border.append({ rect, Qt::black });
         renderer->drawSolidRects(border);
-        renderer->drawSurface(exclusive->view(),
-                              QRect(exclusive->surfaceOrigin(),
-                                    exclusive->view()->surface()->destinationSize()),
-                              exclusive->view()->surface()->sourceGeometry());
+        drawTree(exclusive->view());
         renderer->clearClip();
         // A popup belongs to the window that opened it and is drawn above it --
         // a game's own menu must not vanish because the game went fullscreen.
         // The shell and everything behind still do not run.
         for (SurfaceView *popup : m_windowManager->popups()) {
             if (popup->hasContent())
-                renderer->drawSurface(popup, popup->surfaceRect(), popup->surface()->sourceGeometry());
+                drawTree(popup);
         }
         renderer->endFrame();
         if (output)
@@ -869,14 +959,13 @@ void Compositor::renderFrame(Gl13Renderer *renderer, const QString &id)
         }
 
         renderer->setClip(clientRect);
-        renderer->drawSurface(view, QRect(window->surfaceOrigin(), view->surface()->destinationSize()),
-                              view->surface()->sourceGeometry());
+        drawTree(view);
         renderer->clearClip();
     }
 
     for (SurfaceView *popup : m_windowManager->popups()) {
         if (popup->hasContent())
-            renderer->drawSurface(popup, popup->surfaceRect(), popup->surface()->sourceGeometry());
+            drawTree(popup);
     }
 
     // The shell is composited above every window, the way the Deskbar is always
@@ -956,11 +1045,13 @@ void Compositor::handleMouseRelease(const QPoint &position, Qt::MouseButton butt
     if (m_dragToplevel) {
         QWaylandDrag *drag = defaultSeat() ? defaultSeat()->drag() : nullptr;
         if (drag) {
-            SurfaceView *view = m_windowManager->hitTest(position).view;
+            const auto target = m_windowManager->hitTest(position);
+            SurfaceView *view = target.view;
             QWaylandSurface *targetSurface = view ? view->surface() : nullptr;
             QWaylandSurface *dragSurface = (m_dragToplevel && m_dragToplevel->xdgSurface())
                     ? m_dragToplevel->xdgSurface()->surface() : nullptr;
-            if (targetSurface && targetSurface != dragSurface) {
+            if (targetSurface && targetSurface != dragSurface
+                && (!target.window || target.window->view()->surface() != dragSurface)) {
                 QPoint surfacePos = view->mapToSurface(position);
                 drag->dragMove(targetSurface, surfacePos);
                 drag->drop();
@@ -1022,9 +1113,11 @@ void Compositor::handleMouseMove(const QPoint &position)
 
         QWaylandDrag *drag = defaultSeat() ? defaultSeat()->drag() : nullptr;
         if (drag) {
-            SurfaceView *view = m_windowManager->hitTest(position).view;
+            const auto target = m_windowManager->hitTest(position);
+            SurfaceView *view = target.view;
             QWaylandSurface *targetSurface = view ? view->surface() : nullptr;
-            if (targetSurface && targetSurface != dragSurface) {
+            if (targetSurface && targetSurface != dragSurface
+                && (!target.window || target.window->view()->surface() != dragSurface)) {
                 QPoint surfacePos = view->mapToSurface(position);
                 drag->dragMove(targetSurface, surfacePos);
             } else {

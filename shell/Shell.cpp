@@ -17,6 +17,7 @@
 #include "shell/audio/AudioService.hpp"
 #include "shell/deskbar/AudioManagerView.hpp"
 #include "shell/deskbar/Deskbar.hpp"
+#include "shell/deskbar/TrayWidget.hpp"
 #include "shell/deskbar/NotificationManagerView.hpp"
 #include "shell/deskbar/RunningAppWidget.hpp"
 #include "shell/notifications/NotificationService.hpp"
@@ -34,6 +35,7 @@
 
 // Qt-only headers: the layer comparisons below need the type; the code using B.Secret is #ifdef'd.
 #include "shell/secret/SecretChannel.hpp"
+#include "shell/secret/SecretMark.hpp"
 #include "shell/secret/SecretPromptView.hpp"
 #include <QMouseEvent>
 #include <QResizeEvent>
@@ -270,6 +272,18 @@ void Shell::setDisplayManager(platform::DisplayManager *manager)
     syncWindowList();
 }
 
+void Shell::setSecretMarkHidden(bool hidden)
+{
+#ifdef BQS_HAVE_BSECRET
+    if (!m_secretMark || m_secretMark->isMarkHidden() == hidden)
+        return;
+    m_secretMark->setMarkHidden(hidden);
+    m_deskbar->invalidate(); // now, not through Qt's next update: the very next frame must have it
+#else
+    Q_UNUSED(hidden);
+#endif
+}
+
 void Shell::startSessionServices()
 {
     // First: every client launched from here on, the agent included, gets the theme.
@@ -306,6 +320,13 @@ void Shell::attachSecretChannel(SecretChannel *channel)
         // One view for the shell's life; the answers are wired to each channel, with it as context.
         m_secretPrompt = new SecretPromptView;
         m_secretPrompt->hide();
+        // The session's mark (handoff 05, A8): picked once, shown in the Deskbar and on B.Secret's prompts.
+        const SecretMark mark = SecretMark::random();
+        m_secretPrompt->setMark(mark);
+        if (m_deskbar && m_deskbar->trayWidget()) {
+            m_secretMark = new SecretMarkApplet(mark);
+            m_deskbar->trayWidget()->addCustomWidget(m_secretMark, TrayLayout::Anchor::TopLeft, 3);
+        }
         connect(m_secretPrompt, &ShellWidget::damaged, this, [this](const QRegion &region) {
             if (m_secretPromptVisible)
                 addDamage(region.translated(m_secretPromptGeometry.topLeft()) & QRegion(m_secretPromptGeometry));

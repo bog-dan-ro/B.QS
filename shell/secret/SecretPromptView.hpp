@@ -2,6 +2,7 @@
 
 #include "shell/ShellWidget.hpp"
 #include "shell/secret/SecretChannel.hpp"
+#include "shell/secret/SecretMark.hpp"
 
 #include <QElapsedTimer>
 #include <QList>
@@ -27,6 +28,10 @@ namespace bqs::shell {
  * sends it every key while it is up. Input that arrives within the input guard of the prompt
  * appearing is dropped, so a key or click meant for a window cannot answer it. A consent or an
  * enrolment step starts on its "no" button: Enter alone does not say yes.
+ *
+ * B.Secret's own prompts carry the session's mark; another program's question (Ask) never does. An Ask
+ * is drawn apart: B.QS's line naming the requester and who started it, then the program's own text as a
+ * quotation. Every text a program supplies is shown as plain text, never as rich text.
  */
 class SecretPromptView final : public ShellWidget
 {
@@ -37,6 +42,10 @@ public:
 
     void showPrompt(const SecretChannel::Prompt &prompt);
     const SecretChannel::Prompt &prompt() const { return m_prompt; }
+    //! The session's mark, drawn on B.Secret's own prompts.
+    void setMark(const SecretMark &mark);
+    //! Whether the prompt shown carries the mark (B.Secret's own) or not (an Ask, or no mark set).
+    bool showsMark() const;
 
     //! Every key while the prompt is up; always consumed.
     bool handleKey(QKeyEvent *event);
@@ -47,7 +56,8 @@ public:
     QSize sizeHint() const override;
 
 Q_SIGNALS:
-    //! Unlock or NewSecret: the secret typed, or nothing for cancel.
+    //! Unlock, NewSecret or Ask: the secret typed (an Ask confirmation's yes: empty), or nothing for
+    //! cancel / no.
     void answeredSecret(std::optional<QByteArray> secret);
     //! Consent, ConfirmEnrol, ShowSecret: 0 no, 1 yes (once), 2 yes until lock.
     void answeredConsent(uint8_t consent);
@@ -66,10 +76,13 @@ private:
     void submit();
     void showError(const QString &error);
     void clearFields();
+    void showAsk(const SecretChannel::Prompt &prompt);
+    bool isAsk() const { return m_prompt.type == SecretChannel::kAskPrompt; }
 
     SecretChannel::Prompt m_prompt;
     QLabel *m_title = nullptr;
-    QLabel *m_message = nullptr;
+    QLabel *m_from = nullptr; // Ask: who asks, written by B.QS
+    QLabel *m_message = nullptr; // Ask: the program's text, drawn as a quotation
     QLabel *m_secretText = nullptr; // the recovery key
     QLineEdit *m_first = nullptr;
     QLineEdit *m_second = nullptr;
@@ -80,6 +93,7 @@ private:
     int m_focus = 0;
     QElapsedTimer m_shownAt;
     std::chrono::milliseconds m_guard{ 500 };
+    std::optional<SecretMark> m_mark;
 };
 
 } // namespace bqs::shell

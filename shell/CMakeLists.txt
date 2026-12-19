@@ -117,6 +117,8 @@ if(TARGET BSecret::Prompt)
     target_sources(bqs_shell PRIVATE
         secret/SecretChannel.cpp
         secret/SecretChannel.hpp
+        secret/SecretMark.cpp
+        secret/SecretMark.hpp
         secret/SecretPromptView.cpp
         secret/SecretPromptView.hpp
     )

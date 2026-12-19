@@ -38,12 +38,25 @@ public:
     static constexpr uint16_t kConfirmEnrolPrompt = 0x0203;
     static constexpr uint16_t kNewSecretPrompt = 0x0204;
     static constexpr uint16_t kShowSecretPrompt = 0x0205;
+    //! Another program's question (askpass, pinentry): drawn apart, without B.Secret's mark.
+    static constexpr uint16_t kAskPrompt = 0x0206;
+    // An Ask's kinds.
+    static constexpr uint8_t kAskSecret = 1;
+    static constexpr uint8_t kAskNewSecret = 2; // asked twice
+    static constexpr uint8_t kAskText = 3; // visible
+    static constexpr uint8_t kAskConfirm = 4; // yes or no
+    static constexpr uint8_t kAskMessage = 5; // one button
+    static constexpr qsizetype kMaxAskAnswer = 255;
     static constexpr uint16_t kCustodyCard = 2;
     static constexpr uint16_t kCustodyTpm = 3;
     static constexpr uint16_t kCustodyPassphrase = 4;
     static constexpr uint16_t kCustodyRecovery = 5;
-    //! Unlock and NewSecret are answered with a secret, the others with a yes or no.
-    static bool takesSecret(uint16_t type) { return type == kUnlockPrompt || type == kNewSecretPrompt; }
+    //! Unlock, NewSecret and Ask are answered with a secret (an Ask's yes to a confirmation: an empty
+    //! one), the others with a yes or no.
+    static bool takesSecret(uint16_t type)
+    {
+        return type == kUnlockPrompt || type == kNewSecretPrompt || type == kAskPrompt;
+    }
 
     struct Prompt
     {
@@ -55,6 +68,11 @@ public:
         QString exe; // Consent, ConfirmEnrol: the program asking
         QString text; // ShowSecret: the recovery key
         QList<std::pair<uint16_t, QString>> items; // ConfirmEnrol: custody and label, in order
+        // Ask. exe is the helper that asked; the requester started it and the starter started the
+        // requester (empty: not identifiable, only the name it gives itself). The rest is the program's.
+        uint8_t askKind = 0;
+        QString requester, requesterName, starter, starterName, reported;
+        QString askTitle, description, fieldPrompt, okLabel, cancelLabel;
     };
 
     //! Starts \a core with \a environment reduced to what the core may see.
@@ -66,7 +84,8 @@ public:
     void start();
     bool isLocked() const { return m_locked; }
 
-    //! Answers an Unlock or NewSecret prompt; no \a secret = cancelled. The secret is wiped after use.
+    //! Answers an Unlock, NewSecret or Ask prompt; no \a secret = cancelled (an Ask: also "no"). An
+    //! Ask's yes to a confirmation is an empty secret. The secret is wiped after use.
     void answerSecret(const Prompt &prompt, std::optional<QByteArray> secret);
     //! Answers a Consent, ConfirmEnrol or ShowSecret prompt: 0 no, 1 yes (once), 2 yes until lock.
     void answerConsent(const Prompt &prompt, uint8_t consent);

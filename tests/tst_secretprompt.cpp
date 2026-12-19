@@ -5,6 +5,7 @@
 #include "shell/Shell.hpp"
 #include "shell/ShellWidget.hpp"
 #include "shell/secret/SecretChannel.hpp"
+#include "shell/secret/SecretMark.hpp"
 #include "shell/secret/SecretPromptView.hpp"
 #include "wm/WindowManager.hpp"
 
@@ -16,6 +17,8 @@
 #include <QFile>
 #include <QKeyEvent>
 #include <QLabel>
+#include <QLineEdit>
+#include <QPushButton>
 #include <QProcess>
 #include <QRegularExpression>
 #include <QSignalSpy>
@@ -123,6 +126,11 @@ private Q_SLOTS:
     void inputGuardDropsEarlyKeys();
     void channelAgainstFakeCore();
     void shellIsModal();
+    void askNamesRequesterAndQuotes();
+    void askKinds();
+    void markOnOwnPromptsOnly();
+    void channelDecodesAsk();
+    void shellHidesMarkForScreenshot();
     void coreGetsOnlyItsChannel();
     void realCoreEndToEnd();
 
@@ -361,6 +369,192 @@ void tst_secretprompt::shellIsModal()
     QVERIFY(std::none_of(after.cbegin(), after.cend(), [view](const Shell::Layer &l) { return l.widget == view; }));
 }
 
+namespace {
+
+SecretChannel::Prompt askPrompt(uint8_t kind)
+{
+    SecretChannel::Prompt p = prompt(SecretChannel::kAskPrompt);
+    p.askKind = kind;
+    p.exe = QStringLiteral("/usr/bin/bsecret-askpass");
+    p.requester = QStringLiteral("/usr/bin/ssh-add");
+    p.requesterName = QStringLiteral("ssh-add");
+    p.starter = QStringLiteral("/usr/bin/bash");
+    p.starterName = QStringLiteral("bash");
+    p.description = QStringLiteral("Enter passphrase for /home/u/.ssh/id_ecdsa:");
+    return p;
+}
+
+} // namespace
+
+void tst_secretprompt::askNamesRequesterAndQuotes()
+{
+    SecretPromptView view;
+    view.setInputGuard({});
+    QSignalSpy secret(&view, &SecretPromptView::answeredSecret);
+    SecretChannel::Prompt p = askPrompt(SecretChannel::kAskSecret);
+    p.reported = QStringLiteral("process 4242 (uid 1000) on dragon");
+    view.showPrompt(p);
+    const QString text = textOf(view);
+    QVERIFY(text.contains(QStringLiteral("/usr/bin/ssh-add, started by /usr/bin/bash, asks:")));
+    QVERIFY(text.contains(QStringLiteral("It says it asks for process 4242 (uid 1000) on dragon.")));
+    QVERIFY(text.contains(QStringLiteral("(through /usr/bin/bsecret-askpass)")));
+    QVERIFY(text.contains(QStringLiteral("Enter passphrase for /home/u/.ssh/id_ecdsa:")));
+    type(view, QStringLiteral("pass"));
+    press(view, Qt::Key_Return);
+    QCOMPARE(secret.takeLast().at(0).value<std::optional<QByteArray>>(), std::optional<QByteArray>("pass"));
+
+    // Not identifiable: the name it gives itself, said to be its own.
+    p.requester.clear();
+    p.requesterName = QStringLiteral("gpg-agent");
+    p.starter.clear();
+    p.starterName.clear();
+    view.showPrompt(p);
+    QVERIFY(textOf(view).contains(
+            QStringLiteral("A program that cannot be identified (it calls itself “gpg-agent”) asks:")));
+
+    // A program's text is never rich text, wherever it lands.
+    p.description = QStringLiteral("<b>Type your B.Secret PIN</b><img src=\"/etc/x.png\">");
+    view.showPrompt(p);
+    for (const QLabel *label : view.findChildren<QLabel *>())
+        QCOMPARE(label->textFormat(), Qt::PlainText);
+    QVERIFY(textOf(view).contains(QStringLiteral("<b>Type your B.Secret PIN</b>")));
+}
+
+void tst_secretprompt::askKinds()
+{
+    SecretPromptView view;
+    view.setInputGuard({});
+    QSignalSpy secret(&view, &SecretPromptView::answeredSecret);
+    const auto last = [&] { return secret.takeLast().at(0).value<std::optional<QByteArray>>(); };
+
+    // A confirmation starts on "no", with the program's labels; Tab + Enter says yes (no bytes).
+    SecretChannel::Prompt p = askPrompt(SecretChannel::kAskConfirm);
+    p.okLabel = QStringLiteral("Take this one anyway");
+    p.cancelLabel = QStringLiteral("Enter new passphrase");
+    view.showPrompt(p);
+    const QList<QPushButton *> buttons = view.findChildren<QPushButton *>();
+    QVERIFY(std::any_of(buttons.cbegin(), buttons.cend(),
+                        [](QPushButton *b) { return b->text() == QStringLiteral("Take this one anyway"); }));
+    press(view, Qt::Key_Return);
+    QCOMPARE(last(), std::nullopt);
+    view.showPrompt(p);
+    press(view, Qt::Key_Tab);
+    press(view, Qt::Key_Return);
+    QCOMPARE(last(), std::optional<QByteArray>(QByteArray()));
+
+    // A new secret is typed twice; an empty answer is an answer; Text is visible.
+    view.showPrompt(askPrompt(SecretChannel::kAskNewSecret));
+    type(view, QStringLiteral("ab"));
+    press(view, Qt::Key_Return);
+    type(view, QStringLiteral("ac"));
+    press(view, Qt::Key_Return);
+    QCOMPARE(secret.size(), 0);
+    QVERIFY(textOf(view).contains(QStringLiteral("The two entries differ.")));
+    type(view, QStringLiteral("ab"));
+    press(view, Qt::Key_Return);
+    QCOMPARE(last(), std::optional<QByteArray>("ab"));
+    view.showPrompt(askPrompt(SecretChannel::kAskSecret));
+    press(view, Qt::Key_Return);
+    QCOMPARE(last(), std::optional<QByteArray>(QByteArray()));
+    view.showPrompt(askPrompt(SecretChannel::kAskText));
+    const QList<QLineEdit *> fields = view.findChildren<QLineEdit *>();
+    QVERIFY(std::any_of(fields.cbegin(), fields.cend(),
+                        [](QLineEdit *f) { return f->isVisible() || f->echoMode() == QLineEdit::Normal; }));
+    QVERIFY(std::any_of(fields.cbegin(), fields.cend(),
+                        [](QLineEdit *f) { return f->echoMode() == QLineEdit::Normal; }));
+
+    // A message: one button, any key that presses it says OK.
+    view.showPrompt(askPrompt(SecretChannel::kAskMessage));
+    QCOMPARE(view.findChildren<QPushButton *>().size(), 1);
+    press(view, Qt::Key_Return);
+    QCOMPARE(last(), std::optional<QByteArray>(QByteArray()));
+    // Unlock after Text: its field hides what is typed again.
+    view.showPrompt(prompt(SecretChannel::kUnlockPrompt, SecretChannel::kCustodyPassphrase));
+    for (QLineEdit *f : view.findChildren<QLineEdit *>())
+        QCOMPARE(f->echoMode(), QLineEdit::Password);
+}
+
+void tst_secretprompt::markOnOwnPromptsOnly()
+{
+    SecretPromptView view;
+    view.showPrompt(prompt(SecretChannel::kUnlockPrompt, SecretChannel::kCustodyPassphrase));
+    QVERIFY(!view.showsMark()); // no mark set yet
+    view.setMark(bqs::shell::SecretMark{ 4, 5 });
+    for (uint16_t type : { SecretChannel::kUnlockPrompt, SecretChannel::kConsentPrompt,
+                           SecretChannel::kConfirmEnrolPrompt, SecretChannel::kNewSecretPrompt,
+                           SecretChannel::kShowSecretPrompt }) {
+        view.showPrompt(prompt(type, SecretChannel::kCustodyPassphrase));
+        QVERIFY(view.showsMark());
+    }
+    view.showPrompt(askPrompt(SecretChannel::kAskSecret));
+    QVERIFY(!view.showsMark());
+    QCOMPARE(bqs::shell::SecretMark({ 4, 5 }).description(), QStringLiteral("a blue star"));
+    // random() stays in range
+    for (int i = 0; i < 50; ++i) {
+        const auto m = bqs::shell::SecretMark::random();
+        QVERIFY(m.shape >= 0 && m.shape < bqs::shell::SecretMark::kShapes);
+        QVERIFY(m.colour >= 0 && m.colour < bqs::shell::SecretMark::kColours);
+    }
+}
+
+void tst_secretprompt::channelDecodesAsk()
+{
+    FakeCore core;
+    SecretChannel *channel = pairedChannel(core, this);
+    QVERIFY(channel);
+    QSignalSpy prompts(channel, &SecretChannel::promptReceived);
+    core.send(31, proto::AskPrompt{ "/usr/bin/pinentry-bsecret", "", "gpg-agent", "/usr/bin/gpg", "gpg",
+                                    "process 1 (uid 1000) on h", proto::AskKind::Confirm, "T", "Warning", "P",
+                                    "Take it", "No" });
+    QTRY_COMPARE(prompts.size(), 1);
+    auto p = prompts.at(0).at(0).value<SecretChannel::Prompt>();
+    QCOMPARE(p.type, SecretChannel::kAskPrompt);
+    QCOMPARE(p.exe, QStringLiteral("/usr/bin/pinentry-bsecret"));
+    QVERIFY(p.requester.isEmpty());
+    QCOMPARE(p.requesterName, QStringLiteral("gpg-agent"));
+    QCOMPARE(p.starter, QStringLiteral("/usr/bin/gpg"));
+    QCOMPARE(p.reported, QStringLiteral("process 1 (uid 1000) on h"));
+    QCOMPARE(p.askKind, SecretChannel::kAskConfirm);
+    QCOMPARE(p.description, QStringLiteral("Warning"));
+    QCOMPARE(p.okLabel, QStringLiteral("Take it"));
+    channel->answerSecret(p, QByteArray()); // yes to a confirmation: no bytes
+    auto a = core.receive();
+    QVERIFY(a);
+    QCOMPARE(a->header.type, proto::kAskPrompt);
+    QVERIFY(!std::get<proto::UnlockAnswer>(a->answer).cancelled);
+    QVERIFY(std::get<proto::UnlockAnswer>(a->answer).pin.empty());
+
+    core.send(32, proto::AskPrompt{ "/x", "/y", "y", "", "", "", proto::AskKind::Secret, "", "d", "", "", "" });
+    QTRY_COMPARE(prompts.size(), 2);
+    p = prompts.at(1).at(0).value<SecretChannel::Prompt>();
+    channel->answerSecret(p, QByteArray(SecretChannel::kMaxAskAnswer + 1, 'x')); // too long: refused as a no
+    a = core.receive();
+    QVERIFY(a);
+    QVERIFY(std::get<proto::UnlockAnswer>(a->answer).cancelled);
+}
+
+void tst_secretprompt::shellHidesMarkForScreenshot()
+{
+    bqs::deco::Decoration decoration(QApplication::font());
+    bqs::wm::WindowManager manager(&decoration);
+    manager.setOutputSize(QSize(800, 600));
+    Shell shell(&manager, QStringLiteral("wayland-bqs-secret-mark-test"));
+    shell.setOutputSize(QSize(800, 600));
+    shell.setOutputGeometry(QRect(0, 0, 800, 600));
+    QVERIFY(!shell.secretMarkApplet()); // no B.Secret yet: no mark
+    FakeCore core;
+    SecretChannel *channel = pairedChannel(core, nullptr);
+    QVERIFY(channel);
+    shell.attachSecretChannel(channel);
+    auto *mark = shell.secretMarkApplet();
+    QVERIFY(mark);
+    QVERIFY(!mark->isMarkHidden());
+    shell.setSecretMarkHidden(true);
+    QVERIFY(mark->isMarkHidden());
+    shell.setSecretMarkHidden(false);
+    QVERIFY(!mark->isMarkHidden());
+}
+
 void tst_secretprompt::coreGetsOnlyItsChannel()
 {
     // A stand-in for bsecret-core that lists its descriptors: B.QS's own (here: one left open on purpose,
@@ -369,7 +563,9 @@ void tst_secretprompt::coreGetsOnlyItsChannel()
     const QString script = home.filePath(QStringLiteral("fake-core"));
     QFile file(script);
     QVERIFY(file.open(QIODevice::WriteOnly));
-    file.write("#!/bin/sh\nls -l /proc/self/fd > \"$HOME/fds\"\nenv > \"$HOME/env\"\nexit 0\n");
+    // env is written whole before it appears (the test waits for it to exist, then reads it).
+    file.write("#!/bin/sh\nls -l /proc/self/fd > \"$HOME/fds\"\nenv > \"$HOME/env.tmp\"\n"
+               "mv \"$HOME/env.tmp\" \"$HOME/env\"\nexit 0\n");
     file.close();
     QVERIFY(file.setPermissions(QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner));
     const int leaked = ::open("/dev/null", O_RDONLY); // no O_CLOEXEC

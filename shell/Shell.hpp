@@ -38,6 +38,7 @@ struct MenuItem;
 class MenuView;
 class NotificationManagerView;
 class SecretChannel;
+class SecretMarkApplet;
 class SecretPromptView;
 class Session;
 class HelperSupervisor;
@@ -95,6 +96,12 @@ public:
     void startSessionServices();
     //! False while a B.Secret prompt is up: no screenshot may keep a recovery key or a prompt.
     bool allowsScreenshot() const { return !m_secretPromptVisible; }
+    /*!
+     * While the compositor takes a screenshot the session's B.Secret mark is not drawn: a screenshot is a
+     * file any program of the user can read, and the mark must stay unknown to them. Takes effect on the
+     * next frame (the Deskbar is redrawn whole). No-op without B.Secret.
+     */
+    void setSecretMarkHidden(bool hidden);
 #ifdef BQS_HAVE_BSECRET
     /*!
      * Draw and answer the prompts of B.Secret's core on \a channel (taken over). startSessionServices()
@@ -102,6 +109,7 @@ public:
      */
     void attachSecretChannel(SecretChannel *channel);
     SecretPromptView *secretPrompt() const { return m_secretPromptVisible ? m_secretPrompt : nullptr; }
+    SecretMarkApplet *secretMarkApplet() const { return m_secretMark; }
 #endif
     //! Pass the XWayland display on to the applications the shell launches.
     void setX11Display(const QString &display);
@@ -213,6 +221,7 @@ private:
     // B.Secret's prompts (null without B.Secret): the topmost layer while one is up, and modal.
     SecretChannel *m_secretChannel = nullptr;
     SecretPromptView *m_secretPrompt = nullptr;
+    SecretMarkApplet *m_secretMark = nullptr; // in the Deskbar's tray; the same mark is on the prompts
     bool m_secretPromptVisible = false;
     QRect m_secretPromptGeometry;
     void startSecretService();

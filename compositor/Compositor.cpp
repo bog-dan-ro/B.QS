@@ -476,6 +476,7 @@ void Compositor::requestScreenshot()
 {
     m_screenshotPending = true;
     m_screenshotParts.clear();
+    m_shell->setSecretMarkHidden(true); // the mark must not land in a file programs can read
     // Every pixel of the next frame must come from this frame's drawing, and
     // a directly presented client buffer never reaches the GL framebuffer.
     requestFullRepaint();
@@ -493,6 +494,7 @@ void Compositor::captureScreenshot(Gl13Renderer *renderer, const QString &id)
         // A B.Secret prompt appeared between Print and this frame: drop the screenshot.
         m_screenshotPending = false;
         m_screenshotParts.clear();
+        m_shell->setSecretMarkHidden(false);
         return;
     }
     const auto configurations = m_displayManager->configurations();
@@ -506,6 +508,7 @@ void Compositor::captureScreenshot(Gl13Renderer *renderer, const QString &id)
             return;
     }
     m_screenshotPending = false;
+    m_shell->setSecretMarkHidden(false);
 
     const QRect desktop = m_displayManager->desktopGeometry();
     QImage screenshot(desktop.size(), QImage::Format_RGB32);

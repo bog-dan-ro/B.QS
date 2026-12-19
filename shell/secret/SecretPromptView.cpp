@@ -74,6 +74,8 @@ SecretPromptView::SecretPromptView(QWidget *parent) : ShellWidget(parent)
     QFont bold = m_title->font();
     bold.setBold(true);
     m_title->setFont(bold);
+    m_from = new QLabel(this);
+    m_from->setWordWrap(true);
     m_message = new QLabel(this);
     m_message->setWordWrap(true);
     m_secretText = new QLabel(this);
@@ -91,8 +93,12 @@ SecretPromptView::SecretPromptView(QWidget *parent) : ShellWidget(parent)
     m_error = new QLabel(this);
     m_error->setFont(bold);
     m_error->setWordWrap(true);
+    // Labels, executable paths and every Ask text come from programs: never rich text.
+    for (QLabel *label : { m_title, m_from, m_message, m_secretText, m_error })
+        label->setTextFormat(Qt::PlainText);
 
     layout->addWidget(m_title);
+    layout->addWidget(m_from);
     layout->addWidget(m_message);
     layout->addWidget(m_secretText);
     layout->addWidget(m_first);
@@ -120,8 +126,14 @@ void SecretPromptView::showPrompt(const SecretChannel::Prompt &prompt)
     clearFields();
     m_error->hide();
     m_secretText->hide();
+    m_from->hide();
+    m_message->setIndent(-1);
     m_first->hide();
     m_second->hide();
+    for (QLineEdit *field : { m_first, m_second }) {
+        field->setEchoMode(QLineEdit::Password);
+        field->setMaxLength(int(kMaxSecret));
+    }
 
     switch (prompt.type) {
     case SecretChannel::kUnlockPrompt:
@@ -167,6 +179,9 @@ void SecretPromptView::showPrompt(const SecretChannel::Prompt &prompt)
         addButton(tr("Create"), [this] { emit answeredConsent(1); });
         break;
     }
+    case SecretChannel::kAskPrompt:
+        showAsk(prompt);
+        break;
     case SecretChannel::kShowSecretPrompt:
         m_title->setText(tr("Your recovery key"));
         m_message->setText(tr("Write this key down and keep it away from this computer. It opens your secrets "
@@ -185,10 +200,94 @@ void SecretPromptView::showPrompt(const SecretChannel::Prompt &prompt)
     m_focusChain += QList<QWidget *>(m_buttons.cbegin(), m_buttons.cend());
     // Fields first; otherwise the "no" button, so Enter alone never says yes.
     focusAt(0);
+    if (prompt.type == SecretChannel::kAskPrompt)
+        m_message->setIndent(12); // room for the quotation bar
     resize(sizeHint());
     m_shownAt.start();
     invalidate();
     emit sizeChanged();
+}
+
+namespace {
+
+// A requester or a starter as the prompt names it: its executable, or the name it gives itself.
+QString who(const QString &exe, const QString &name)
+{
+    if (!exe.isEmpty())
+        return exe;
+    return name.isEmpty() ? SecretPromptView::tr("a program that cannot be identified")
+                          : SecretPromptView::tr("a program that cannot be identified (it calls itself “%1”)").arg(name);
+}
+
+} // namespace
+
+void SecretPromptView::showAsk(const SecretChannel::Prompt &prompt)
+{
+    m_title->setText(tr("A program asks"));
+    QString from;
+    const QString requester = who(prompt.requester, prompt.requesterName);
+    if (prompt.starter.isEmpty() && prompt.starterName.isEmpty())
+        from = tr("%1 asks:").arg(requester);
+    else
+        from = tr("%1, started by %2, asks:").arg(requester, who(prompt.starter, prompt.starterName));
+    if (!prompt.reported.isEmpty())
+        from += QLatin1Char('\n') + tr("It says it asks for %1.").arg(prompt.reported);
+    from += QLatin1Char('\n') + tr("(through %1)").arg(prompt.exe);
+    if (!from.isEmpty())
+        from[0] = from[0].toUpper(); // "A program that cannot be identified ..." opens the sentence
+    m_from->setText(from);
+    m_from->show();
+
+    QString text = prompt.askTitle;
+    if (!prompt.description.isEmpty())
+        text += (text.isEmpty() ? QString() : QStringLiteral("\n")) + prompt.description;
+    m_message->setText(text);
+
+    const QString ok = prompt.okLabel.isEmpty() ? tr("OK") : prompt.okLabel;
+    const QString no = prompt.cancelLabel.isEmpty() ? tr("Cancel") : prompt.cancelLabel;
+    for (QLineEdit *field : { m_first, m_second })
+        field->setMaxLength(int(SecretChannel::kMaxAskAnswer));
+    switch (prompt.askKind) {
+    case SecretChannel::kAskNewSecret:
+        m_second->setPlaceholderText(tr("Again"));
+        m_second->show();
+        [[fallthrough]];
+    case SecretChannel::kAskSecret:
+    case SecretChannel::kAskText:
+        if (prompt.askKind == SecretChannel::kAskText)
+            m_first->setEchoMode(QLineEdit::Normal);
+        m_first->setPlaceholderText(prompt.fieldPrompt);
+        m_first->show();
+        m_focusChain = { m_first };
+        if (!m_second->isHidden())
+            m_focusChain.append(m_second);
+        addButton(no, [this] { cancel(); });
+        addButton(ok, [this] { submit(); });
+        break;
+    case SecretChannel::kAskConfirm:
+        addButton(no, [this] { cancel(); }); // focus starts here: Enter alone says no
+        addButton(ok, [this] { emit answeredSecret(QByteArray()); });
+        break;
+    default: // a message, or a kind this B.QS does not know: one button that only closes it
+        addButton(ok, [this] {
+            if (m_prompt.askKind == SecretChannel::kAskMessage)
+                emit answeredSecret(QByteArray());
+            else
+                cancel();
+        });
+        break;
+    }
+}
+
+void SecretPromptView::setMark(const SecretMark &mark)
+{
+    m_mark = mark;
+    update();
+}
+
+bool SecretPromptView::showsMark() const
+{
+    return m_mark && m_prompt.type != 0 && !isAsk();
 }
 
 QPushButton *SecretPromptView::addButton(const QString &text, std::function<void()> action)
@@ -227,7 +326,7 @@ bool SecretPromptView::handleKey(QKeyEvent *event)
     case Qt::Key_Enter:
         if (button)
             button->click();
-        else if (focused == m_first && m_second->isVisible())
+        else if (focused == m_first && !m_second->isHidden())
             focusAt(int(m_focusChain.indexOf(m_second)));
         else
             submit();
@@ -279,6 +378,23 @@ void SecretPromptView::cancel()
 void SecretPromptView::submit()
 {
     const QString first = m_first->text();
+    if (isAsk()) {
+        // A program's question: an empty answer is an answer; at most what the channel carries.
+        if (!m_second->isHidden() && m_second->text() != first) {
+            showError(tr("The two entries differ."));
+            m_second->clear();
+            focusAt(int(m_focusChain.indexOf(m_second)));
+            return;
+        }
+        QByteArray answer = first.toUtf8();
+        if (answer.size() > SecretChannel::kMaxAskAnswer) {
+            showError(tr("That is too long: at most %1 bytes.").arg(SecretChannel::kMaxAskAnswer));
+            return;
+        }
+        clearFields();
+        emit answeredSecret(std::move(answer));
+        return;
+    }
     if (first.isEmpty())
         return;
     if (m_prompt.type == SecretChannel::kNewSecretPrompt) {
@@ -326,7 +442,7 @@ void SecretPromptView::paintEvent(QPaintEvent *event)
     Q_UNUSED(event);
     QPainter painter(this);
     const QRect f = rect();
-    painter.fillRect(f, look::panel());
+    painter.fillRect(f, isAsk() ? look::panel().lighter(106) : look::panel());
     painter.fillRect(QRect(f.left(), f.top(), f.width(), 1), look::frameEdge());
     painter.fillRect(QRect(f.left(), f.top(), 1, f.height()), look::frameEdge());
     painter.fillRect(QRect(f.left(), f.bottom(), f.width(), 1), look::frameEdge());
@@ -335,6 +451,15 @@ void SecretPromptView::paintEvent(QPaintEvent *event)
     painter.fillRect(QRect(f.left() + 1, f.top() + 1, 1, f.height() - 2), look::menuInnerLight());
     painter.fillRect(QRect(f.left() + 1, f.bottom() - 1, f.width() - 2, 1), look::menuInnerShadow());
     painter.fillRect(QRect(f.right() - 1, f.top() + 1, 1, f.height() - 2), look::menuInnerShadow());
+    if (isAsk() && m_message->isVisible()) {
+        // The program's words, set apart as a quotation.
+        const QRect q = m_message->geometry();
+        painter.fillRect(QRect(q.left(), q.top(), 3, q.height()), look::frameEdge());
+    }
+    if (showsMark()) {
+        const QRect t = m_title->geometry();
+        paintSecretMark(painter, QRectF(f.right() - 16 - 22, t.center().y() - 11, 22, 22), *m_mark);
+    }
 }
 
 } // namespace bqs::shell

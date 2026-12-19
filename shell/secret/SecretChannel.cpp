@@ -24,7 +24,14 @@ static_assert(SecretChannel::kUnlockPrompt == proto::kUnlockPrompt
               && SecretChannel::kConsentPrompt == proto::kConsentPrompt
               && SecretChannel::kConfirmEnrolPrompt == proto::kConfirmEnrolPrompt
               && SecretChannel::kNewSecretPrompt == proto::kNewSecretPrompt
-              && SecretChannel::kShowSecretPrompt == proto::kShowSecretPrompt);
+              && SecretChannel::kShowSecretPrompt == proto::kShowSecretPrompt
+              && SecretChannel::kAskPrompt == proto::kAskPrompt);
+static_assert(SecretChannel::kAskSecret == uint8_t(proto::AskKind::Secret)
+              && SecretChannel::kAskNewSecret == uint8_t(proto::AskKind::NewSecret)
+              && SecretChannel::kAskText == uint8_t(proto::AskKind::Text)
+              && SecretChannel::kAskConfirm == uint8_t(proto::AskKind::Confirm)
+              && SecretChannel::kAskMessage == uint8_t(proto::AskKind::Message)
+              && SecretChannel::kMaxAskAnswer == qsizetype(proto::kMaxAskAnswer));
 
 QString fromView(std::string_view text)
 {
@@ -180,6 +187,19 @@ void SecretChannel::readPrompt()
                 } else if constexpr (std::is_same_v<T, proto::ShowSecretPrompt>) {
                     prompt.custody = p.custody;
                     prompt.text = fromView(p.text);
+                } else if constexpr (std::is_same_v<T, proto::AskPrompt>) {
+                    prompt.exe = fromView(p.exe);
+                    prompt.requester = fromView(p.requester);
+                    prompt.requesterName = fromView(p.requesterName);
+                    prompt.starter = fromView(p.starter);
+                    prompt.starterName = fromView(p.starterName);
+                    prompt.reported = fromView(p.reported);
+                    prompt.askKind = uint8_t(p.kind);
+                    prompt.askTitle = fromView(p.title);
+                    prompt.description = fromView(p.description);
+                    prompt.fieldPrompt = fromView(p.prompt);
+                    prompt.okLabel = fromView(p.ok);
+                    prompt.cancelLabel = fromView(p.cancel);
                 }
             },
             decoded->prompt);
@@ -197,7 +217,8 @@ void SecretChannel::answerSecret(const Prompt &prompt, std::optional<QByteArray>
     }
     std::vector<uint8_t> buffer(proto::kMaxMessage);
     proto::UnlockAnswer answer;
-    if (secret && !secret->isEmpty() && size_t(secret->size()) <= proto::kMaxPin) {
+    const bool ask = prompt.type == kAskPrompt;
+    if (secret && (ask || !secret->isEmpty()) && size_t(secret->size()) <= (ask ? proto::kMaxAskAnswer : proto::kMaxPin)) {
         answer.cancelled = false;
         answer.pin = bsecret::ByteView(reinterpret_cast<const uint8_t *>(secret->constData()), size_t(secret->size()));
     }

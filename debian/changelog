@@ -1,3 +1,16 @@
+bqs (0.2.20-1) unstable; urgency=medium
+
+  * Draw B.Secret's Ask prompts, which carry ssh, git and gpg password
+    questions, and the session's B.Secret mark.
+  * Draw B.Secret's SSH sign prompt and make B.Secret the session's SSH
+    agent ([Secret] sshAgent, on by default).
+  * Tell B.Secret which program B.QS launched from a system entry, and
+    draw its single sign-on prompts.
+  * Build against bsecret-dev 0.2.0, which changed the prompt protocol;
+    bsecret 0.2.0 Breaks older bqs.
+
+ -- BogDan Vatra <bogdan@kde.org>  Sun, 20 Dec 2026 11:07:09 +0200
+
 bqs (0.2.19-1) unstable; urgency=medium
 
   * Composite Wayland subsurfaces with synchronized commits, stacking,

@@ -29,6 +29,11 @@ static_assert(SecretChannel::kUnlockPrompt == proto::kUnlockPrompt
               && SecretChannel::kSshSignPrompt == proto::kSshSignPrompt
               && SecretChannel::kConfirmSsoPrompt == proto::kConfirmSsoPrompt
               && SecretChannel::kManagerAccessPrompt == proto::kManagerAccessPrompt
+              && SecretChannel::kConfirmCustodyPrompt == proto::kConfirmCustodyPrompt
+              && SecretChannel::kRecoveryChoicePrompt == proto::kRecoveryChoicePrompt
+              && SecretChannel::kCustodyKept == uint8_t(proto::CustodyChange::Kept)
+              && SecretChannel::kCustodyAdded == uint8_t(proto::CustodyChange::Added)
+              && SecretChannel::kCustodyRemoved == uint8_t(proto::CustodyChange::Removed)
               && SecretChannel::kConsentAlways == uint8_t(proto::Consent::AllowAlways));
 static_assert(SecretChannel::kAskSecret == uint8_t(proto::AskKind::Secret)
               && SecretChannel::kAskNewSecret == uint8_t(proto::AskKind::NewSecret)
@@ -203,6 +208,15 @@ void SecretChannel::readPrompt()
                     prompt.exe = fromView(p.exe);
                     for (const proto::EnrolItem &item : p.items)
                         prompt.items.append({ item.custody, fromView(item.label) });
+                } else if constexpr (std::is_same_v<T, proto::ConfirmCustodyPrompt>) {
+                    prompt.exe = fromView(p.exe);
+                    prompt.rotate = p.rotate;
+                    for (const proto::CustodyLine &line : p.lines) {
+                        prompt.items.append({ line.custody, fromView(line.label) });
+                        prompt.changes.append(uint8_t(line.change));
+                    }
+                } else if constexpr (std::is_same_v<T, proto::RecoveryChoicePrompt>) {
+                    prompt.again = p.again;
                 } else if constexpr (std::is_same_v<T, proto::NewSecretPrompt>) {
                     prompt.custody = p.custody;
                 } else if constexpr (std::is_same_v<T, proto::ShowSecretPrompt>) {
@@ -250,7 +264,9 @@ void SecretChannel::answerSecret(const Prompt &prompt, std::optional<QByteArray>
     std::vector<uint8_t> buffer(proto::kMaxMessage);
     proto::UnlockAnswer answer;
     const bool ask = prompt.type == kAskPrompt;
-    if (secret && (ask || !secret->isEmpty()) && size_t(secret->size()) <= (ask ? proto::kMaxAskAnswer : proto::kMaxPin)) {
+    const bool mayBeEmpty = ask || prompt.type == kRecoveryChoicePrompt; // a confirmation; "a new key"
+    if (secret && (mayBeEmpty || !secret->isEmpty())
+        && size_t(secret->size()) <= (ask ? proto::kMaxAskAnswer : proto::kMaxPin)) {
         answer.cancelled = false;
         answer.pin = bsecret::ByteView(reinterpret_cast<const uint8_t *>(secret->constData()), size_t(secret->size()));
     }

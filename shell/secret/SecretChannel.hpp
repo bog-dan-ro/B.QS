@@ -55,17 +55,27 @@ public:
     //! The B.Secret manager's first privileged request after an unlock: may it see and change every program's
     //! secrets until they lock? B.Secret's own prompt, answered with answerConsent (0 no, 1 yes).
     static constexpr uint16_t kManagerAccessPrompt = 0x020A;
+    //! A change of what opens the vault (the manager's CustodySet): B.Secret's own prompt, every line of the change,
+    //! answered with answerConsent (0 no, 1 yes).
+    static constexpr uint16_t kConfirmCustodyPrompt = 0x020C;
+    //! A new master key and a vault that had a recovery key: retype it (answerSecret with the key) or get a new one
+    //! (answerSecret with an empty secret).
+    static constexpr uint16_t kRecoveryChoicePrompt = 0x020D;
+    // A ConfirmCustody line's change.
+    static constexpr uint8_t kCustodyKept = 1;
+    static constexpr uint8_t kCustodyAdded = 2;
+    static constexpr uint8_t kCustodyRemoved = 3;
     //! A Consent prompt's answer "always for this program" (only when Prompt::always).
     static constexpr uint8_t kConsentAlways = 3;
     static constexpr uint16_t kCustodyCard = 2;
     static constexpr uint16_t kCustodyTpm = 3;
     static constexpr uint16_t kCustodyPassphrase = 4;
     static constexpr uint16_t kCustodyRecovery = 5;
-    //! Unlock, NewSecret and Ask are answered with a secret (an Ask's yes to a confirmation: an empty
-    //! one), the others with a yes or no.
+    //! Unlock, NewSecret, Ask and RecoveryChoice are answered with a secret (an Ask's yes to a
+    //! confirmation, and a RecoveryChoice's "a new key": an empty one), the others with a yes or no.
     static bool takesSecret(uint16_t type)
     {
-        return type == kUnlockPrompt || type == kNewSecretPrompt || type == kAskPrompt;
+        return type == kUnlockPrompt || type == kNewSecretPrompt || type == kAskPrompt || type == kRecoveryChoicePrompt;
     }
 
     struct Prompt
@@ -77,7 +87,10 @@ public:
         QString label; // Unlock: the card's label; Consent: the secret's label
         QString exe; // Consent, ConfirmEnrol: the program asking
         QString text; // ShowSecret: the recovery key
-        QList<std::pair<uint16_t, QString>> items; // ConfirmEnrol: custody and label, in order
+        QList<std::pair<uint16_t, QString>> items; // ConfirmEnrol, ConfirmCustody: custody and label, in order
+        QList<uint8_t> changes; // ConfirmCustody: each item's kCustodyKept, kCustodyAdded or kCustodyRemoved
+        bool rotate = false; // ConfirmCustody: something is removed, so a new master key
+        bool again = false; // RecoveryChoice: the key typed last was not it
         // Ask. exe is the helper that asked; the requester started it and the starter started the
         // requester (empty: not identifiable, only the name it gives itself). The rest is the program's.
         uint8_t askKind = 0;
@@ -102,12 +115,12 @@ public:
     void start();
     bool isLocked() const { return m_locked; }
 
-    //! Answers an Unlock, NewSecret or Ask prompt; no \a secret = cancelled (an Ask: also "no"). An
-    //! Ask's yes to a confirmation is an empty secret. The secret is wiped after use.
+    //! Answers an Unlock, NewSecret, Ask or RecoveryChoice prompt; no \a secret = cancelled (an Ask: also
+    //! "no"). An Ask's yes to a confirmation, and a RecoveryChoice's "a new key", is an empty secret. The
+    //! secret is wiped after use.
     void answerSecret(const Prompt &prompt, std::optional<QByteArray> secret);
-    //! Answers a Consent, ConfirmEnrol, ShowSecret, ConfirmSso or ManagerAccess prompt: 0 no, 1 yes (once), 2 yes
-    //! until lock,
-    //! 3 (a Consent that offered it) always for this program.
+    //! Answers a Consent, ConfirmEnrol, ShowSecret, ConfirmSso, ManagerAccess or ConfirmCustody prompt: 0 no, 1 yes
+    //! (once), 2 yes until lock, 3 (a Consent that offered it) always for this program.
     void answerConsent(const Prompt &prompt, uint8_t consent);
     /*!
      * The core's question "did B.QS start the process with this pidfd inode from a system entry" (single

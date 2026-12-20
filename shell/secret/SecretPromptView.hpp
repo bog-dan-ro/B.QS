@@ -22,7 +22,8 @@ namespace bqs::shell {
 /*!
  * A B.Secret prompt, drawn by B.QS itself (B.Secret decision 6): unlocking the vault, a consent to
  * release a secret, and the enrolment steps - confirming the custodies, choosing a PIN or a
- * passphrase, writing down the recovery key.
+ * passphrase, writing down the recovery key - and a change of the custodies (confirming it, and
+ * keeping the recovery key through a new master key or getting a new one).
  *
  * It is a shell layer, so no Wayland client can draw over it, read it or type into it: the shell
  * sends it every key while it is up. Input that arrives within the input guard of the prompt
@@ -60,11 +61,11 @@ public:
     QSize sizeHint() const override;
 
 Q_SIGNALS:
-    //! Unlock, NewSecret or Ask: the secret typed (an Ask confirmation's yes: empty), or nothing for
-    //! cancel / no.
+    //! Unlock, NewSecret, Ask or RecoveryChoice: the secret typed (an Ask confirmation's yes, and a
+    //! RecoveryChoice's "new key": empty), or nothing for cancel / no.
     void answeredSecret(std::optional<QByteArray> secret);
-    //! Consent, ConfirmEnrol, ShowSecret, ConfirmSso, ManagerAccess: 0 no, 1 yes (once), 2 yes until lock, 3 always for this
-    //! program (a Consent that offered it).
+    //! Consent, ConfirmEnrol, ShowSecret, ConfirmSso, ManagerAccess, ConfirmCustody: 0 no, 1 yes (once), 2 yes until
+    //! lock, 3 always for this program (a Consent that offered it).
     void answeredConsent(uint8_t consent);
     //! SshSign: the consent as above and the PIN typed (only when asked, never with a no).
     void answeredSsh(uint8_t consent, std::optional<QByteArray> pin);

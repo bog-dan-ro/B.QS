@@ -192,6 +192,69 @@ void SecretPromptView::showPrompt(const SecretChannel::Prompt &prompt)
         addButton(tr("Deny"), [this] { emit answeredConsent(0); });
         addButton(tr("Allow"), [this] { emit answeredConsent(1); });
         break;
+    case SecretChannel::kConfirmCustodyPrompt: {
+        QString text =
+                tr("%1 asks to change what opens your secrets. They will open with, in this order:").arg(prompt.exe);
+        QStringList removed;
+        for (qsizetype i = 0; i < prompt.items.size(); ++i) {
+            const auto &[custody, label] = prompt.items.at(i);
+            const uint8_t change = prompt.changes.value(i);
+            if (change == SecretChannel::kCustodyRemoved)
+                removed.append(custodyName(custody, label));
+            else
+                text += QStringLiteral("\n• ") + custodyName(custody, label)
+                        + (change == SecretChannel::kCustodyAdded ? QLatin1Char(' ') + tr("(new)") : QString());
+        }
+        if (!removed.isEmpty())
+            text += QStringLiteral("\n") + tr("No longer: %1.").arg(removed.join(QStringLiteral(", ")));
+        if (prompt.rotate) {
+            // Through a new master key every custody but a card is made again (B.Secret's Custody.cpp).
+            bool hadRecovery = false;
+            for (qsizetype i = 0; i < prompt.items.size(); ++i)
+                hadRecovery |= prompt.items.at(i).first == SecretChannel::kCustodyRecovery
+                        && prompt.changes.value(i) != SecretChannel::kCustodyAdded;
+            QStringList next;
+            for (qsizetype i = 0; i < prompt.items.size(); ++i) {
+                if (prompt.changes.value(i) == SecretChannel::kCustodyRemoved)
+                    continue;
+                const uint16_t custody = prompt.items.at(i).first;
+                if (custody == SecretChannel::kCustodyTpm)
+                    next.append(tr("a TPM PIN"));
+                else if (custody == SecretChannel::kCustodyPassphrase)
+                    next.append(tr("a passphrase"));
+                else if (custody == SecretChannel::kCustodyRecovery)
+                    next.append(hadRecovery ? tr("your recovery key, typed again, or a new one")
+                                            : tr("a new recovery key"));
+            }
+            text += QStringLiteral("\n\n") + tr("Because something is removed, B.Secret makes a new master key.");
+            if (!next.isEmpty())
+                text += QLatin1Char(' ') + tr("It then asks for %1.").arg(next.join(QStringLiteral("; ")));
+            text += QLatin1Char(' ') + tr("A copy of the old vault still opens with what opened it before.");
+        }
+        m_title->setText(tr("Change what opens your secrets"));
+        m_message->setText(text);
+        addButton(tr("Cancel"), [this] { emit answeredConsent(0); });
+        addButton(tr("Change"), [this] { emit answeredConsent(1); });
+        break;
+    }
+    case SecretChannel::kRecoveryChoicePrompt:
+        m_title->setText(tr("Keep your recovery key?"));
+        m_message->setText(tr("B.Secret makes a new master key for your secrets. Type your recovery key to keep it, "
+                              "or get a new one, shown once for you to write down."));
+        if (prompt.again) {
+            m_error->setText(tr("That is not your recovery key."));
+            m_error->show();
+        }
+        m_first->setPlaceholderText(tr("Recovery key"));
+        m_first->show();
+        m_focusChain = { m_first };
+        addButton(tr("Cancel"), [this] { cancel(); });
+        addButton(tr("New key"), [this] {
+            clearFields();
+            emit answeredSecret(QByteArray()); // empty: a new key
+        });
+        addButton(tr("Keep this key"), [this] { submit(); });
+        break;
     case SecretChannel::kConfirmEnrolPrompt: {
         QString text = tr("%1 asks to create your B.Secret vault. It will open with:").arg(prompt.exe);
         for (const auto &[custody, label] : prompt.items)

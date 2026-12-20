@@ -137,6 +137,7 @@ private Q_SLOTS:
     void singleSignOnPrompts();
     void channelSingleSignOn();
     void managerAccessPrompt();
+    void custodyPrompts();
     void sessionSshEnvironment();
     void shellHidesMarkForScreenshot();
     void coreGetsOnlyItsChannel();
@@ -774,6 +775,116 @@ void tst_secretprompt::managerAccessPrompt()
     QVERIFY(a);
     QCOMPARE(a->header.id, 61u);
     QCOMPARE(std::get<proto::Consent>(a->answer), proto::Consent::AllowOnce);
+}
+
+void tst_secretprompt::custodyPrompts()
+{
+    SecretPromptView view;
+    view.setInputGuard({});
+    view.setMark(bqs::shell::SecretMark::random());
+    QSignalSpy consent(&view, &SecretPromptView::answeredConsent);
+    QSignalSpy secret(&view, &SecretPromptView::answeredSecret);
+
+    // ConfirmCustody: the custodies after the change, the removed one, and what a new master key asks for.
+    SecretChannel::Prompt p = prompt(SecretChannel::kConfirmCustodyPrompt);
+    p.exe = QStringLiteral("/usr/bin/bsecret-manager");
+    p.rotate = true;
+    p.items = { { SecretChannel::kCustodyCard, QStringLiteral("work") },
+                { SecretChannel::kCustodyRecovery, QString() },
+                { SecretChannel::kCustodyPassphrase, QString() } };
+    p.changes = { SecretChannel::kCustodyKept, SecretChannel::kCustodyKept, SecretChannel::kCustodyRemoved };
+    view.showPrompt(p);
+    QString text = textOf(view);
+    QVERIFY(text.contains(QStringLiteral("/usr/bin/bsecret-manager")));
+    QVERIFY(text.contains(QStringLiteral("the smart card “work”")));
+    QVERIFY(text.contains(QStringLiteral("No longer: a passphrase.")));
+    QVERIFY(text.contains(QStringLiteral("new master key")));
+    QVERIFY(text.contains(QStringLiteral("your recovery key, typed again, or a new one")));
+    QVERIFY(!text.contains(QStringLiteral("TPM PIN")));
+    QVERIFY(view.showsMark());
+    press(view, Qt::Key_Return); // Enter alone: Cancel
+    QCOMPARE(consent.takeLast().at(0).value<uint8_t>(), uint8_t(0));
+    view.showPrompt(p);
+    press(view, Qt::Key_Tab);
+    press(view, Qt::Key_Return);
+    QCOMPARE(consent.takeLast().at(0).value<uint8_t>(), uint8_t(1));
+    // An addition only: no new master key, nothing about it.
+    p.rotate = false;
+    p.changes = { SecretChannel::kCustodyKept, SecretChannel::kCustodyKept, SecretChannel::kCustodyAdded };
+    view.showPrompt(p);
+    QVERIFY(textOf(view).contains(QStringLiteral("a passphrase (new)")));
+    QVERIFY(!textOf(view).contains(QStringLiteral("master key")));
+
+    // RecoveryChoice: the key typed and Enter keeps it; "New key" answers empty; Escape cancels; again says so.
+    SecretChannel::Prompt r = prompt(SecretChannel::kRecoveryChoicePrompt);
+    view.showPrompt(r);
+    QVERIFY(view.showsMark());
+    QVERIFY(!textOf(view).contains(QStringLiteral("not your recovery key")));
+    press(view, Qt::Key_Return); // nothing typed: nothing happens
+    QCOMPARE(secret.size(), 0);
+    type(view, QStringLiteral("abcd-efgh"));
+    press(view, Qt::Key_Return);
+    QCOMPARE(secret.size(), 1);
+    QCOMPARE(secret.takeLast().at(0).value<std::optional<QByteArray>>(), std::optional(QByteArray("abcd-efgh")));
+    r.again = true;
+    view.showPrompt(r);
+    QVERIFY(textOf(view).contains(QStringLiteral("That is not your recovery key.")));
+    const auto buttons = view.findChildren<QPushButton *>();
+    QPushButton *fresh =
+            *std::ranges::find_if(buttons, [](QPushButton *b) { return b->text() == QStringLiteral("New key"); });
+    fresh->click();
+    QCOMPARE(secret.takeLast().at(0).value<std::optional<QByteArray>>(), std::optional(QByteArray()));
+    view.showPrompt(r);
+    press(view, Qt::Key_Escape);
+    QCOMPARE(secret.takeLast().at(0).value<std::optional<QByteArray>>(), std::nullopt);
+
+    // The channel: both decoded from B.Secret's codec; "a new key" goes back as an empty secret, a key as itself.
+    FakeCore core;
+    SecretChannel *channel = pairedChannel(core, this);
+    QVERIFY(channel);
+    QSignalSpy prompts(channel, &SecretChannel::promptReceived);
+    core.send(70,
+              proto::ConfirmCustodyPrompt{
+                      "/usr/bin/bsecret-manager",
+                      true,
+                      { { proto::CustodyChange::Kept, 2, "work" }, { proto::CustodyChange::Removed, 4, {} } } });
+    QTRY_COMPARE(prompts.size(), 1);
+    const auto confirm = prompts.at(0).at(0).value<SecretChannel::Prompt>();
+    QCOMPARE(confirm.type, SecretChannel::kConfirmCustodyPrompt);
+    QVERIFY(confirm.rotate);
+    QCOMPARE(confirm.items.size(), 2);
+    QCOMPARE(confirm.items.at(0).second, QStringLiteral("work"));
+    QCOMPARE(confirm.changes, (QList<uint8_t>{ SecretChannel::kCustodyKept, SecretChannel::kCustodyRemoved }));
+    channel->answerConsent(confirm, 1);
+    auto a = core.receive();
+    QVERIFY(a);
+    QCOMPARE(std::get<proto::Consent>(a->answer), proto::Consent::AllowOnce);
+
+    core.send(71, proto::RecoveryChoicePrompt{ true });
+    QTRY_COMPARE(prompts.size(), 2);
+    const auto choice = prompts.at(1).at(0).value<SecretChannel::Prompt>();
+    QCOMPARE(choice.type, SecretChannel::kRecoveryChoicePrompt);
+    QVERIFY(choice.again);
+    channel->answerSecret(choice, QByteArray());
+    a = core.receive();
+    QVERIFY(a);
+    QVERIFY(!std::get<proto::UnlockAnswer>(a->answer).cancelled);
+    QVERIFY(std::get<proto::UnlockAnswer>(a->answer).pin.empty());
+    core.send(72, proto::RecoveryChoicePrompt{ false });
+    QTRY_COMPARE(prompts.size(), 3);
+    channel->answerSecret(prompts.at(2).at(0).value<SecretChannel::Prompt>(), QByteArray("ABCD-EFGH"));
+    a = core.receive();
+    QVERIFY(a);
+    const auto typed = std::get<proto::UnlockAnswer>(a->answer).pin;
+    QCOMPARE(QByteArray(reinterpret_cast<const char *>(typed.data()), qsizetype(typed.size())),
+             QByteArray("ABCD-EFGH"));
+    // An Unlock still never goes back empty: cancelled instead.
+    core.send(73, proto::UnlockPrompt{ 5, {}, -1 });
+    QTRY_COMPARE(prompts.size(), 4);
+    channel->answerSecret(prompts.at(3).at(0).value<SecretChannel::Prompt>(), QByteArray());
+    a = core.receive();
+    QVERIFY(a);
+    QVERIFY(std::get<proto::UnlockAnswer>(a->answer).cancelled);
 }
 
 void tst_secretprompt::channelDecodesSshSign()

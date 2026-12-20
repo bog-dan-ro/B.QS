@@ -6,6 +6,7 @@
 #include <QProcessEnvironment>
 #include <QString>
 
+#include <functional>
 #include <optional>
 #include <utility>
 
@@ -49,6 +50,10 @@ public:
     static constexpr qsizetype kMaxAskAnswer = 255;
     //! A signature for ssh through B.Secret's SSH agent: answered with answerSsh().
     static constexpr uint16_t kSshSignPrompt = 0x0207;
+    //! Turning single sign-on on: B.Secret's own prompt, answered with answerConsent (0 no, 1 yes).
+    static constexpr uint16_t kConfirmSsoPrompt = 0x0209;
+    //! A Consent prompt's answer "always for this program" (only when Prompt::always).
+    static constexpr uint8_t kConsentAlways = 3;
     static constexpr uint16_t kCustodyCard = 2;
     static constexpr uint16_t kCustodyTpm = 3;
     static constexpr uint16_t kCustodyPassphrase = 4;
@@ -81,6 +86,8 @@ public:
         QString user, host, fingerprint, keyLabel;
         bool askPin = false;
         bool untilLock = false;
+        // Consent: whether "always for this program" may be offered (single sign-on, B.Secret docs/sso.md).
+        bool always = false;
     };
 
     //! Starts \a core with \a environment reduced to what the core may see.
@@ -95,8 +102,14 @@ public:
     //! Answers an Unlock, NewSecret or Ask prompt; no \a secret = cancelled (an Ask: also "no"). An
     //! Ask's yes to a confirmation is an empty secret. The secret is wiped after use.
     void answerSecret(const Prompt &prompt, std::optional<QByteArray> secret);
-    //! Answers a Consent, ConfirmEnrol or ShowSecret prompt: 0 no, 1 yes (once), 2 yes until lock.
+    //! Answers a Consent, ConfirmEnrol, ShowSecret or ConfirmSso prompt: 0 no, 1 yes (once), 2 yes until lock,
+    //! 3 (a Consent that offered it) always for this program.
     void answerConsent(const Prompt &prompt, uint8_t consent);
+    /*!
+     * The core's question "did B.QS start the process with this pidfd inode from a system entry" (single
+     * sign-on) is answered at once with \a lookup's program (empty: no), without a prompt.
+     */
+    void setLaunchLookup(std::function<QString(quint64)> lookup) { m_launchLookup = std::move(lookup); }
     //! Answers an SshSign prompt: the consent as above and, when the prompt asked for it, the PIN (wiped
     //! after use). No PIN with a no.
     void answerSsh(const Prompt &prompt, uint8_t consent, std::optional<QByteArray> pin);
@@ -121,6 +134,7 @@ private:
     QSocketNotifier *m_notifier = nullptr;
     std::optional<uint32_t> m_open; // the id of the prompt awaiting an answer
     bool m_locked = true;
+    std::function<QString(quint64)> m_launchLookup;
 };
 
 } // namespace bqs::shell

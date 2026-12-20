@@ -2,8 +2,13 @@
 
 #include <QDebug>
 #include <QDir>
+#include <QFileInfo>
 #include <QProcess>
 #include <QStandardPaths>
+
+#include <sys/stat.h>
+#include <sys/syscall.h>
+#include <unistd.h>
 
 namespace bqs::shell {
 namespace {
@@ -93,11 +98,54 @@ std::optional<QString> expandWord(const QString &word, const ApplicationEntry &a
     return result;
 }
 
+// The inode of a pidfd of pid: names that process for the boot (pidfs), whatever it execs later.
+quint64 pidfdInode(qint64 pid)
+{
+    const int fd = int(syscall(SYS_pidfd_open, pid_t(pid), 0));
+    if (fd < 0)
+        return 0;
+    struct stat st{};
+    const bool ok = fstat(fd, &st) == 0;
+    ::close(fd);
+    return ok ? quint64(st.st_ino) : 0;
+}
+
 } // namespace
 
 ApplicationLauncher::ApplicationLauncher(QObject *parent)
     : QObject(parent), m_environment(QProcessEnvironment::systemEnvironment())
 {
+    setSystemApplications(QStringLiteral("/usr/share/applications"));
+}
+
+void ApplicationLauncher::setSystemApplications(const QString &directory)
+{
+    m_systemApplications = QFileInfo(directory).canonicalFilePath();
+}
+
+QString ApplicationLauncher::launchedProgram(quint64 inode) const
+{
+    return m_launches.value(inode);
+}
+
+// From the system's applications directory (only root can put a file or link there), started as the entry
+// says: no file or URL from elsewhere, no terminal around it.
+bool ApplicationLauncher::systemLaunch(const ApplicationEntry &application, const QList<QUrl> &urls) const
+{
+    if (!urls.isEmpty() || application.terminal || application.desktopFile.isEmpty() || m_systemApplications.isEmpty())
+        return false;
+    const QString file = QFileInfo(application.desktopFile).canonicalFilePath();
+    return file.startsWith(m_systemApplications + QLatin1Char('/'));
+}
+
+// The program as an absolute path, found on the launch environment's PATH: what runs is what is recorded.
+QString ApplicationLauncher::resolve(const QString &program) const
+{
+    if (program.contains(QLatin1Char('/')))
+        return QFileInfo(program).absoluteFilePath();
+    const QString path = m_environment.value(QStringLiteral("PATH"));
+    return path.isEmpty() ? QStandardPaths::findExecutable(program)
+                          : QStandardPaths::findExecutable(program, path.split(QLatin1Char(':'), Qt::SkipEmptyParts));
 }
 
 void ApplicationLauncher::setEnvironment(const QProcessEnvironment &environment)
@@ -169,8 +217,9 @@ bool ApplicationLauncher::launch(const ApplicationEntry &application, const QLis
         return false;
     }
 
+    const QString program = resolve(command->program);
     auto *process = new QProcess(this);
-    process->setProgram(command->program);
+    process->setProgram(program.isEmpty() ? command->program : program);
     process->setArguments(command->arguments);
     process->setProcessEnvironment(m_environment);
     if (!application.workingDirectory.isEmpty())
@@ -185,6 +234,20 @@ bool ApplicationLauncher::launch(const ApplicationEntry &application, const QLis
     connect(process, &QProcess::finished, process, &QProcess::deleteLater);
     process->start();
     qInfo().noquote() << "B.QS launched" << command->program << command->arguments;
+    // Recorded before the event loop runs again: the child cannot be reaped before that, and B.Secret's
+    // question about it is answered from the event loop too.
+    const QString canonical = QFileInfo(program).canonicalFilePath();
+    if (const quint64 inode = systemLaunch(application, urls) && !canonical.isEmpty() && process->processId() > 0
+                ? pidfdInode(process->processId())
+                : 0) {
+        m_launches.insert(inode, canonical);
+        const auto forget = [this, inode] { m_launches.remove(inode); };
+        connect(process, &QProcess::finished, this, forget);
+        connect(process, &QProcess::errorOccurred, this, [forget](QProcess::ProcessError error) {
+            if (error == QProcess::FailedToStart)
+                forget();
+        });
+    }
     return true;
 }
 

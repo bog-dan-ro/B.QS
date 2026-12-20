@@ -44,6 +44,10 @@
 #include "wm/Window.hpp"
 #include "wm/WindowManager.hpp"
 
+#include <csignal>
+#include <sys/stat.h>
+#include <sys/syscall.h>
+#include <unistd.h>
 #include <vector>
 #include <QCheckBox>
 #include <QDBusConnection>
@@ -52,6 +56,7 @@
 #include <QDBusVariant>
 #include <QDir>
 #include <QFile>
+#include <QFileInfo>
 #include <QLabel>
 #include <QListView>
 #include <QMouseEvent>
@@ -63,6 +68,7 @@
 #include <QSettings>
 #include <QSignalSpy>
 #include <QSlider>
+#include <QStandardPaths>
 #include <QStringListModel>
 #include <QScopeGuard>
 #include <QTemporaryDir>
@@ -285,6 +291,7 @@ private Q_SLOTS:
     void applicationDiscovery();
     void concurrentLocalizedDiscovery();
     void execExpansion();
+    void launchRecords();
     void statusPixmapByteOrder();
     void watcherLifecycle();
     void deskbarHierarchy();
@@ -453,6 +460,60 @@ void ShellServicesTest::execExpansion()
     QVERIFY(!ApplicationLauncher::commandFor(application));
     application.exec = QStringLiteral("viewer \"unterminated");
     QVERIFY(!ApplicationLauncher::commandFor(application));
+}
+
+// B.Secret's single sign-on: the launcher records, by pidfd inode, the program it started from a system entry
+// with no file or URL and no terminal; the record ends with the process.
+void ShellServicesTest::launchRecords()
+{
+    QTemporaryDir system, user;
+    QVERIFY(system.isValid() && user.isValid());
+    ApplicationLauncher launcher;
+    launcher.setSystemApplications(system.path());
+    const QString shell = QFileInfo(QStandardPaths::findExecutable(QStringLiteral("sh"))).canonicalFilePath();
+    QVERIFY(!shell.isEmpty());
+
+    // Starts an entry whose program writes its pid, then waits; returns that pid and its pidfd inode.
+    int serial = 0;
+    const auto start = [&](const QString &directory, const QList<QUrl> &urls) {
+        const QString pidFile = user.filePath(QStringLiteral("pid%1").arg(++serial));
+        ApplicationEntry entry;
+        entry.id = QStringLiteral("probe%1.desktop").arg(serial);
+        entry.desktopFile = directory + QLatin1Char('/') + entry.id;
+        QFile file(entry.desktopFile);
+        if (!file.open(QIODevice::WriteOnly))
+            return std::pair<pid_t, quint64>{ 0, 0 };
+        file.close();
+        entry.exec = QStringLiteral("sh -c \"echo \\$\\$ > %1; exec sleep 30\" %u").arg(pidFile);
+        launcher.launch(entry, urls);
+        QFile pid(pidFile);
+        if (!QTest::qWaitFor([&] { return pid.exists() && pid.size() > 0; }, 5000) || !pid.open(QIODevice::ReadOnly))
+            return std::pair<pid_t, quint64>{ 0, 0 };
+        const pid_t p = pid.readAll().trimmed().toInt();
+        const int fd = int(syscall(SYS_pidfd_open, p, 0));
+        struct stat st{};
+        const bool ok = fd >= 0 && fstat(fd, &st) == 0;
+        if (fd >= 0)
+            ::close(fd);
+        return std::pair<pid_t, quint64>{ p, ok ? quint64(st.st_ino) : 0 };
+    };
+
+    const auto [systemPid, systemInode] = start(system.path(), {});
+    QVERIFY(systemPid > 0 && systemInode != 0);
+    QCOMPARE(launcher.launchedProgram(systemInode), shell); // what was exec'd, canonical (sh -> dash)
+
+    const auto [userPid, userInode] = start(user.path(), {});
+    QVERIFY(userPid > 0 && userInode != 0);
+    QVERIFY(launcher.launchedProgram(userInode).isEmpty()); // not a system entry
+
+    const auto [urlPid, urlInode] = start(system.path(), { QUrl::fromLocalFile(user.filePath(QStringLiteral("doc"))) });
+    QVERIFY(urlPid > 0 && urlInode != 0);
+    QVERIFY(launcher.launchedProgram(urlInode).isEmpty()); // a file from elsewhere
+
+    for (const pid_t p : { userPid, urlPid })
+        kill(p, SIGTERM);
+    kill(systemPid, SIGTERM);
+    QTRY_VERIFY_WITH_TIMEOUT(launcher.launchedProgram(systemInode).isEmpty(), 5000); // gone with the process
 }
 
 void ShellServicesTest::statusPixmapByteOrder()

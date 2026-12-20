@@ -26,7 +26,9 @@ static_assert(SecretChannel::kUnlockPrompt == proto::kUnlockPrompt
               && SecretChannel::kNewSecretPrompt == proto::kNewSecretPrompt
               && SecretChannel::kShowSecretPrompt == proto::kShowSecretPrompt
               && SecretChannel::kAskPrompt == proto::kAskPrompt
-              && SecretChannel::kSshSignPrompt == proto::kSshSignPrompt);
+              && SecretChannel::kSshSignPrompt == proto::kSshSignPrompt
+              && SecretChannel::kConfirmSsoPrompt == proto::kConfirmSsoPrompt
+              && SecretChannel::kConsentAlways == uint8_t(proto::Consent::AllowAlways));
 static_assert(SecretChannel::kAskSecret == uint8_t(proto::AskKind::Secret)
               && SecretChannel::kAskNewSecret == uint8_t(proto::AskKind::NewSecret)
               && SecretChannel::kAskText == uint8_t(proto::AskKind::Text)
@@ -166,6 +168,18 @@ void SecretChannel::readPrompt()
             emit lockedChanged(note->locked);
         return;
     }
+    if (const auto *query = std::get_if<proto::LaunchQuery>(&decoded->prompt)) {
+        // Nothing to draw: B.QS's own record of what it started (single sign-on).
+        const QByteArray program = m_launchLookup ? m_launchLookup(query->inode).toUtf8() : QByteArray();
+        std::vector<uint8_t> out(proto::kMaxMessage);
+        auto encoded = proto::encodeAnswer(out, proto::kLaunchQuery, decoded->header.id,
+                                           proto::LaunchAnswer{ std::string_view(program.constData(), size_t(program.size())) });
+        if (!encoded) // a path over the protocol's limit: not one of ours
+            encoded = proto::encodeAnswer(out, proto::kLaunchQuery, decoded->header.id, proto::LaunchAnswer{});
+        if (encoded && m_socket >= 0 && ::send(m_socket, encoded->data(), encoded->size(), MSG_NOSIGNAL | MSG_DONTWAIT) != ssize_t(encoded->size()))
+            qWarning() << "B.QS cannot answer bsecret-core:" << strerror(errno);
+        return;
+    }
 
     Prompt prompt;
     prompt.type = decoded->header.type;
@@ -180,6 +194,9 @@ void SecretChannel::readPrompt()
                 } else if constexpr (std::is_same_v<T, proto::ConsentPrompt>) {
                     prompt.exe = fromView(p.exe);
                     prompt.label = fromView(p.label);
+                    prompt.always = p.always;
+                } else if constexpr (std::is_same_v<T, proto::ConfirmSsoPrompt>) {
+                    prompt.exe = fromView(p.exe);
                 } else if constexpr (std::is_same_v<T, proto::ConfirmEnrolPrompt>) {
                     prompt.exe = fromView(p.exe);
                     for (const proto::EnrolItem &item : p.items)
@@ -246,6 +263,8 @@ void SecretChannel::answerConsent(const Prompt &prompt, uint8_t consent)
 {
     if (m_open != prompt.id || proto::takesSecret(prompt.type) || prompt.type == kSshSignPrompt)
         return;
+    if (consent == kConsentAlways && !(prompt.type == kConsentPrompt && prompt.always))
+        consent = 0; // never a choice the prompt did not offer
     std::vector<uint8_t> buffer(proto::kMaxMessage);
     if (const auto encoded = proto::encodeAnswer(buffer, prompt.type, prompt.id, proto::Consent(consent)))
         send(encoded->data(), encoded->size());

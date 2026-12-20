@@ -170,6 +170,19 @@ void SecretPromptView::showPrompt(const SecretChannel::Prompt &prompt)
         addButton(tr("Deny"), [this] { emit answeredConsent(0); });
         addButton(tr("Allow once"), [this] { emit answeredConsent(1); });
         addButton(tr("Allow until locked"), [this] { emit answeredConsent(2); });
+        // Single sign-on is on and B.QS started this very program from the applications menu, untampered.
+        if (prompt.always)
+            addButton(tr("Always for this program"), [this] { emit answeredConsent(SecretChannel::kConsentAlways); });
+        break;
+    case SecretChannel::kConfirmSsoPrompt:
+        m_title->setText(tr("Turn on single sign-on"));
+        m_message->setText(tr("%1 asks to turn on single sign-on. A program you then allow “always” gets "
+                              "that secret without asking, while your secrets are unlocked — if B.QS started "
+                              "it from the applications menu and nothing traces it or loaded code into it "
+                              "from a place you can write. Turn it off with “bsecret sso off”.")
+                                   .arg(prompt.exe));
+        addButton(tr("Cancel"), [this] { emit answeredConsent(0); });
+        addButton(tr("Turn on"), [this] { emit answeredConsent(1); });
         break;
     case SecretChannel::kConfirmEnrolPrompt: {
         QString text = tr("%1 asks to create your B.Secret vault. It will open with:").arg(prompt.exe);

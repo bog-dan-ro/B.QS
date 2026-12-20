@@ -316,6 +316,8 @@ void Shell::startSecretService()
     if (sshAgent)
         environment.insert(QStringLiteral("BSECRET_SSH_AGENT"), QStringLiteral("1"));
     auto *channel = new SecretChannel(core, environment);
+    // Single sign-on: B.Secret asks which program B.QS started for a process (B.Secret docs/sso.md).
+    channel->setLaunchLookup([session = m_session](quint64 inode) { return session->launchedProgram(inode); });
     attachSecretChannel(channel);
     channel->start();
     startSshAgent(sshAgent);

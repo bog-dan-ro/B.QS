@@ -86,6 +86,11 @@ ApplicationRegistry *Session::applicationRegistry() const
     return m_applicationRegistry;
 }
 
+QString Session::launchedProgram(quint64 inode) const
+{
+    return m_applicationLauncher->launchedProgram(inode);
+}
+
 void Session::launch(const ApplicationEntry &application, const QList<QUrl> &urls)
 {
     m_applicationLauncher->launch(application, urls);

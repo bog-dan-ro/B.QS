@@ -34,6 +34,8 @@ public:
     ApplicationRegistry *applicationRegistry() const;
 
     void launch(const ApplicationEntry &application, const QList<QUrl> &urls = {});
+    //! B.Secret's single sign-on: the program launched from a system entry for that pidfd inode, or empty.
+    QString launchedProgram(quint64 inode) const;
 
     /*!
      * Give the Qt clients this session launches its icon theme, font and toolbar style, through

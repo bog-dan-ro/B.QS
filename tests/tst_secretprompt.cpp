@@ -134,6 +134,8 @@ private Q_SLOTS:
     void sshSignNamesProgramUserHost();
     void sshSignPinAndChoices();
     void channelDecodesSshSign();
+    void singleSignOnPrompts();
+    void channelSingleSignOn();
     void sessionSshEnvironment();
     void shellHidesMarkForScreenshot();
     void coreGetsOnlyItsChannel();
@@ -635,6 +637,100 @@ void tst_secretprompt::sshSignPinAndChoices()
     QCOMPARE(consent.size(), 0); // never answered as a plain consent: the core would wait for ever
 }
 
+// B.Secret's single sign-on: "Always for this program" only when the core offers it, as a fourth choice after
+// Deny; the confirmation to turn it on is B.Secret's own prompt (the mark) and starts on Cancel.
+void tst_secretprompt::singleSignOnPrompts()
+{
+    SecretPromptView view;
+    view.setInputGuard({});
+    view.setMark(bqs::shell::SecretMark::random());
+    QSignalSpy consent(&view, &SecretPromptView::answeredConsent);
+    SecretChannel::Prompt p = prompt(SecretChannel::kConsentPrompt);
+    p.exe = QStringLiteral("/usr/bin/balsa");
+    p.label = QStringLiteral("mail");
+    view.showPrompt(p);
+    QCOMPARE(view.findChildren<QPushButton *>().size(), 3);
+    p.always = true;
+    view.showPrompt(p);
+    const QList<QPushButton *> buttons = view.findChildren<QPushButton *>();
+    QCOMPARE(buttons.size(), 4);
+    QVERIFY(std::ranges::any_of(buttons, [](const QPushButton *b) { return b->text() == QStringLiteral("Always for this program"); }));
+    press(view, Qt::Key_Return); // starts on Deny
+    QCOMPARE(consent.takeLast().at(0).value<uint8_t>(), uint8_t(0));
+    view.showPrompt(p);
+    for (int i = 0; i < 3; ++i)
+        press(view, Qt::Key_Tab);
+    press(view, Qt::Key_Return);
+    QCOMPARE(consent.takeLast().at(0).value<uint8_t>(), SecretChannel::kConsentAlways);
+    QVERIFY(view.showsMark());
+
+    SecretChannel::Prompt on = prompt(SecretChannel::kConfirmSsoPrompt);
+    on.exe = QStringLiteral("/usr/bin/bsecret");
+    view.showPrompt(on);
+    QVERIFY(textOf(view).contains(QStringLiteral("/usr/bin/bsecret")));
+    QVERIFY(textOf(view).contains(QStringLiteral("single sign-on")));
+    QVERIFY(view.showsMark());
+    QCOMPARE(view.findChildren<QPushButton *>().size(), 2);
+    press(view, Qt::Key_Return); // Enter alone: Cancel
+    QCOMPARE(consent.takeLast().at(0).value<uint8_t>(), uint8_t(0));
+    view.showPrompt(on);
+    press(view, Qt::Key_Tab);
+    press(view, Qt::Key_Return);
+    QCOMPARE(consent.takeLast().at(0).value<uint8_t>(), uint8_t(1));
+}
+
+// The core asks which program B.QS started for a pidfd inode: answered at once from the lookup, no prompt; a
+// Consent's "always" travels both ways, and is never sent where it was not offered.
+void tst_secretprompt::channelSingleSignOn()
+{
+    FakeCore core;
+    SecretChannel *channel = pairedChannel(core, this);
+    QVERIFY(channel);
+    channel->setLaunchLookup([](quint64 inode) { return inode == 0x5150 ? QStringLiteral("/usr/bin/balsa") : QString(); });
+    QSignalSpy prompts(channel, &SecretChannel::promptReceived);
+
+    core.send(50, proto::LaunchQuery{ 0x5150 });
+    auto a = core.receive();
+    QVERIFY(a);
+    QCOMPARE(a->header.type, proto::kLaunchQuery);
+    QCOMPARE(a->header.id, 50u);
+    QVERIFY(!a->status);
+    QCOMPARE(std::string(std::get<proto::LaunchAnswer>(a->answer).program), std::string("/usr/bin/balsa"));
+    core.send(51, proto::LaunchQuery{ 1 });
+    a = core.receive();
+    QVERIFY(a);
+    QVERIFY(std::get<proto::LaunchAnswer>(a->answer).program.empty());
+    QCOMPARE(prompts.size(), 0);
+
+    core.send(52, proto::ConsentPrompt{ "/usr/bin/balsa", "mail", 4, true });
+    QTRY_COMPARE(prompts.size(), 1);
+    auto p = prompts.at(0).at(0).value<SecretChannel::Prompt>();
+    QVERIFY(p.always);
+    channel->answerConsent(p, SecretChannel::kConsentAlways);
+    a = core.receive();
+    QVERIFY(a);
+    QCOMPARE(std::get<proto::Consent>(a->answer), proto::Consent::AllowAlways);
+
+    core.send(53, proto::ConsentPrompt{ "/usr/bin/balsa", "mail", 4, false });
+    QTRY_COMPARE(prompts.size(), 2);
+    p = prompts.at(1).at(0).value<SecretChannel::Prompt>();
+    QVERIFY(!p.always);
+    channel->answerConsent(p, SecretChannel::kConsentAlways); // not offered: sent as a no
+    a = core.receive();
+    QVERIFY(a);
+    QCOMPARE(std::get<proto::Consent>(a->answer), proto::Consent::Deny);
+
+    core.send(54, proto::ConfirmSsoPrompt{ "/usr/bin/bsecret" });
+    QTRY_COMPARE(prompts.size(), 3);
+    p = prompts.at(2).at(0).value<SecretChannel::Prompt>();
+    QCOMPARE(p.type, SecretChannel::kConfirmSsoPrompt);
+    QCOMPARE(p.exe, QStringLiteral("/usr/bin/bsecret"));
+    channel->answerConsent(p, 1);
+    a = core.receive();
+    QVERIFY(a);
+    QCOMPARE(std::get<proto::Consent>(a->answer), proto::Consent::AllowOnce);
+}
+
 void tst_secretprompt::channelDecodesSshSign()
 {
     FakeCore core;
@@ -807,7 +903,20 @@ void tst_secretprompt::realCoreEndToEnd()
     QCOMPARE(recoveryKey.size(), 32);
     QTRY_VERIFY(!channel.isLocked());
     std::tie(status, out) = client({ QStringLiteral("status") });
-    QCOMPARE(out, QByteArray("unlocked\ncustodies: recovery passphrase\n"));
+    QCOMPARE(out, QByteArray("unlocked\ncustodies: recovery passphrase\nsingle sign-on: off\n"));
+
+    // Single sign-on on: the real core asks B.QS to confirm (answered yes above); off asks nothing.
+    seen.clear();
+    std::tie(status, out) = client({ QStringLiteral("sso"), QStringLiteral("on") });
+    QCOMPARE(status, 0);
+    QCOMPARE(seen, QList<uint16_t>{ SecretChannel::kConfirmSsoPrompt });
+    std::tie(status, out) = client({ QStringLiteral("status") });
+    QVERIFY(out.endsWith("single sign-on: on\n"));
+    std::tie(status, out) = client({ QStringLiteral("sso"), QStringLiteral("off") });
+    QCOMPARE(status, 0);
+    QCOMPARE(seen.size(), 1);
+    std::tie(status, out) = client({ QStringLiteral("status") });
+    QVERIFY(out.endsWith("single sign-on: off\n"));
 }
 
 QTEST_MAIN(tst_secretprompt)

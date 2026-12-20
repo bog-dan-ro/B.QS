@@ -63,7 +63,7 @@ Q_SIGNALS:
     //! Unlock, NewSecret or Ask: the secret typed (an Ask confirmation's yes: empty), or nothing for
     //! cancel / no.
     void answeredSecret(std::optional<QByteArray> secret);
-    //! Consent, ConfirmEnrol, ShowSecret, ConfirmSso: 0 no, 1 yes (once), 2 yes until lock, 3 always for this
+    //! Consent, ConfirmEnrol, ShowSecret, ConfirmSso, ManagerAccess: 0 no, 1 yes (once), 2 yes until lock, 3 always for this
     //! program (a Consent that offered it).
     void answeredConsent(uint8_t consent);
     //! SshSign: the consent as above and the PIN typed (only when asked, never with a no).

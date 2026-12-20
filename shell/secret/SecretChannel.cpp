@@ -28,6 +28,7 @@ static_assert(SecretChannel::kUnlockPrompt == proto::kUnlockPrompt
               && SecretChannel::kAskPrompt == proto::kAskPrompt
               && SecretChannel::kSshSignPrompt == proto::kSshSignPrompt
               && SecretChannel::kConfirmSsoPrompt == proto::kConfirmSsoPrompt
+              && SecretChannel::kManagerAccessPrompt == proto::kManagerAccessPrompt
               && SecretChannel::kConsentAlways == uint8_t(proto::Consent::AllowAlways));
 static_assert(SecretChannel::kAskSecret == uint8_t(proto::AskKind::Secret)
               && SecretChannel::kAskNewSecret == uint8_t(proto::AskKind::NewSecret)
@@ -195,7 +196,8 @@ void SecretChannel::readPrompt()
                     prompt.exe = fromView(p.exe);
                     prompt.label = fromView(p.label);
                     prompt.always = p.always;
-                } else if constexpr (std::is_same_v<T, proto::ConfirmSsoPrompt>) {
+                } else if constexpr (std::is_same_v<T, proto::ConfirmSsoPrompt>
+                                     || std::is_same_v<T, proto::ManagerAccessPrompt>) {
                     prompt.exe = fromView(p.exe);
                 } else if constexpr (std::is_same_v<T, proto::ConfirmEnrolPrompt>) {
                     prompt.exe = fromView(p.exe);

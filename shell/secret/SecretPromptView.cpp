@@ -184,6 +184,14 @@ void SecretPromptView::showPrompt(const SecretChannel::Prompt &prompt)
         addButton(tr("Cancel"), [this] { emit answeredConsent(0); });
         addButton(tr("Turn on"), [this] { emit answeredConsent(1); });
         break;
+    case SecretChannel::kManagerAccessPrompt:
+        m_title->setText(tr("Open the secrets manager"));
+        m_message->setText(tr("%1 asks to see and change every program's secrets, their values included, until "
+                              "your secrets are locked again.")
+                                   .arg(prompt.exe));
+        addButton(tr("Deny"), [this] { emit answeredConsent(0); });
+        addButton(tr("Allow"), [this] { emit answeredConsent(1); });
+        break;
     case SecretChannel::kConfirmEnrolPrompt: {
         QString text = tr("%1 asks to create your B.Secret vault. It will open with:").arg(prompt.exe);
         for (const auto &[custody, label] : prompt.items)

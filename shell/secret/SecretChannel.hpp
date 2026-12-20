@@ -52,6 +52,9 @@ public:
     static constexpr uint16_t kSshSignPrompt = 0x0207;
     //! Turning single sign-on on: B.Secret's own prompt, answered with answerConsent (0 no, 1 yes).
     static constexpr uint16_t kConfirmSsoPrompt = 0x0209;
+    //! The B.Secret manager's first privileged request after an unlock: may it see and change every program's
+    //! secrets until they lock? B.Secret's own prompt, answered with answerConsent (0 no, 1 yes).
+    static constexpr uint16_t kManagerAccessPrompt = 0x020A;
     //! A Consent prompt's answer "always for this program" (only when Prompt::always).
     static constexpr uint8_t kConsentAlways = 3;
     static constexpr uint16_t kCustodyCard = 2;
@@ -102,7 +105,8 @@ public:
     //! Answers an Unlock, NewSecret or Ask prompt; no \a secret = cancelled (an Ask: also "no"). An
     //! Ask's yes to a confirmation is an empty secret. The secret is wiped after use.
     void answerSecret(const Prompt &prompt, std::optional<QByteArray> secret);
-    //! Answers a Consent, ConfirmEnrol, ShowSecret or ConfirmSso prompt: 0 no, 1 yes (once), 2 yes until lock,
+    //! Answers a Consent, ConfirmEnrol, ShowSecret, ConfirmSso or ManagerAccess prompt: 0 no, 1 yes (once), 2 yes
+    //! until lock,
     //! 3 (a Consent that offered it) always for this program.
     void answerConsent(const Prompt &prompt, uint8_t consent);
     /*!

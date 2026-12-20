@@ -136,6 +136,7 @@ private Q_SLOTS:
     void channelDecodesSshSign();
     void singleSignOnPrompts();
     void channelSingleSignOn();
+    void managerAccessPrompt();
     void sessionSshEnvironment();
     void shellHidesMarkForScreenshot();
     void coreGetsOnlyItsChannel();
@@ -728,6 +729,50 @@ void tst_secretprompt::channelSingleSignOn()
     channel->answerConsent(p, 1);
     a = core.receive();
     QVERIFY(a);
+    QCOMPARE(std::get<proto::Consent>(a->answer), proto::Consent::AllowOnce);
+}
+
+// The B.Secret manager's access (handoff 10): B.Secret's own prompt, with the mark; Enter alone denies; the channel
+// decodes it and sends the yes back as a Consent.
+void tst_secretprompt::managerAccessPrompt()
+{
+    SecretPromptView view;
+    view.setInputGuard({});
+    view.setMark(bqs::shell::SecretMark::random());
+    QSignalSpy consent(&view, &SecretPromptView::answeredConsent);
+    SecretChannel::Prompt p = prompt(SecretChannel::kManagerAccessPrompt);
+    p.exe = QStringLiteral("/usr/bin/bsecret-manager");
+    view.showPrompt(p);
+    QVERIFY(textOf(view).contains(QStringLiteral("/usr/bin/bsecret-manager")));
+    QVERIFY(textOf(view).contains(QStringLiteral("every program's secrets")));
+    QVERIFY(view.showsMark());
+    QCOMPARE(view.findChildren<QPushButton *>().size(), 2);
+    press(view, Qt::Key_Return); // Enter alone: Deny
+    QCOMPARE(consent.takeLast().at(0).value<uint8_t>(), uint8_t(0));
+    view.showPrompt(p);
+    press(view, Qt::Key_Tab);
+    press(view, Qt::Key_Return);
+    QCOMPARE(consent.takeLast().at(0).value<uint8_t>(), uint8_t(1));
+
+    FakeCore core;
+    SecretChannel *channel = pairedChannel(core, this);
+    QVERIFY(channel);
+    QSignalSpy prompts(channel, &SecretChannel::promptReceived);
+    core.send(60, proto::ManagerAccessPrompt{ "/usr/bin/bsecret-manager" });
+    QTRY_COMPARE(prompts.size(), 1);
+    const auto received = prompts.at(0).at(0).value<SecretChannel::Prompt>();
+    QCOMPARE(received.type, SecretChannel::kManagerAccessPrompt);
+    QCOMPARE(received.exe, QStringLiteral("/usr/bin/bsecret-manager"));
+    channel->answerConsent(received, SecretChannel::kConsentAlways); // never offered here: a no
+    auto a = core.receive();
+    QVERIFY(a);
+    QCOMPARE(std::get<proto::Consent>(a->answer), proto::Consent::Deny);
+    core.send(61, proto::ManagerAccessPrompt{ "/usr/bin/bsecret-manager" });
+    QTRY_COMPARE(prompts.size(), 2);
+    channel->answerConsent(prompts.at(1).at(0).value<SecretChannel::Prompt>(), 1);
+    a = core.receive();
+    QVERIFY(a);
+    QCOMPARE(a->header.id, 61u);
     QCOMPARE(std::get<proto::Consent>(a->answer), proto::Consent::AllowOnce);
 }
 

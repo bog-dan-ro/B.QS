@@ -34,6 +34,7 @@ class Gl13Renderer;
 class FractionalScaleManager;
 class LinuxDmabuf;
 class PointerConstraints;
+class SeatKeyboard;
 class SurfaceView;
 class XWaylandManager;
 class XdgToplevelDragManager;
@@ -171,6 +172,7 @@ Q_SIGNALS:
 
 protected:
     QWaylandSeat *createSeat() override;
+    QWaylandKeyboard *createKeyboardDevice(QWaylandSeat *seat) override;
 
 private:
     void enableAcceleratedClients();
@@ -178,6 +180,7 @@ private:
     void handleToplevelCreated(QWaylandXdgToplevel *toplevel, QWaylandXdgSurface *xdgSurface);
     void handlePopupCreated(QWaylandXdgPopup *popup, QWaylandXdgSurface *xdgSurface);
     void forwardPointerMove(const QPoint &position);
+    SeatKeyboard *seatKeyboard() const;
     void updateKeyboardState(QKeyEvent *event, bool pressed);
     void consumeKeyPress(const QKeyEvent *event);
     std::unique_ptr<QKeyEvent> translateKey(const QKeyEvent *event, bool pressed) const;

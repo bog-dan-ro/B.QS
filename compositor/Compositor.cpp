@@ -7,6 +7,7 @@
 #include "compositor/XdgToplevelDrag.hpp"
 #include "compositor/LinuxDmabuf.hpp"
 #include "compositor/PointerConstraints.hpp"
+#include "compositor/SeatKeyboard.hpp"
 #include "compositor/SurfaceView.hpp"
 #include "compositor/Subsurface.hpp"
 #include "platform/BufferAge.hpp"
@@ -234,6 +235,7 @@ void Compositor::initialize()
     connect(qGuiApp, &QGuiApplication::applicationStateChanged, this, [this](Qt::ApplicationState state) {
         if (m_ownsInput || state != Qt::ApplicationInactive)
             return;
+        seatKeyboard()->queueModifierSync();
         // Qt resets the keys it tracks. A consumed modifier is tracked by B.QS
         // instead and may lose its release when the host takes focus.
         auto *keyboard = QWaylandKeyboardPrivate::get(defaultSeat()->keyboard());
@@ -1240,9 +1242,13 @@ void Compositor::setOwnsInput(bool ownsInput)
  */
 void Compositor::updateKeyboardState(QKeyEvent *event, bool pressed)
 {
-    QWaylandKeyboard *keyboard = defaultSeat() ? defaultSeat()->keyboard() : nullptr;
-    if (!m_ownsInput || !keyboard || event->isAutoRepeat())
+    SeatKeyboard *keyboard = seatKeyboard();
+    if (!keyboard || event->isAutoRepeat())
         return;
+    if (!m_ownsInput) {
+        keyboard->queueModifierSync();
+        return;
+    }
 
     const uint32_t state =
         pressed ? uint32_t(WL_KEYBOARD_KEY_STATE_PRESSED) : uint32_t(WL_KEYBOARD_KEY_STATE_RELEASED);
@@ -1250,6 +1256,7 @@ void Compositor::updateKeyboardState(QKeyEvent *event, bool pressed)
     state_->keyEvent(event->nativeScanCode(), state);
     state_->maybeUpdateKeymap();
     state_->updateModifierState(event->nativeScanCode(), state);
+    keyboard->syncModifiers();
 }
 
 /*!
@@ -1366,6 +1373,17 @@ Qt::CursorShape Compositor::cursorShape(const QPoint &position) const
         return Qt::BlankCursor;
 
     return m_windowManager->cursorShape(position);
+}
+
+QWaylandKeyboard *Compositor::createKeyboardDevice(QWaylandSeat *seat)
+{
+    return new SeatKeyboard(seat);
+}
+
+SeatKeyboard *Compositor::seatKeyboard() const
+{
+    // createKeyboardDevice() makes every keyboard this compositor has.
+    return defaultSeat() ? static_cast<SeatKeyboard *>(defaultSeat()->keyboard()) : nullptr;
 }
 
 QWaylandSeat *Compositor::createSeat()

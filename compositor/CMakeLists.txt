@@ -34,6 +34,8 @@ qt_add_library(bqs_compositor STATIC
     LinuxDmabuf.hpp
     PointerConstraints.cpp
     PointerConstraints.hpp
+    SeatKeyboard.cpp
+    SeatKeyboard.hpp
     XWaylandManager.cpp
     XWaylandManager.hpp
     XdgShellSurface.cpp

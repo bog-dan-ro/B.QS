@@ -155,6 +155,8 @@ private Q_SLOTS:
     }
     void extendedDesktop();
     void wallpaperOnBothDisplays();
+    void keysReachEveryClientKeyboard_data();
+    void keysReachEveryClientKeyboard();
     void kmsKeysReachLauncherSearch();
     void altTabWindowFocus_data();
     void altTabWindowFocus();
@@ -421,6 +423,203 @@ void MultiDisplayTest::subsurfaceTree()
     wl_subsurface_destroy(sub);
     wl_surface_destroy(grandchild);
     wl_surface_destroy(child);
+    QVERIFY(dispatch());
+}
+
+void MultiDisplayTest::keysReachEveryClientKeyboard_data()
+{
+    QTest::addColumn<bool>("ownsInput");
+    QTest::newRow("nested") << false;
+    QTest::newRow("kms") << true;
+}
+
+/*
+ * A client may bind wl_keyboard more than once. Firefox does: GDK has one and
+ * the browser takes another for itself. QtWayland talks to the newest only, so
+ * GDK never saw a key and nothing could be typed (seen on the blade).
+ */
+void MultiDisplayTest::keysReachEveryClientKeyboard()
+{
+    QFETCH(bool, ownsInput);
+    bqs::Compositor compositor;
+    bqs::NestedWindow inputWindow(&compositor, QStringLiteral("BQS-1"));
+    compositor.setSocketName(QStringLiteral("bqs-keyboards-%1").arg(QCoreApplication::applicationPid()).toUtf8());
+    compositor.setOutputSize({640, 480}, 60000);
+    compositor.setOwnsInput(ownsInput);
+    compositor.initialize();
+
+    int sockets[2];
+    QCOMPARE(socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, sockets), 0);
+    wl_client *peer = wl_client_create(compositor.display(), sockets[0]);
+    QVERIFY(peer);
+    wl_display *client = wl_display_connect_to_fd(sockets[1]);
+    QVERIFY(client);
+    const auto disconnectClient = qScopeGuard([&] {
+        wl_display_disconnect(client);
+        wl_client_destroy(peer);
+    });
+    // Run queued compositor work too: that is where nested modifiers go out.
+    const auto dispatch = [&] {
+        for (int i = 0; i < 3; ++i) {
+            if (wl_display_flush(client) < 0
+                || wl_event_loop_dispatch(wl_display_get_event_loop(compositor.display()), 0) < 0)
+                return false;
+            QCoreApplication::processEvents();
+            wl_display_flush_clients(compositor.display());
+            pollfd fd{wl_display_get_fd(client), POLLIN, 0};
+            if (poll(&fd, 1, 0) > 0 && wl_display_dispatch(client) < 0)
+                return false;
+        }
+        return true;
+    };
+
+    struct Globals {
+        wl_compositor *compositor = nullptr;
+        wl_seat *seat = nullptr;
+    } globals;
+    static const wl_registry_listener registryListener{
+        [](void *data, wl_registry *registry, uint32_t name, const char *interface, uint32_t) {
+            auto &g = *static_cast<Globals *>(data);
+            const QByteArrayView iface(interface);
+            if (iface == "wl_compositor")
+                g.compositor = static_cast<wl_compositor *>(wl_registry_bind(registry, name, &wl_compositor_interface, 4));
+            else if (iface == "wl_seat")
+                g.seat = static_cast<wl_seat *>(wl_registry_bind(registry, name, &wl_seat_interface, 4));
+        },
+        [](void *, wl_registry *, uint32_t) {},
+    };
+    wl_registry_add_listener(wl_display_get_registry(client), &registryListener, &globals);
+    QVERIFY(dispatch());
+    QVERIFY(globals.compositor && globals.seat);
+
+    struct Keyboard {
+        wl_keyboard *proxy = nullptr;
+        int keymaps = 0, enters = 0, leaves = 0;
+        QList<QPair<quint32, quint32>> keys;
+        quint32 depressed = 0;
+        quint32 depressedAtLastKey = 0;
+    };
+    static const wl_keyboard_listener keyboardListener{
+        [](void *data, wl_keyboard *, uint32_t, int fd, uint32_t) {
+            ::close(fd);
+            ++static_cast<Keyboard *>(data)->keymaps;
+        },
+        [](void *data, wl_keyboard *, uint32_t, wl_surface *, wl_array *) { ++static_cast<Keyboard *>(data)->enters; },
+        [](void *data, wl_keyboard *, uint32_t, wl_surface *) { ++static_cast<Keyboard *>(data)->leaves; },
+        [](void *data, wl_keyboard *, uint32_t, uint32_t, uint32_t key, uint32_t state) {
+            auto &keyboard = *static_cast<Keyboard *>(data);
+            keyboard.keys.append({key, state});
+            keyboard.depressedAtLastKey = keyboard.depressed;
+        },
+        [](void *data, wl_keyboard *, uint32_t, uint32_t depressed, uint32_t, uint32_t, uint32_t) {
+            static_cast<Keyboard *>(data)->depressed = depressed;
+        },
+        [](void *, wl_keyboard *, int32_t, int32_t) {},
+    };
+    const auto bind = [&](Keyboard &keyboard) {
+        keyboard.proxy = wl_seat_get_keyboard(globals.seat);
+        wl_keyboard_add_listener(keyboard.proxy, &keyboardListener, &keyboard);
+    };
+    const auto key = [&](quint32 evdev, bool pressed) {
+        const QEvent::Type type = pressed ? QEvent::KeyPress : QEvent::KeyRelease;
+        if (ownsInput) {
+            QKeyEvent event(type, Qt::Key_unknown, Qt::NoModifier, evdev + 8, evdev, 0);
+            if (pressed)
+                compositor.handleKeyPress(&event);
+            else
+                compositor.handleKeyRelease(&event);
+        } else {
+            QWindowSystemInterface::handleExtendedKeyEvent(&inputWindow, type, Qt::Key_unknown,
+                                                          Qt::NoModifier, evdev + 8, evdev, 0);
+            QWindowSystemInterface::flushWindowSystemEvents();
+        }
+    };
+    using Keys = QList<QPair<quint32, quint32>>;
+    constexpr quint32 kKeyA = 30, kKeyLeftShift = 42;
+    const Keys tapA{{kKeyA, 1}, {kKeyA, 0}};
+
+    Keyboard first, second;
+    bind(first);
+    bind(second);
+    auto *surface = wl_compositor_create_surface(globals.compositor);
+    QVERIFY(dispatch());
+    auto *serverSurface = QWaylandSurface::fromResource(
+            wl_client_get_object(peer, wl_proxy_get_id(reinterpret_cast<wl_proxy *>(surface))));
+    QVERIFY(serverSurface);
+    QVERIFY(compositor.defaultSeat()->setKeyboardFocus(serverSurface));
+    QVERIFY(dispatch());
+    for (const Keyboard *keyboard : {&first, &second}) {
+        QCOMPARE(keyboard->keymaps, 1);
+        QCOMPARE(keyboard->enters, 1);
+        QCOMPARE(keyboard->leaves, 0);
+    }
+
+    key(kKeyA, true);
+    key(kKeyA, false);
+    QVERIFY(dispatch());
+    QCOMPARE(first.keys, tapA);
+    QCOMPARE(second.keys, tapA);
+
+    // Shift has to be known before the letter is, and forgotten after it.
+    key(kKeyLeftShift, true);
+    key(kKeyA, true);
+    QVERIFY(dispatch());
+    for (const Keyboard *keyboard : {&first, &second}) {
+        QCOMPARE(keyboard->keys.last(), qMakePair(kKeyA, 1u));
+        QVERIFY(keyboard->depressedAtLastKey != 0);
+    }
+    key(kKeyA, false);
+    key(kKeyLeftShift, false);
+    QVERIFY(dispatch());
+    QCOMPARE(first.depressed, 0u);
+    QCOMPARE(second.depressed, 0u);
+
+    // A keyboard bound under focus is told so once, and the others not again.
+    Keyboard third;
+    bind(third);
+    QVERIFY(dispatch());
+    QCOMPARE(third.enters, 1);
+    QCOMPARE(first.enters, 1);
+    QCOMPARE(second.enters, 1);
+    for (Keyboard *keyboard : {&first, &second, &third})
+        keyboard->keys.clear();
+    key(kKeyA, true);
+    key(kKeyA, false);
+    QVERIFY(dispatch());
+    for (const Keyboard *keyboard : {&first, &second, &third})
+        QCOMPARE(keyboard->keys, tapA);
+
+    // The newest is the one QtWayland talks to; the rest must outlive it.
+    wl_keyboard_release(third.proxy);
+    QVERIFY(dispatch());
+    for (Keyboard *keyboard : {&first, &second})
+        keyboard->keys.clear();
+    key(kKeyLeftShift, true);
+    key(kKeyA, true);
+    QVERIFY(dispatch());
+    for (const Keyboard *keyboard : {&first, &second}) {
+        QCOMPARE(keyboard->keys, (Keys{{kKeyLeftShift, 1}, {kKeyA, 1}}));
+        QVERIFY(keyboard->depressedAtLastKey != 0);
+    }
+    key(kKeyA, false);
+    key(kKeyLeftShift, false);
+
+    QVERIFY(compositor.defaultSeat()->setKeyboardFocus(nullptr));
+    QVERIFY(dispatch());
+    for (Keyboard *keyboard : {&first, &second}) {
+        QCOMPARE(keyboard->enters, 1);
+        QCOMPARE(keyboard->leaves, 1);
+        keyboard->keys.clear();
+    }
+    key(kKeyA, true);
+    key(kKeyA, false);
+    QVERIFY(dispatch());
+    QVERIFY(first.keys.isEmpty());
+    QVERIFY(second.keys.isEmpty());
+
+    wl_keyboard_release(first.proxy);
+    wl_keyboard_release(second.proxy);
+    wl_surface_destroy(surface);
     QVERIFY(dispatch());
 }
 

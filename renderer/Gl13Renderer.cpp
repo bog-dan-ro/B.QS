@@ -430,15 +430,48 @@ bool Gl13Renderer::drawSurface(SurfaceView *view, const QRect &rect, const QRect
         return false;
 
     it->lastUsedFrame = m_frameIndex;
-    // A surface the client declared opaque has no meaningful alpha; blending
-    // with it would show whatever lies behind wherever the client left alpha
-    // below one.  See SurfaceView::declaredOpaque().
-    const bool opaque = view->declaredOpaque();
-    if (opaque)
+    const PassList allScissors = passes(rect);
+    if (allScissors.isEmpty())
+        return true;
+
+    const bool opaque = view->isOpaque();
+    if (opaque) {
         glDisable(GL_BLEND);
-    drawTexturedQuad(*it, rect, source);
-    if (opaque)
+        drawTexturedQuad(*it, rect, source, allScissors);
         glEnable(GL_BLEND);
+        return true;
+    }
+
+    if (!view->isViewportScaled()) {
+        const QRegion opaqueSurface = view->declaredOpaqueRegion();
+        if (!opaqueSurface.isEmpty() && opaqueSurface.rectCount() <= 8) {
+            const QRegion opaqueWorld = opaqueSurface.translated(rect.topLeft()) & QRegion(rect);
+            if (!opaqueWorld.isEmpty()) {
+                QRegion scissorRegion;
+                for (const QRect &s : allScissors)
+                    scissorRegion |= s;
+                const QRegion opaquePart = scissorRegion & opaqueWorld;
+                const QRegion blendPart = scissorRegion - opaqueWorld;
+                if (!opaquePart.isEmpty() && opaquePart.rectCount() + blendPart.rectCount() <= 12) {
+                    PassList opaqueScissors;
+                    for (const QRect &s : opaquePart)
+                        opaqueScissors.append(s);
+                    glDisable(GL_BLEND);
+                    drawTexturedQuad(*it, rect, source, opaqueScissors);
+                    glEnable(GL_BLEND);
+                    if (!blendPart.isEmpty()) {
+                        PassList blendScissors;
+                        for (const QRect &s : blendPart)
+                            blendScissors.append(s);
+                        drawTexturedQuad(*it, rect, source, blendScissors);
+                    }
+                    return true;
+                }
+            }
+        }
+    }
+
+    drawTexturedQuad(*it, rect, source, allScissors);
     return true;
 }
 
@@ -598,7 +631,12 @@ void Gl13Renderer::drawSolidRects(const ColoredRectList &rects)
 
 void Gl13Renderer::drawTexturedQuad(const Texture &texture, const QRect &rect, const QRectF &source)
 {
-    const PassList scissors = passes(rect);
+    drawTexturedQuad(texture, rect, source, passes(rect));
+}
+
+void Gl13Renderer::drawTexturedQuad(const Texture &texture, const QRect &rect, const QRectF &source,
+                                    const PassList &scissors)
+{
     if (scissors.isEmpty() || texture.allocatedSize.isEmpty())
         return;
 

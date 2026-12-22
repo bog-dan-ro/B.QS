@@ -156,6 +156,8 @@ private:
     //! Adopt a client's GPU buffer as a texture, without copying it.
     bool importBuffer(Texture &texture, const QWaylandBufferRef &buffer);
     void drawTexturedQuad(const Texture &texture, const QRect &rect, const QRectF &source = QRectF());
+    void drawTexturedQuad(const Texture &texture, const QRect &rect, const QRectF &source,
+                          const PassList &scissors);
     //! The scissor rectangles a draw into \a target has to be repeated for.
     PassList passes(const QRect &target) const;
     void setScissor(const QRect &rect);

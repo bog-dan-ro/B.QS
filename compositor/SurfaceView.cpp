@@ -173,8 +173,14 @@ void SurfaceView::bufferCommitted(const QWaylandBufferRef &buffer, const QRegion
     if (m_subsurfaceBufferUnchanged)
         return;
 
+    m_hasPendingCommit = true;
     m_pendingDamage |= damage;
     QWaylandView::bufferCommitted(buffer, damage);
+}
+
+bool SurfaceView::takePendingCommit()
+{
+    return std::exchange(m_hasPendingCommit, false);
 }
 
 bool SurfaceView::advance()
@@ -183,6 +189,7 @@ bool SurfaceView::advance()
     // pending damage for the buffer that will eventually be latched.
     if (!QWaylandView::advance())
         return false;
+    m_hasPendingCommit = false;
     m_latchedDamage = m_pendingDamage;
     ++m_bufferRevision;
     m_pendingDamage = QRegion();

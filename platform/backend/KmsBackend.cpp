@@ -1204,13 +1204,16 @@ void KmsBackend::renderFrame()
     m_framePresented = false;
     m_frameDeferred = false;
     m_frameFinishNs = m_frameCopyNs = 0;
-    m_compositor->render(&m_renderer, outputSize(), 1.0);
+    const bool rendered = m_compositor->render(&m_renderer, outputSize(), 1.0, true);
     const qint64 renderNs = m_tracePresentation ? timer.nsecsElapsed() : 0;
-    if (m_framePresented || eglSwapBuffers(m_display, m_surface))
+    if (!rendered) {
         m_compositor->finishSubsurfaceFrame();
-    else
+    } else if (m_framePresented || eglSwapBuffers(m_display, m_surface)) {
+        m_compositor->finishSubsurfaceFrame();
+    } else {
         qWarning() << "B.QS could not present a frame";
-    if (m_tracePresentation) {
+    }
+    if (m_tracePresentation && rendered) {
         const qint64 totalNs = timer.nsecsElapsed();
         if (m_traceSlowFrames && totalNs > 16'000'000)
             qInfo() << "B.QS slow frame ms: render" << renderNs / 1e6 << "swap"

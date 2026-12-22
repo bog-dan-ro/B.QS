@@ -118,7 +118,8 @@ public:
     void renderOutput(Gl13Renderer *renderer, const QString &id);
     void finishSubsurfaceFrame(const QString &id = {});
 
-    void render(Gl13Renderer *renderer, const QSize &logicalSize, qreal devicePixelRatio);
+    bool render(Gl13Renderer *renderer, const QSize &logicalSize, qreal devicePixelRatio,
+                bool allowIdleSkip = false);
 
     void handleMousePress(const QPoint &position, Qt::MouseButton button);
     void handleMouseRelease(const QPoint &position, Qt::MouseButton button, Qt::MouseButtons buttons);
@@ -181,7 +182,7 @@ private:
     void consumeKeyPress(const QKeyEvent *event);
     std::unique_ptr<QKeyEvent> translateKey(const QKeyEvent *event, bool pressed) const;
     void syncOutputs();
-    void renderFrame(Gl13Renderer *renderer, const QString &id);
+    bool renderFrame(Gl13Renderer *renderer, const QString &id, bool allowIdleSkip = false);
     void captureScreenshot(Gl13Renderer *renderer, const QString &id);
     qreal surfaceScale(QWaylandSurface *surface) const;
 
@@ -201,6 +202,7 @@ private:
         QRect rect;
         QRect visible;
         QRectF sample;
+        QRegion opaqueRegion;
         qsizetype order;
         bool aboveRoot;
         bool opaque;

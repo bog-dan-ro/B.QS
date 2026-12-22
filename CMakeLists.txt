@@ -14,6 +14,10 @@ set(CMAKE_CXX_STANDARD 23)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 
+if(CMAKE_SYSTEM_PROCESSOR MATCHES "^sparc64")
+    add_compile_options(-mcpu=ultrasparc3 -mtune=ultrasparc3)
+endif()
+
 find_package(Qt6 6.10 REQUIRED COMPONENTS
     Concurrent
     Core

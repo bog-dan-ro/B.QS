@@ -248,14 +248,15 @@ bool SurfaceState::applyCommit(const QList<Layer> &layout)
         applyLayout(layout);
     // Qt calls bufferCommitted even for a frame request with no new buffer
     // or damage. Preserve the texture revision for these commits.
-    if (view)
-        view->m_subsurfaceBufferUnchanged = !pending.newlyAttached
+    SurfaceView *targetView = view ? view.get() : qobject_cast<SurfaceView *>(surface->primaryView());
+    if (targetView)
+        targetView->m_subsurfaceBufferUnchanged = !pending.newlyAttached
                 && pending.surfaceDamage.isEmpty() && pending.bufferDamage.isEmpty();
     QWaylandSurfacePrivate::surface_commit(resource());
-    if (view) {
-        view->m_subsurfaceBufferUnchanged = false;
+    if (targetView) {
+        targetView->m_subsurfaceBufferUnchanged = false;
         if (!surface->hasContent())
-            view->advance();
+            targetView->advance();
     }
     return layoutChanged || oldSize != destinationSize || wasMapped != hasContent;
 }
@@ -407,6 +408,22 @@ QWaylandCompositorPrivate &createSubsurfaceCompositorPrivate(QWaylandCompositor 
 SurfaceState *SurfaceView::subsurfaceStateFor(QWaylandSurface *surface)
 {
     return Surface::state(surface);
+}
+
+QRegion SurfaceView::declaredOpaqueRegion() const
+{
+    QWaylandSurface *s = surface();
+    if (!s || !s->hasContent())
+        return {};
+    const QRect bounds(QPoint(0, 0), s->destinationSize());
+    if (bounds.isEmpty())
+        return {};
+    if (s->isOpaque())
+        return QRegion(bounds);
+    auto *priv = QWaylandSurfacePrivate::get(s);
+    if (!priv || priv->opaqueRegion.isEmpty())
+        return {};
+    return priv->opaqueRegion & QRegion(bounds);
 }
 
 QList<SurfaceView *> SurfaceView::subsurfaceTree()

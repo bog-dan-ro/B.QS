@@ -72,12 +72,14 @@ public:
      * without blending.
      */
     bool declaredOpaque() const;
+    QRegion declaredOpaqueRegion() const;
     /*!
      * True only when the surface is provably opaque: declared so by the client
      * (declaredOpaque()), or its current buffer has no alpha. It is used for
      * occlusion, where claiming too little only costs a little fill.
      */
     bool isOpaque();
+    bool takePendingCommit();
     bool acceptsInputAt(const QPoint &outputPosition) const;
 
     /*!
@@ -114,6 +116,7 @@ private:
     QRect m_windowGeometry;
     QPoint m_windowPosition;
     bool m_subsurfaceBufferUnchanged = false;
+    bool m_hasPendingCommit = false;
     //! Every commit's damage since the last buffer advance() latched.
     QRegion m_pendingDamage;
     //! What the latched buffer changed relative to the one latched before it.

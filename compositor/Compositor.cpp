@@ -142,6 +142,7 @@ Compositor::Compositor(QObject *parent)
     // client buffer integration this compositor speaks. Clients that go through
     // Mesa's own wayland-egl find the same path without it.
     setUseHardwareIntegrationExtension(true);
+    setAdditionalShmFormats({ShmFormat_ABGR8888});
     connect(this, &QWaylandCompositor::subsurfaceChanged, this, &Compositor::renderRequested);
     m_forceFullRepaint = qEnvironmentVariableIsSet("BQS_FULL_REPAINT");
     m_debugDamage = qEnvironmentVariableIsSet("BQS_DAMAGE_DEBUG");
@@ -446,12 +447,14 @@ void Compositor::syncOutputs()
     requestFullRepaint();
 }
 
-void Compositor::render(Gl13Renderer *renderer, const QSize &pixelSize, qreal)
+bool Compositor::render(Gl13Renderer *renderer, const QSize &pixelSize, qreal, bool allowIdleSkip)
 {
     const QString id = m_displayManager->configurations().first().id;
     m_displayManager->updateMode(id, QWaylandOutputMode(pixelSize, m_displayManager->configurations().first().mode.refreshRate()));
-    renderFrame(renderer, id);
-    captureScreenshot(renderer, id);
+    const bool rendered = renderFrame(renderer, id, allowIdleSkip);
+    if (rendered)
+        captureScreenshot(renderer, id);
+    return rendered;
 }
 
 void Compositor::renderOutput(Gl13Renderer *renderer, const QString &id)
@@ -568,11 +571,11 @@ qreal Compositor::surfaceScale(QWaylandSurface *surface) const
     return scale > 0 ? scale : fallback;
 }
 
-void Compositor::renderFrame(Gl13Renderer *renderer, const QString &id)
+bool Compositor::renderFrame(Gl13Renderer *renderer, const QString &id, bool allowIdleSkip)
 {
     auto it = m_outputs.find(id);
     if (it == m_outputs.end() || !it->output)
-        return;
+        return false;
     auto &state = it.value();
     QWaylandOutput *output = state.output;
     platform::DisplayConfiguration configuration;
@@ -614,19 +617,25 @@ void Compositor::renderFrame(Gl13Renderer *renderer, const QString &id)
             const auto source = surface->sourceGeometry();
             const int scale = surface->bufferScale();
             const QRectF sample(source.topLeft() * scale, source.size() * scale);
-            const bool opaque = view->declaredOpaque();
-            placements.insert(view->id(), {rect, visible, sample, order, aboveRoot, opaque});
+            const bool advanced = view->advance();
+            const bool opaque = view->isOpaque();
+            const QRegion opaqueRegion = view->isViewportScaled()
+                    ? QRegion()
+                    : (opaque ? QRegion(QRect(QPoint(0, 0), surface->destinationSize()))
+                              : view->declaredOpaqueRegion());
+            placements.insert(view->id(), {rect, visible, sample, opaqueRegion, order, aboveRoot, opaque});
             const auto previous = m_subsurfacePlacements.find(view->id());
             if (previous == m_subsurfacePlacements.end()) {
                 sceneDamage |= visible;
             } else {
                 if (previous->rect != rect || previous->visible != visible
                     || previous->sample != sample || previous->opaque != opaque
+                    || previous->opaqueRegion != opaqueRegion
                     || previous->order != order || previous->aboveRoot != aboveRoot)
                     sceneDamage |= QRegion(previous->visible) | visible;
                 m_subsurfacePlacements.erase(previous);
             }
-            if (view->advance()) {
+            if (advanced) {
                 const QRegion damage = view->currentDamage();
                 if (damage.isEmpty() || view->isViewportScaled())
                     sceneDamage |= visible;
@@ -738,7 +747,7 @@ void Compositor::renderFrame(Gl13Renderer *renderer, const QString &id)
             state.damageHistory.clear();
             if (output && direct == DirectPresentationResult::Presented)
                 output->sendFrameCallbacks();
-            return;
+            return true;
         }
     }
     if (outputRect != state.lastGeometry) {
@@ -751,6 +760,37 @@ void Compositor::renderFrame(Gl13Renderer *renderer, const QString &id)
         state.damageHistory.clear();
     }
     damage &= QRegion(outputRect);
+
+    if (allowIdleSkip && !state.window && !exclusive && !m_directPresentationActive
+        && !m_screenshotPending && !m_forceFullRepaint && damage.isEmpty()) {
+        for (wm::Window *window : windows) {
+            if (!window->view()->hasContent() || !window->frameRect().intersects(outputRect))
+                continue;
+            const auto tree = trees.constFind(window->view());
+            if (tree == trees.cend())
+                continue;
+            for (SurfaceView *view : tree.value()) {
+                if (view != window->view()
+                    && m_subsurfacePlacements.constFind(view->id())->visible.intersects(outputRect))
+                    state.presentedSubsurfaces.append(view->surface());
+            }
+        }
+        for (SurfaceView *popup : m_windowManager->popups()) {
+            if (!popup->hasContent())
+                continue;
+            const auto tree = trees.constFind(popup);
+            if (tree == trees.cend())
+                continue;
+            for (SurfaceView *view : tree.value()) {
+                if (view != popup
+                    && m_subsurfacePlacements.constFind(view->id())->visible.intersects(outputRect))
+                    state.presentedSubsurfaces.append(view->surface());
+            }
+        }
+        if (output)
+            output->sendFrameCallbacks();
+        return false;
+    }
 
     /*
      * The back buffer being drawn into still holds the frame from `age` swaps
@@ -885,8 +925,23 @@ void Compositor::renderFrame(Gl13Renderer *renderer, const QString &id)
             opaque = (QRegion(window->bodyRect()) - QRegion(window->clientRect()))
                     | QRegion(window->tabRect());
         }
-        if (viewIsOpaque(window->view()))
-            opaque |= QRegion(window->clientRect() & window->presentationRect());
+        const QRect clippedClient = window->clientRect() & window->presentationRect();
+        if (viewIsOpaque(window->view())) {
+            opaque |= QRegion(clippedClient);
+        } else if (!window->view()->isViewportScaled()) {
+            const QRegion viewOpaque = window->view()->declaredOpaqueRegion();
+            if (!viewOpaque.isEmpty())
+                opaque |= viewOpaque.translated(window->view()->surfaceRect().topLeft()) & QRegion(clippedClient);
+        }
+        if (const auto tree = trees.constFind(window->view()); tree != trees.cend()) {
+            for (SurfaceView *sub : tree.value()) {
+                if (sub == window->view())
+                    continue;
+                const auto &pl = *m_subsurfacePlacements.constFind(sub->id());
+                if (!pl.opaqueRegion.isEmpty())
+                    opaque |= pl.opaqueRegion.translated(pl.rect.topLeft()) & QRegion(pl.visible);
+            }
+        }
         covered |= opaque;
     }
 
@@ -919,7 +974,7 @@ void Compositor::renderFrame(Gl13Renderer *renderer, const QString &id)
         renderer->endFrame();
         if (output)
             output->sendFrameCallbacks();
-        return;
+        return true;
     }
 
     // Wallpaper and icons live below clients. Only exposed, damaged pixels may
@@ -986,6 +1041,7 @@ void Compositor::renderFrame(Gl13Renderer *renderer, const QString &id)
 
     if (output)
         output->sendFrameCallbacks();
+    return true;
 }
 
 void Compositor::requestFullRepaint()

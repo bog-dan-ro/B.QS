@@ -29,12 +29,22 @@ static_assert(SecretChannel::kUnlockPrompt == proto::kUnlockPrompt
               && SecretChannel::kSshSignPrompt == proto::kSshSignPrompt
               && SecretChannel::kConfirmSsoPrompt == proto::kConfirmSsoPrompt
               && SecretChannel::kManagerAccessPrompt == proto::kManagerAccessPrompt
+              && SecretChannel::kCardSecretPrompt == proto::kCardSecretPrompt
               && SecretChannel::kConfirmCustodyPrompt == proto::kConfirmCustodyPrompt
               && SecretChannel::kRecoveryChoicePrompt == proto::kRecoveryChoicePrompt
               && SecretChannel::kCustodyKept == uint8_t(proto::CustodyChange::Kept)
               && SecretChannel::kCustodyAdded == uint8_t(proto::CustodyChange::Added)
               && SecretChannel::kCustodyRemoved == uint8_t(proto::CustodyChange::Removed)
               && SecretChannel::kConsentAlways == uint8_t(proto::Consent::AllowAlways));
+static_assert(SecretChannel::kCardChangePin == uint8_t(proto::CardAction::ChangePin)
+              && SecretChannel::kCardChangePuk == uint8_t(proto::CardAction::ChangePuk)
+              && SecretChannel::kCardUnblockPin == uint8_t(proto::CardAction::UnblockPin)
+              && SecretChannel::kCardGenerate == uint8_t(proto::CardAction::Generate)
+              && SecretChannel::kCardPin == uint8_t(proto::CardSecret::Pin)
+              && SecretChannel::kCardNewPin == uint8_t(proto::CardSecret::NewPin)
+              && SecretChannel::kCardPuk == uint8_t(proto::CardSecret::Puk)
+              && SecretChannel::kCardNewPuk == uint8_t(proto::CardSecret::NewPuk)
+              && SecretChannel::kCardManagementKey == uint8_t(proto::CardSecret::ManagementKey));
 static_assert(SecretChannel::kAskSecret == uint8_t(proto::AskKind::Secret)
               && SecretChannel::kAskNewSecret == uint8_t(proto::AskKind::NewSecret)
               && SecretChannel::kAskText == uint8_t(proto::AskKind::Text)
@@ -217,6 +227,13 @@ void SecretChannel::readPrompt()
                     }
                 } else if constexpr (std::is_same_v<T, proto::RecoveryChoicePrompt>) {
                     prompt.again = p.again;
+                } else if constexpr (std::is_same_v<T, proto::CardSecretPrompt>) {
+                    prompt.exe = fromView(p.exe);
+                    prompt.cardAction = uint8_t(p.action);
+                    prompt.cardWhat = uint8_t(p.what);
+                    prompt.tries = p.tries;
+                    prompt.slot = p.slot;
+                    prompt.keyAlg = p.alg;
                 } else if constexpr (std::is_same_v<T, proto::NewSecretPrompt>) {
                     prompt.custody = p.custody;
                 } else if constexpr (std::is_same_v<T, proto::ShowSecretPrompt>) {

@@ -11,6 +11,8 @@
 #include <QPainter>
 #include <QPushButton>
 
+#include <algorithm>
+
 namespace bqs::shell {
 
 namespace {
@@ -35,6 +37,134 @@ QString custodyName(uint16_t custody, const QString &label)
         return SecretPromptView::tr("a recovery key");
     default:
         return SecretPromptView::tr("an unknown custody (%1)").arg(custody);
+    }
+}
+
+// The management key's length in hexadecimal digits and its cipher, by its PIV algorithm; 0 for one B.QS does not know.
+int keyDigits(uint8_t alg)
+{
+    switch (alg) {
+    case 0x03:
+    case 0x0A:
+        return 48;
+    case 0x08:
+        return 32;
+    case 0x0C:
+        return 64;
+    default:
+        return 0;
+    }
+}
+
+QString keyCipher(uint8_t alg)
+{
+    switch (alg) {
+    case 0x03:
+        return QStringLiteral("3DES");
+    case 0x08:
+        return QStringLiteral("AES-128");
+    case 0x0A:
+        return QStringLiteral("AES-192");
+    case 0x0C:
+        return QStringLiteral("AES-256");
+    default:
+        return SecretPromptView::tr("algorithm %1").arg(alg);
+    }
+}
+
+bool isNewCardValue(const SecretChannel::Prompt &p)
+{
+    return p.type == SecretChannel::kCardSecretPrompt
+            && (p.cardWhat == SecretChannel::kCardNewPin || p.cardWhat == SecretChannel::kCardNewPuk);
+}
+
+// A card operation's prompt: what it is for, then the value asked.
+QString cardMessage(const SecretChannel::Prompt &p)
+{
+    const QString slot = QStringLiteral("%1").arg(p.slot, 2, 16, QLatin1Char('0')).toUpper();
+    QString text;
+    switch (p.cardAction) {
+    case SecretChannel::kCardChangePin:
+        text = SecretPromptView::tr("%1 asks to change your smart card's PIN.").arg(p.exe);
+        break;
+    case SecretChannel::kCardChangePuk:
+        text = SecretPromptView::tr("%1 asks to change your smart card's PUK.").arg(p.exe);
+        break;
+    case SecretChannel::kCardUnblockPin:
+        text = SecretPromptView::tr("%1 asks to unblock your smart card's PIN with its PUK.").arg(p.exe);
+        break;
+    case SecretChannel::kCardGenerate:
+        text = SecretPromptView::tr("%1 asks to generate a new P-384 key in your smart card's slot %2. The slot is "
+                                    "empty; nothing else on the card changes.")
+                       .arg(p.exe, slot);
+        break;
+    default:
+        text = SecretPromptView::tr("%1 asks for a value of your smart card.").arg(p.exe);
+        break;
+    }
+    text += QLatin1Char(' ');
+    switch (p.cardWhat) {
+    case SecretChannel::kCardPin:
+        text += SecretPromptView::tr("Type its current PIN.");
+        if (p.tries == 1)
+            text += QLatin1Char(' ') + SecretPromptView::tr("One try is left before the card locks.");
+        else if (p.tries > 1)
+            text += QLatin1Char(' ') + SecretPromptView::tr("%1 tries left.").arg(p.tries);
+        break;
+    case SecretChannel::kCardPuk:
+        text += SecretPromptView::tr("Type its PUK.");
+        if (p.tries == 1)
+            text += QLatin1Char(' ')
+                    + SecretPromptView::tr("One try is left: after a wrong one the card's keys can only be erased.");
+        else if (p.tries > 1)
+            text += QLatin1Char(' ') + SecretPromptView::tr("%1 tries left.").arg(p.tries);
+        break;
+    case SecretChannel::kCardNewPin:
+        text += SecretPromptView::tr("Choose the new PIN: 6 to 8 digits.");
+        break;
+    case SecretChannel::kCardNewPuk:
+        text += SecretPromptView::tr("Choose the new PUK: 6 to 8 digits.");
+        break;
+    case SecretChannel::kCardManagementKey:
+        text += keyDigits(p.keyAlg)
+                ? SecretPromptView::tr("Type the card's management key: %1 hexadecimal digits (%2).")
+                          .arg(keyDigits(p.keyAlg))
+                          .arg(keyCipher(p.keyAlg))
+                : SecretPromptView::tr("Type the card's management key in hexadecimal digits.");
+        break;
+    }
+    return text;
+}
+
+// What is wrong with a card value as typed, or nothing: a current PIN or PUK 6 to 8 characters, a new one 6 to 8
+// digits (what PIV cards take), the management key as many hexadecimal digits as its cipher's key has.
+QString cardValueError(const SecretChannel::Prompt &p, const QString &value)
+{
+    const QByteArray bytes = value.toUtf8();
+    switch (p.cardWhat) {
+    case SecretChannel::kCardPin:
+    case SecretChannel::kCardPuk:
+        if (bytes.size() < kMinCardPin || bytes.size() > kMaxCardPin)
+            return SecretPromptView::tr("It has %1 to %2 characters.").arg(kMinCardPin).arg(kMaxCardPin);
+        return {};
+    case SecretChannel::kCardNewPin:
+    case SecretChannel::kCardNewPuk:
+        if (bytes.size() < kMinCardPin || bytes.size() > kMaxCardPin
+            || !std::ranges::all_of(bytes, [](char c) { return c >= '0' && c <= '9'; }))
+            return SecretPromptView::tr("Use %1 to %2 digits.").arg(kMinCardPin).arg(kMaxCardPin);
+        return {};
+    case SecretChannel::kCardManagementKey: {
+        const int digits = keyDigits(p.keyAlg);
+        const bool hex = std::ranges::all_of(bytes, [](char c) {
+            return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F');
+        });
+        if (!hex || (digits ? bytes.size() != digits : bytes.size() % 2 != 0))
+            return digits ? SecretPromptView::tr("Type %1 hexadecimal digits (0-9, A-F).").arg(digits)
+                          : SecretPromptView::tr("Type hexadecimal digits (0-9, A-F).");
+        return {};
+    }
+    default:
+        return {};
     }
 }
 
@@ -235,6 +365,45 @@ void SecretPromptView::showPrompt(const SecretChannel::Prompt &prompt)
         m_message->setText(text);
         addButton(tr("Cancel"), [this] { emit answeredConsent(0); });
         addButton(tr("Change"), [this] { emit answeredConsent(1); });
+        break;
+    }
+    case SecretChannel::kCardSecretPrompt: {
+        const bool twice = isNewCardValue(prompt);
+        const bool key = prompt.cardWhat == SecretChannel::kCardManagementKey;
+        switch (prompt.cardAction) {
+        case SecretChannel::kCardChangePin:
+            m_title->setText(tr("Change your card's PIN"));
+            break;
+        case SecretChannel::kCardChangePuk:
+            m_title->setText(tr("Change your card's PUK"));
+            break;
+        case SecretChannel::kCardUnblockPin:
+            m_title->setText(tr("Unblock your card's PIN"));
+            break;
+        default:
+            m_title->setText(tr("Generate a key on your card"));
+            break;
+        }
+        m_message->setText(cardMessage(prompt));
+        m_first->setPlaceholderText(key                                                  ? tr("Management key")
+                                            : twice                                      ? tr("New")
+                                            : prompt.cardWhat == SecretChannel::kCardPuk ? tr("PUK")
+                                                                                         : tr("PIN"));
+        m_first->setMaxLength(key ? int(kMaxSecret) : kMaxCardPin);
+        m_first->show();
+        m_focusChain = { m_first };
+        if (twice) {
+            m_second->setPlaceholderText(tr("Again"));
+            m_second->setMaxLength(kMaxCardPin);
+            m_second->show();
+            m_focusChain.append(m_second);
+        }
+        addButton(tr("Cancel"), [this] { cancel(); });
+        // The current PIN or PUK comes first and the new one in the next prompt, which carries the verb.
+        const QString verb = key ? tr("Generate")
+                : twice          ? (prompt.cardAction == SecretChannel::kCardUnblockPin ? tr("Unblock") : tr("Change"))
+                                 : tr("Next");
+        addButton(verb, [this] { submit(); });
         break;
     }
     case SecretChannel::kRecoveryChoicePrompt:
@@ -556,6 +725,20 @@ void SecretPromptView::submit()
     }
     if (first.isEmpty())
         return;
+    if (m_prompt.type == SecretChannel::kCardSecretPrompt) {
+        if (isNewCardValue(m_prompt) && m_second->text() != first) {
+            showError(tr("The two entries differ."));
+            m_second->clear();
+            focusAt(int(m_focusChain.indexOf(m_second)));
+            return;
+        }
+        if (const QString error = cardValueError(m_prompt, first); !error.isEmpty()) {
+            showError(error);
+            clearFields();
+            focusAt(0);
+            return;
+        }
+    }
     if (m_prompt.type == SecretChannel::kNewSecretPrompt) {
         if (m_second->text() != first) {
             showError(tr("The two entries differ."));

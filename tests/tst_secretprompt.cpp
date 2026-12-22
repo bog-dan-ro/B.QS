@@ -138,6 +138,7 @@ private Q_SLOTS:
     void channelSingleSignOn();
     void managerAccessPrompt();
     void custodyPrompts();
+    void cardSecretPrompt();
     void sessionSshEnvironment();
     void shellHidesMarkForScreenshot();
     void coreGetsOnlyItsChannel();
@@ -882,6 +883,146 @@ void tst_secretprompt::custodyPrompts()
     core.send(73, proto::UnlockPrompt{ 5, {}, -1 });
     QTRY_COMPARE(prompts.size(), 4);
     channel->answerSecret(prompts.at(3).at(0).value<SecretChannel::Prompt>(), QByteArray());
+    a = core.receive();
+    QVERIFY(a);
+    QVERIFY(std::get<proto::UnlockAnswer>(a->answer).cancelled);
+}
+
+void tst_secretprompt::cardSecretPrompt()
+{
+    SecretPromptView view;
+    view.setInputGuard({});
+    view.setMark(bqs::shell::SecretMark::random());
+    QSignalSpy secret(&view, &SecretPromptView::answeredSecret);
+    const auto last = [&] { return secret.takeLast().at(0).value<std::optional<QByteArray>>(); };
+
+    // The current PIN: the operation named, the tries shown; Enter alone, or a PIN of the wrong length, sends nothing.
+    SecretChannel::Prompt p = prompt(SecretChannel::kCardSecretPrompt);
+    p.exe = QStringLiteral("/usr/bin/bsecret-manager");
+    p.cardAction = SecretChannel::kCardChangePin;
+    p.cardWhat = SecretChannel::kCardPin;
+    p.tries = 5;
+    view.showPrompt(p);
+    QString text = textOf(view);
+    QVERIFY(text.contains(QStringLiteral("Change your card's PIN")));
+    QVERIFY(text.contains(QStringLiteral("/usr/bin/bsecret-manager asks to change your smart card's PIN.")));
+    QVERIFY(text.contains(QStringLiteral("Type its current PIN. 5 tries left.")));
+    QVERIFY(view.showsMark());
+    press(view, Qt::Key_Return);
+    QCOMPARE(secret.size(), 0);
+    type(view, QStringLiteral("12345"));
+    press(view, Qt::Key_Return);
+    QCOMPARE(secret.size(), 0);
+    QVERIFY(textOf(view).contains(QStringLiteral("It has 6 to 8 characters.")));
+    type(view, QStringLiteral("123456"));
+    press(view, Qt::Key_Return);
+    QCOMPARE(last(), std::optional(QByteArray("123456")));
+    view.showPrompt(p);
+    press(view, Qt::Key_Escape);
+    QCOMPARE(last(), std::nullopt);
+    p.tries = 1;
+    view.showPrompt(p);
+    QVERIFY(textOf(view).contains(QStringLiteral("One try is left before the card locks.")));
+
+    // The new PIN: asked twice, digits only; Enter in the first field moves to the second.
+    p.cardWhat = SecretChannel::kCardNewPin;
+    p.tries = -1;
+    view.showPrompt(p);
+    QVERIFY(textOf(view).contains(QStringLiteral("Choose the new PIN: 6 to 8 digits.")));
+    type(view, QStringLiteral("2468135"));
+    press(view, Qt::Key_Return);
+    type(view, QStringLiteral("2468136"));
+    press(view, Qt::Key_Return);
+    QCOMPARE(secret.size(), 0);
+    QVERIFY(textOf(view).contains(QStringLiteral("The two entries differ.")));
+    view.showPrompt(p);
+    type(view, QStringLiteral("abcdef"));
+    press(view, Qt::Key_Return);
+    type(view, QStringLiteral("abcdef"));
+    press(view, Qt::Key_Return);
+    QCOMPARE(secret.size(), 0);
+    QVERIFY(textOf(view).contains(QStringLiteral("Use 6 to 8 digits.")));
+    type(view, QStringLiteral("24681357"));
+    press(view, Qt::Key_Return);
+    type(view, QStringLiteral("24681357"));
+    press(view, Qt::Key_Return);
+    QCOMPARE(last(), std::optional(QByteArray("24681357")));
+
+    // Unblock: the PUK with its tries (the last one's warning), then the new PIN under "Unblock".
+    p.cardAction = SecretChannel::kCardUnblockPin;
+    p.cardWhat = SecretChannel::kCardPuk;
+    p.tries = 1;
+    view.showPrompt(p);
+    text = textOf(view);
+    QVERIFY(text.contains(QStringLiteral("unblock your smart card's PIN with its PUK")));
+    QVERIFY(text.contains(QStringLiteral("after a wrong one the card's keys can only be erased")));
+    const auto buttons = [&] {
+        QStringList names;
+        for (const QPushButton *b : view.findChildren<QPushButton *>())
+            names.append(b->text());
+        return names;
+    };
+    QVERIFY(buttons().contains(QStringLiteral("Next")));
+    p.cardWhat = SecretChannel::kCardNewPin;
+    view.showPrompt(p);
+    QVERIFY(buttons().contains(QStringLiteral("Unblock")));
+
+    // The management key for a new key in slot 84: its length by the card's algorithm, hexadecimal only.
+    p.cardAction = SecretChannel::kCardGenerate;
+    p.cardWhat = SecretChannel::kCardManagementKey;
+    p.slot = 0x84;
+    p.keyAlg = 0x03;
+    view.showPrompt(p);
+    text = textOf(view);
+    QVERIFY(text.contains(QStringLiteral("generate a new P-384 key in your smart card's slot 84")));
+    QVERIFY(text.contains(QStringLiteral("48 hexadecimal digits (3DES)")));
+    QVERIFY(buttons().contains(QStringLiteral("Generate")));
+    QVERIFY(view.showsMark());
+    type(view, QStringLiteral("0102030405060708"));
+    press(view, Qt::Key_Return);
+    QCOMPARE(secret.size(), 0);
+    QVERIFY(textOf(view).contains(QStringLiteral("Type 48 hexadecimal digits")));
+    const QString factory = QStringLiteral("010203040506070801020304050607080102030405060708");
+    type(view, QString(factory).replace(0, 1, QStringLiteral("g")));
+    press(view, Qt::Key_Return);
+    QCOMPARE(secret.size(), 0);
+    type(view, factory);
+    press(view, Qt::Key_Return);
+    QCOMPARE(last(), std::optional(factory.toUtf8()));
+    p.keyAlg = 0x0C;
+    view.showPrompt(p);
+    QVERIFY(textOf(view).contains(QStringLiteral("64 hexadecimal digits (AES-256)")));
+
+    // The channel: decoded from B.Secret's codec; the value goes back as typed, a cancel as cancelled.
+    FakeCore core;
+    SecretChannel *channel = pairedChannel(core, this);
+    QVERIFY(channel);
+    QSignalSpy prompts(channel, &SecretChannel::promptReceived);
+    core.send(80,
+              proto::CardSecretPrompt{ "/usr/bin/bsecret-manager", proto::CardAction::Generate,
+                                       proto::CardSecret::ManagementKey, -1, 0x84, 0x03 });
+    QTRY_COMPARE(prompts.size(), 1);
+    const auto got = prompts.at(0).at(0).value<SecretChannel::Prompt>();
+    QCOMPARE(got.type, SecretChannel::kCardSecretPrompt);
+    QCOMPARE(got.exe, QStringLiteral("/usr/bin/bsecret-manager"));
+    QCOMPARE(got.cardAction, SecretChannel::kCardGenerate);
+    QCOMPARE(got.cardWhat, SecretChannel::kCardManagementKey);
+    QCOMPARE(got.slot, uint8_t(0x84));
+    QCOMPARE(got.keyAlg, uint8_t(0x03));
+    QVERIFY(SecretChannel::takesSecret(got.type));
+    channel->answerSecret(got, factory.toUtf8());
+    auto a = core.receive();
+    QVERIFY(a);
+    const auto typed = std::get<proto::UnlockAnswer>(a->answer).pin;
+    QCOMPARE(QByteArray(reinterpret_cast<const char *>(typed.data()), qsizetype(typed.size())), factory.toUtf8());
+    core.send(81,
+              proto::CardSecretPrompt{ "/usr/bin/bsecret-manager", proto::CardAction::ChangePuk, proto::CardSecret::Puk,
+                                       3, 0, 0 });
+    QTRY_COMPARE(prompts.size(), 2);
+    const auto puk = prompts.at(1).at(0).value<SecretChannel::Prompt>();
+    QCOMPARE(puk.tries, 3);
+    QCOMPARE(puk.cardWhat, SecretChannel::kCardPuk);
+    channel->answerSecret(puk, std::nullopt);
     a = core.receive();
     QVERIFY(a);
     QVERIFY(std::get<proto::UnlockAnswer>(a->answer).cancelled);

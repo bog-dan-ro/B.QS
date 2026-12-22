@@ -55,6 +55,20 @@ public:
     //! The B.Secret manager's first privileged request after an unlock: may it see and change every program's
     //! secrets until they lock? B.Secret's own prompt, answered with answerConsent (0 no, 1 yes).
     static constexpr uint16_t kManagerAccessPrompt = 0x020A;
+    //! One value a card operation of the B.Secret manager needs - the current PIN or PUK, a new one (asked twice),
+    //! or the card's management key - answered with answerSecret. The first of an operation's prompts is its
+    //! confirmation: it names the operation.
+    static constexpr uint16_t kCardSecretPrompt = 0x020B;
+    // Its operations and the values it asks for.
+    static constexpr uint8_t kCardChangePin = 1;
+    static constexpr uint8_t kCardChangePuk = 2;
+    static constexpr uint8_t kCardUnblockPin = 3;
+    static constexpr uint8_t kCardGenerate = 4;
+    static constexpr uint8_t kCardPin = 1;
+    static constexpr uint8_t kCardNewPin = 2;
+    static constexpr uint8_t kCardPuk = 3;
+    static constexpr uint8_t kCardNewPuk = 4;
+    static constexpr uint8_t kCardManagementKey = 5;
     //! A change of what opens the vault (the manager's CustodySet): B.Secret's own prompt, every line of the change,
     //! answered with answerConsent (0 no, 1 yes).
     static constexpr uint16_t kConfirmCustodyPrompt = 0x020C;
@@ -71,11 +85,12 @@ public:
     static constexpr uint16_t kCustodyTpm = 3;
     static constexpr uint16_t kCustodyPassphrase = 4;
     static constexpr uint16_t kCustodyRecovery = 5;
-    //! Unlock, NewSecret, Ask and RecoveryChoice are answered with a secret (an Ask's yes to a
+    //! Unlock, NewSecret, Ask, CardSecret and RecoveryChoice are answered with a secret (an Ask's yes to a
     //! confirmation, and a RecoveryChoice's "a new key": an empty one), the others with a yes or no.
     static bool takesSecret(uint16_t type)
     {
-        return type == kUnlockPrompt || type == kNewSecretPrompt || type == kAskPrompt || type == kRecoveryChoicePrompt;
+        return type == kUnlockPrompt || type == kNewSecretPrompt || type == kAskPrompt || type == kCardSecretPrompt
+                || type == kRecoveryChoicePrompt;
     }
 
     struct Prompt
@@ -83,7 +98,7 @@ public:
         uint16_t type = 0; // B.Secret proto::k*Prompt
         uint32_t id = 0;
         uint16_t custody = 0; // the recipient type: 2 card, 3 TPM, 4 passphrase, 5 recovery key
-        int tries = -1; // Unlock: PIN tries left, -1 unknown
+        int tries = -1; // Unlock: PIN tries left, -1 unknown; CardSecret: the current PIN's or PUK's
         QString label; // Unlock: the card's label; Consent: the secret's label
         QString exe; // Consent, ConfirmEnrol: the program asking
         QString text; // ShowSecret: the recovery key
@@ -91,6 +106,12 @@ public:
         QList<uint8_t> changes; // ConfirmCustody: each item's kCustodyKept, kCustodyAdded or kCustodyRemoved
         bool rotate = false; // ConfirmCustody: something is removed, so a new master key
         bool again = false; // RecoveryChoice: the key typed last was not it
+        // CardSecret: the operation (kCard*Pin/Puk/Generate), the value asked for (kCardPin...), the slot a key is
+        // generated in, the management key's algorithm (0x03 3DES, 0x08/0x0A/0x0C AES-128/192/256). exe asks.
+        uint8_t cardAction = 0;
+        uint8_t cardWhat = 0;
+        uint8_t slot = 0;
+        uint8_t keyAlg = 0;
         // Ask. exe is the helper that asked; the requester started it and the starter started the
         // requester (empty: not identifiable, only the name it gives itself). The rest is the program's.
         uint8_t askKind = 0;
@@ -115,7 +136,7 @@ public:
     void start();
     bool isLocked() const { return m_locked; }
 
-    //! Answers an Unlock, NewSecret, Ask or RecoveryChoice prompt; no \a secret = cancelled (an Ask: also
+    //! Answers an Unlock, NewSecret, Ask, CardSecret or RecoveryChoice prompt; no \a secret = cancelled (an Ask: also
     //! "no"). An Ask's yes to a confirmation, and a RecoveryChoice's "a new key", is an empty secret. The
     //! secret is wiped after use.
     void answerSecret(const Prompt &prompt, std::optional<QByteArray> secret);

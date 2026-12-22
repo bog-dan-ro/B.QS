@@ -23,7 +23,9 @@ namespace bqs::shell {
  * A B.Secret prompt, drawn by B.QS itself (B.Secret decision 6): unlocking the vault, a consent to
  * release a secret, and the enrolment steps - confirming the custodies, choosing a PIN or a
  * passphrase, writing down the recovery key - and a change of the custodies (confirming it, and
- * keeping the recovery key through a new master key or getting a new one).
+ * keeping the recovery key through a new master key or getting a new one), and the values of the
+ * manager's smart card operations (the current PIN or PUK with its tries, a new one asked twice,
+ * the management key), each named with its operation.
  *
  * It is a shell layer, so no Wayland client can draw over it, read it or type into it: the shell
  * sends it every key while it is up. Input that arrives within the input guard of the prompt
@@ -61,7 +63,7 @@ public:
     QSize sizeHint() const override;
 
 Q_SIGNALS:
-    //! Unlock, NewSecret, Ask or RecoveryChoice: the secret typed (an Ask confirmation's yes, and a
+    //! Unlock, NewSecret, Ask, CardSecret or RecoveryChoice: the secret typed (an Ask confirmation's yes, and a
     //! RecoveryChoice's "new key": empty), or nothing for cancel / no.
     void answeredSecret(std::optional<QByteArray> secret);
     //! Consent, ConfirmEnrol, ShowSecret, ConfirmSso, ManagerAccess, ConfirmCustody: 0 no, 1 yes (once), 2 yes until

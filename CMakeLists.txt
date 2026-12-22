@@ -57,11 +57,13 @@ if(NOT TARGET PkgConfig::PulseAudio)
     message(WARNING "PulseAudio client libraries (libpulse, libpulse-mainloop-glib) not found. B.QS will build with mock audio backend.")
 endif()
 
-# B.Secret's prompts (optional): B.QS draws them and answers bsecret-core over its fd 3. From an
-# installed bsecret-dev, or a B.Secret build tree with -DBSecret_DIR=<B.Secret build dir>.
+# B.Secret (optional): its library BSecret::Session runs bsecret-core and says what its prompts are; B.QS
+# draws them. From an installed bsecret-dev, or a B.Secret build tree with -DBSecret_DIR=<B.Secret build dir>.
 find_package(BSecret CONFIG QUIET)
-if(TARGET BSecret::Prompt)
+if(TARGET BSecret::Session)
     message(STATUS "B.Secret prompts: on (core ${BSecret_CORE})")
+elseif(BSecret_FOUND)
+    message(WARNING "B.Secret prompts: off (${BSecret_DIR} is too old: it has no BSecret::Session)")
 else()
     message(STATUS "B.Secret prompts: off (no BSecret package)")
 endif()
@@ -115,7 +117,7 @@ install(TARGETS bqs
 # startbqs starts the session's bus with B.Secret's config when the BSecret package was found: the
 # Secret Service name stays B.Secret's and nothing can monitor the bus (B.Secret docs/secret-service.md).
 set(BQS_SESSION_BUS_CONFIG "")
-if(TARGET BSecret::Prompt AND BSecret_SESSION_BUS_CONFIG)
+if(TARGET BSecret::Session AND BSecret_SESSION_BUS_CONFIG)
     set(BQS_SESSION_BUS_CONFIG "${BSecret_SESSION_BUS_CONFIG}")
 endif()
 configure_file(startbqs "${CMAKE_CURRENT_BINARY_DIR}/startbqs" @ONLY)

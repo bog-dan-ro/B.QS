@@ -1,14 +1,15 @@
 #pragma once
 
 #include "shell/ShellWidget.hpp"
-#include "shell/secret/SecretChannel.hpp"
-#include "shell/secret/SecretMark.hpp"
+
+#include "session/Mark.hpp" // BSecret::Session
+#include "session/Prompt.hpp"
 
 #include <QElapsedTimer>
 #include <QList>
 
 #include <chrono>
-#include <functional>
+#include <expected>
 #include <optional>
 
 class QBoxLayout;
@@ -20,25 +21,16 @@ class QPushButton;
 namespace bqs::shell {
 
 /*!
- * A B.Secret prompt, drawn by B.QS itself (B.Secret decision 6): unlocking the vault, a consent to
- * release a secret, and the enrolment steps - confirming the custodies, choosing a PIN or a
- * passphrase, writing down the recovery key - and a change of the custodies (confirming it, and
- * keeping the recovery key through a new master key or getting a new one), and the values of the
- * manager's smart card operations (the current PIN or PUK with its tries, a new one asked twice,
- * the management key), each named with its operation.
+ * A B.Secret prompt, drawn by B.QS itself (B.Secret decision 6). What it says, what its fields take and what its
+ * buttons do comes from B.Secret's library as a bsecret::session::Prompt (B.Secret docs/session.md); this view draws
+ * any of them and does not know which one it is, so a new prompt type of B.Secret needs nothing here.
  *
- * It is a shell layer, so no Wayland client can draw over it, read it or type into it: the shell
- * sends it every key while it is up. Input that arrives within the input guard of the prompt
- * appearing is dropped, so a key or click meant for a window cannot answer it. A consent or an
- * enrolment step starts on its "no" button: Enter alone does not say yes.
+ * It is a shell layer, so no Wayland client can draw over it, read it or type into it: the shell sends it every key
+ * while it is up. Input that arrives within the input guard of the prompt appearing is dropped, so a key or click
+ * meant for a window cannot answer it.
  *
- * A signature for ssh (B.Secret's SSH agent) names the program, who started it, the account and the host
- * (by name only when B.Secret confirmed it, and always by its key's fingerprint); with the card PIN asked
- * too, Enter in the PIN field allows once, otherwise the prompt starts on Deny.
- *
- * B.Secret's own prompts carry the session's mark; another program's question (Ask) never does. An Ask
- * is drawn apart: B.QS's line naming the requester and who started it, then the program's own text as a
- * quotation. Every text a program supplies is shown as plain text, never as rich text.
+ * B.Secret's own prompts carry the session's mark; another program's question never does, and its text is drawn as a
+ * quotation. Every text is shown as plain text, never as rich text.
  */
 class SecretPromptView final : public ShellWidget
 {
@@ -47,11 +39,10 @@ class SecretPromptView final : public ShellWidget
 public:
     explicit SecretPromptView(QWidget *parent = nullptr);
 
-    void showPrompt(const SecretChannel::Prompt &prompt);
-    const SecretChannel::Prompt &prompt() const { return m_prompt; }
+    void showPrompt(const bsecret::session::Prompt &prompt);
     //! The session's mark, drawn on B.Secret's own prompts.
-    void setMark(const SecretMark &mark);
-    //! Whether the prompt shown carries the mark (B.Secret's own) or not (an Ask, or no mark set).
+    void setMark(const bsecret::session::Mark &mark);
+    //! Whether the prompt shown carries the mark (B.Secret's own) or not (another program's, or no mark set).
     bool showsMark() const;
 
     //! Every key while the prompt is up; always consumed.
@@ -63,14 +54,7 @@ public:
     QSize sizeHint() const override;
 
 Q_SIGNALS:
-    //! Unlock, NewSecret, Ask, CardSecret or RecoveryChoice: the secret typed (an Ask confirmation's yes, and a
-    //! RecoveryChoice's "new key": empty), or nothing for cancel / no.
-    void answeredSecret(std::optional<QByteArray> secret);
-    //! Consent, ConfirmEnrol, ShowSecret, ConfirmSso, ManagerAccess, ConfirmCustody: 0 no, 1 yes (once), 2 yes until
-    //! lock, 3 always for this program (a Consent that offered it).
-    void answeredConsent(uint8_t consent);
-    //! SshSign: the consent as above and the PIN typed (only when asked, never with a no).
-    void answeredSsh(uint8_t consent, std::optional<QByteArray> pin);
+    void answered(const bsecret::session::Answer &answer);
     //! The prompt changed its size (a new prompt, an error line): place it again.
     void sizeChanged();
 
@@ -79,26 +63,19 @@ protected:
     bool eventFilter(QObject *watched, QEvent *event) override;
 
 private:
-    QPushButton *addButton(const QString &text, std::function<void()> action);
     void focusAt(int index);
     void moveFocus(int step);
-    void cancel();
-    void submit();
+    QStringList typed() const;
+    void act(const std::expected<bsecret::session::Answer, bsecret::session::Refusal> &result);
     void showError(const QString &error);
-    void clearFields();
-    void showAsk(const SecretChannel::Prompt &prompt);
-    void showSshSign(const SecretChannel::Prompt &prompt);
-    void answerSsh(uint8_t consent);
-    bool isAsk() const { return m_prompt.type == SecretChannel::kAskPrompt; }
-    bool isSsh() const { return m_prompt.type == SecretChannel::kSshSignPrompt; }
+    void clearFields(int from = 0);
 
-    SecretChannel::Prompt m_prompt;
+    std::optional<bsecret::session::Prompt> m_prompt;
     QLabel *m_title = nullptr;
-    QLabel *m_from = nullptr; // Ask: who asks, written by B.QS
-    QLabel *m_message = nullptr; // Ask: the program's text, drawn as a quotation
-    QLabel *m_secretText = nullptr; // the recovery key
-    QLineEdit *m_first = nullptr;
-    QLineEdit *m_second = nullptr;
+    QLabel *m_from = nullptr; // who asks
+    QLabel *m_message = nullptr;
+    QLabel *m_secretText = nullptr; // a recovery key
+    QList<QLineEdit *> m_fields; // both, shown as the prompt needs them
     QLabel *m_error = nullptr;
     QBoxLayout *m_buttonRow = nullptr;
     QList<QPushButton *> m_buttons;
@@ -106,7 +83,7 @@ private:
     int m_focus = 0;
     QElapsedTimer m_shownAt;
     std::chrono::milliseconds m_guard{ 500 };
-    std::optional<SecretMark> m_mark;
+    std::optional<bsecret::session::Mark> m_mark;
 };
 
 } // namespace bqs::shell

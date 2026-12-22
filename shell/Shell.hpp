@@ -15,6 +15,10 @@
 
 class QKeyEvent;
 
+namespace bsecret::session {
+class Channel;
+}
+
 namespace bqs {
 
 namespace platform { class DisplayManager; }
@@ -37,7 +41,6 @@ class DBusMenuModel;
 struct MenuItem;
 class MenuView;
 class NotificationManagerView;
-class SecretChannel;
 class SecretMarkApplet;
 class SecretPromptView;
 class Session;
@@ -107,7 +110,7 @@ public:
      * Draw and answer the prompts of B.Secret's core on \a channel (taken over). startSessionServices()
      * does this with the installed bsecret-core; tests attach a channel of their own.
      */
-    void attachSecretChannel(SecretChannel *channel);
+    void attachSecretChannel(bsecret::session::Channel *channel);
     SecretPromptView *secretPrompt() const { return m_secretPromptVisible ? m_secretPrompt : nullptr; }
     SecretMarkApplet *secretMarkApplet() const { return m_secretMark; }
 #endif
@@ -221,7 +224,7 @@ private:
     void startPolkitAgent();
     void startSshAgent(bool bsecret);
     // B.Secret's prompts (null without B.Secret): the topmost layer while one is up, and modal.
-    SecretChannel *m_secretChannel = nullptr;
+    bsecret::session::Channel *m_secretChannel = nullptr;
     SecretPromptView *m_secretPrompt = nullptr;
     SecretMarkApplet *m_secretMark = nullptr; // in the Deskbar's tray; the same mark is on the prompts
     bool m_secretPromptVisible = false;

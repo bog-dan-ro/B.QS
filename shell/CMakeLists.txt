@@ -113,16 +113,14 @@ target_link_libraries(bqs_shell
         Qt6::Concurrent
 )
 
-if(TARGET BSecret::Prompt)
+if(TARGET BSecret::Session)
     target_sources(bqs_shell PRIVATE
-        secret/SecretChannel.cpp
-        secret/SecretChannel.hpp
         secret/SecretMark.cpp
         secret/SecretMark.hpp
         secret/SecretPromptView.cpp
         secret/SecretPromptView.hpp
     )
-    target_link_libraries(bqs_shell PUBLIC BSecret::Prompt)
+    target_link_libraries(bqs_shell PUBLIC BSecret::Session)
     target_compile_definitions(bqs_shell PUBLIC BQS_HAVE_BSECRET PRIVATE BQS_BSECRET_CORE="${BSecret_CORE}"
                                                                      BQS_BSECRET_ASKPASS="${BSecret_ASKPASS}")
 endif()

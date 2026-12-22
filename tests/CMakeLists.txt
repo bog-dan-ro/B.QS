@@ -130,10 +130,10 @@ endif()
 
 # B.Secret's prompts: only with B.Secret. The end-to-end case runs the bsecret-core and bsecret the
 # package names (a B.Secret build tree or the installed ones).
-if(TARGET BSecret::Prompt)
+if(TARGET BSecret::Session)
     qt_add_executable(tst_secretprompt tst_secretprompt.cpp)
     target_include_directories(tst_secretprompt PRIVATE ${PROJECT_SOURCE_DIR})
-    target_link_libraries(tst_secretprompt PRIVATE BQS::Shell BQS::Wm Qt6::Test)
+    target_link_libraries(tst_secretprompt PRIVATE BQS::Shell BQS::Wm BSecret::Prompt Qt6::Test) # the codec: a fake core
     target_compile_definitions(tst_secretprompt PRIVATE BQS_TEST_BSECRET_CORE="${BSecret_CORE}"
                                                         BQS_TEST_BSECRET_CLI="${BSecret_CLI}")
     add_test(NAME secretprompt COMMAND dbus-run-session -- $<TARGET_FILE:tst_secretprompt>)

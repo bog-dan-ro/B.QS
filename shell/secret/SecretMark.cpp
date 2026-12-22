@@ -1,35 +1,15 @@
 #include "shell/secret/SecretMark.hpp"
 
-#include <QCoreApplication>
+#include <QColor>
 #include <QPainter>
 #include <QPainterPath>
-#include <QRandomGenerator>
 #include <QtMath>
 
 namespace bqs::shell {
 
+using bsecret::session::Mark;
+
 namespace {
-
-struct Colour
-{
-    QRgb rgb;
-    const char *name;
-};
-
-// Far apart in hue and readable on the panel grey.
-constexpr Colour kPalette[SecretMark::kColours] = {
-    { 0xd62728, QT_TRANSLATE_NOOP("SecretMark", "red") },       { 0xff7f0e, QT_TRANSLATE_NOOP("SecretMark", "orange") },
-    { 0xc9a800, QT_TRANSLATE_NOOP("SecretMark", "yellow") },    { 0x2ca02c, QT_TRANSLATE_NOOP("SecretMark", "green") },
-    { 0x17a6b8, QT_TRANSLATE_NOOP("SecretMark", "turquoise") }, { 0x1f5fd6, QT_TRANSLATE_NOOP("SecretMark", "blue") },
-    { 0x8c4fc4, QT_TRANSLATE_NOOP("SecretMark", "purple") },    { 0xe0479e, QT_TRANSLATE_NOOP("SecretMark", "pink") },
-};
-
-constexpr const char *kShapeNames[SecretMark::kShapes] = {
-    QT_TRANSLATE_NOOP("SecretMark", "circle"),   QT_TRANSLATE_NOOP("SecretMark", "square"),
-    QT_TRANSLATE_NOOP("SecretMark", "triangle"), QT_TRANSLATE_NOOP("SecretMark", "diamond"),
-    QT_TRANSLATE_NOOP("SecretMark", "star"),     QT_TRANSLATE_NOOP("SecretMark", "cross"),
-    QT_TRANSLATE_NOOP("SecretMark", "hexagon"),  QT_TRANSLATE_NOOP("SecretMark", "drop"),
-};
 
 QPolygonF regular(const QRectF &box, int corners, qreal startDegrees)
 {
@@ -45,45 +25,26 @@ QPolygonF regular(const QRectF &box, int corners, qreal startDegrees)
 
 } // namespace
 
-SecretMark SecretMark::random()
-{
-    QRandomGenerator *random = QRandomGenerator::system();
-    return { int(random->bounded(kShapes)), int(random->bounded(kColours)) };
-}
-
-QColor SecretMark::color() const
-{
-    return QColor::fromRgb(kPalette[colour % kColours].rgb);
-}
-
-QString SecretMark::description() const
-{
-    //: The session's B.Secret mark in words: "a <colour> <shape>"
-    return QCoreApplication::translate("SecretMark", "a %1 %2")
-            .arg(QCoreApplication::translate("SecretMark", kPalette[colour % kColours].name),
-                 QCoreApplication::translate("SecretMark", kShapeNames[shape % kShapes]));
-}
-
-void paintSecretMark(QPainter &painter, const QRectF &box, const SecretMark &mark)
+void paintSecretMark(QPainter &painter, const QRectF &box, const Mark &mark)
 {
     const qreal side = qMin(box.width(), box.height());
     const QRectF b(box.center() - QPointF(side / 2, side / 2), QSizeF(side, side));
     const QRectF s = b.adjusted(1, 1, -1, -1);
     QPainterPath path;
-    switch (mark.shape % SecretMark::kShapes) {
-    case 0:
+    switch (Mark::Shape(mark.shape % Mark::kShapes)) {
+    case Mark::Circle:
         path.addEllipse(s);
         break;
-    case 1:
+    case Mark::Square:
         path.addRect(s.adjusted(1, 1, -1, -1));
         break;
-    case 2:
+    case Mark::Triangle:
         path.addPolygon(regular(s, 3, -90));
         break;
-    case 3:
+    case Mark::Diamond:
         path.addPolygon(regular(s, 4, -90));
         break;
-    case 4: {
+    case Mark::Star: {
         QPolygonF star;
         for (int i = 0; i < 10; ++i) {
             const qreal r = (i % 2 ? 0.42 : 1.0) * s.width() / 2;
@@ -93,32 +54,33 @@ void paintSecretMark(QPainter &painter, const QRectF &box, const SecretMark &mar
         path.addPolygon(star);
         break;
     }
-    case 5: {
+    case Mark::Cross: {
         const qreal t = s.width() / 3;
         path.addRect(QRectF(s.left() + t, s.top(), t, s.height()));
         path.addRect(QRectF(s.left(), s.top() + t, s.width(), t));
         path = path.simplified();
         break;
     }
-    case 6:
+    case Mark::Hexagon:
         path.addPolygon(regular(s, 6, 0));
         break;
-    default:
+    case Mark::Drop:
         path.moveTo(s.center().x(), s.top());
         path.cubicTo(s.right(), s.center().y(), s.right(), s.bottom(), s.center().x(), s.bottom());
         path.cubicTo(s.left(), s.bottom(), s.left(), s.center().y(), s.center().x(), s.top());
         break;
     }
     path.closeSubpath();
+    const QColor colour = QColor::fromRgb(mark.rgb());
     painter.save();
     painter.setRenderHint(QPainter::Antialiasing, true);
-    painter.setPen(QPen(mark.color().darker(170), 1.2));
-    painter.setBrush(mark.color());
+    painter.setPen(QPen(colour.darker(170), 1.2));
+    painter.setBrush(colour);
     painter.drawPath(path);
     painter.restore();
 }
 
-SecretMarkApplet::SecretMarkApplet(const SecretMark &mark, QWidget *parent) : DeskbarApplet(parent), m_mark(mark)
+SecretMarkApplet::SecretMarkApplet(const Mark &mark, QWidget *parent) : DeskbarApplet(parent), m_mark(mark)
 {
     setObjectName(QStringLiteral("secretMarkApplet"));
     setFixedSize(sizeHint());

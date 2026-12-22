@@ -34,10 +34,18 @@
 #include <QFileInfo>
 #include <QKeyEvent>
 
-// Qt-only headers: the layer comparisons below need the type; the code using B.Secret is #ifdef'd.
-#include "shell/secret/SecretChannel.hpp"
-#include "shell/secret/SecretMark.hpp"
-#include "shell/secret/SecretPromptView.hpp"
+#ifdef BQS_HAVE_BSECRET
+#  include "shell/secret/SecretMark.hpp"
+#  include "shell/secret/SecretPromptView.hpp"
+
+#  include "session/Channel.hpp" // BSecret::Session
+#else
+namespace bqs::shell {
+class SecretPromptView : public ShellWidget // never created: only for the layer comparisons below
+{
+};
+} // namespace bqs::shell
+#endif
 #include <QMouseEvent>
 #include <QResizeEvent>
 #include <QSettings>
@@ -315,7 +323,7 @@ void Shell::startSecretService()
     QProcessEnvironment environment = m_session->environment();
     if (sshAgent)
         environment.insert(QStringLiteral("BSECRET_SSH_AGENT"), QStringLiteral("1"));
-    auto *channel = new SecretChannel(core, environment);
+    auto *channel = new bsecret::session::Channel(core, environment);
     // Single sign-on: B.Secret asks which program B.QS started for a process (B.Secret docs/sso.md).
     channel->setLaunchLookup([session = m_session](quint64 inode) { return session->launchedProgram(inode); });
     attachSecretChannel(channel);
@@ -362,9 +370,10 @@ void Shell::startSshAgent(bool bsecret)
 }
 
 #ifdef BQS_HAVE_BSECRET
-void Shell::attachSecretChannel(SecretChannel *channel)
+void Shell::attachSecretChannel(bsecret::session::Channel *channel)
 {
     delete m_secretChannel;
+    closeSecretPrompt(); // the old channel's, if one was up
     m_secretChannel = channel;
     channel->setParent(this);
     if (!m_secretPrompt) {
@@ -372,7 +381,7 @@ void Shell::attachSecretChannel(SecretChannel *channel)
         m_secretPrompt = new SecretPromptView;
         m_secretPrompt->hide();
         // The session's mark (handoff 05, A8): picked once, shown in the Deskbar and on B.Secret's prompts.
-        const SecretMark mark = SecretMark::random();
+        const auto mark = bsecret::session::Mark::random();
         m_secretPrompt->setMark(mark);
         if (m_deskbar && m_deskbar->trayWidget()) {
             m_secretMark = new SecretMarkApplet(mark);
@@ -387,27 +396,15 @@ void Shell::attachSecretChannel(SecretChannel *channel)
                 placeSecretPrompt();
         });
     }
-    connect(m_secretPrompt, &SecretPromptView::answeredSecret, channel, [this](std::optional<QByteArray> secret) {
-        const SecretChannel::Prompt prompt = m_secretPrompt->prompt();
+    connect(m_secretPrompt, &SecretPromptView::answered, channel, [this](const bsecret::session::Answer &answer) {
         closeSecretPrompt();
-        m_secretChannel->answerSecret(prompt, std::move(secret));
+        m_secretChannel->answer(answer);
     });
-    connect(m_secretPrompt, &SecretPromptView::answeredConsent, channel, [this](uint8_t consent) {
-        const SecretChannel::Prompt prompt = m_secretPrompt->prompt();
-        closeSecretPrompt();
-        m_secretChannel->answerConsent(prompt, consent);
-    });
-    connect(m_secretPrompt, &SecretPromptView::answeredSsh, channel,
-            [this](uint8_t consent, std::optional<QByteArray> pin) {
-                const SecretChannel::Prompt prompt = m_secretPrompt->prompt();
-                closeSecretPrompt();
-                m_secretChannel->answerSsh(prompt, consent, std::move(pin));
-            });
-    connect(channel, &SecretChannel::promptReceived, this, [this](const SecretChannel::Prompt &prompt) {
+    connect(channel, &bsecret::session::Channel::prompted, this, [this](const bsecret::session::Prompt &prompt) {
         m_secretPrompt->showPrompt(prompt);
         showSecretPrompt();
     });
-    connect(channel, &SecretChannel::promptWithdrawn, this, &Shell::closeSecretPrompt);
+    connect(channel, &bsecret::session::Channel::withdrawn, this, &Shell::closeSecretPrompt);
 }
 #endif
 

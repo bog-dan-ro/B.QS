@@ -1,16 +1,18 @@
-// B.Secret's prompts in B.QS: the prompt view on its own, the channel against a fake core (B.Secret's
-// own codec on the other end of a socketpair), the shell's modal routing, and the real bsecret-core
-// and bsecret client end to end. Built only with B.Secret (BQS_HAVE_BSECRET).
+// B.Secret's prompts in B.QS: the view drawing what B.Secret's library makes of the core's prompts, the shell's
+// modal routing, and the real bsecret-core and bsecret client end to end. The core is a fake one that speaks
+// B.Secret's own codec, so a case covers the whole path: the core's message, what is drawn, the keys, the answer
+// the core reads. The library's own tests are in B.Secret (tests/SessionTests.cpp). Built only with B.Secret
+// (BQS_HAVE_BSECRET).
 #include "decorations/BeDecoration.hpp"
 #include "shell/Session.hpp"
 #include "shell/Shell.hpp"
 #include "shell/ShellWidget.hpp"
-#include "shell/secret/SecretChannel.hpp"
 #include "shell/secret/SecretMark.hpp"
 #include "shell/secret/SecretPromptView.hpp"
 #include "wm/WindowManager.hpp"
 
 #include "proto/Prompt.hpp" // B.Secret's codec: the fake core speaks it
+#include "session/Channel.hpp"
 
 #include <QApplication>
 #include <QDir>
@@ -21,20 +23,19 @@
 #include <QLineEdit>
 #include <QPushButton>
 #include <QProcess>
-#include <QRegularExpression>
 #include <QSignalSpy>
 #include <QTemporaryDir>
 #include <QTest>
 
-#include <fcntl.h>
 #include <sys/socket.h>
 #include <unistd.h>
 
-using bqs::shell::SecretChannel;
 using bqs::shell::SecretPromptView;
 using bqs::shell::Shell;
 using bqs::shell::ShellWidget;
+using bsecret::session::Channel;
 namespace proto = bsecret::proto;
+namespace session = bsecret::session;
 
 namespace {
 
@@ -50,21 +51,20 @@ void type(SecretPromptView &view, const QString &text)
         press(view, c.unicode() >= 'a' && c.unicode() <= 'z' ? Qt::Key_A + (c.unicode() - 'a') : c.unicode(), c);
 }
 
-SecretChannel::Prompt prompt(uint16_t type, uint16_t custody = 0)
-{
-    SecretChannel::Prompt p;
-    p.type = type;
-    p.id = 7;
-    p.custody = custody;
-    return p;
-}
-
 QString textOf(const SecretPromptView &view)
 {
     QString all;
     for (const QLabel *label : view.findChildren<QLabel *>())
         all += label->text() + QLatin1Char('\n');
     return all;
+}
+
+QStringList buttonTexts(const SecretPromptView &view)
+{
+    QStringList texts;
+    for (const QPushButton *b : view.findChildren<QPushButton *>())
+        texts.append(b->text());
+    return texts;
 }
 
 // The core's end of a socketpair: sends prompts with B.Secret's encoder, reads answers with its decoder.
@@ -88,28 +88,77 @@ struct FakeCore
     std::optional<proto::DecodedAnswer> receive()
     {
         answer.assign(proto::kMaxMessage, 0);
-        for (int i = 0; i < 200; ++i) {
-            const ssize_t n = recv(fd, answer.data(), answer.size(), MSG_DONTWAIT);
-            if (n > 0) {
-                answer.resize(size_t(n));
-                auto d = proto::decodeAnswer(answer);
-                return d ? std::optional(*d) : std::nullopt;
-            }
-            QTest::qWait(10);
-        }
-        return std::nullopt;
+        const ssize_t n = recv(fd, answer.data(), answer.size(), MSG_DONTWAIT); // an answer is sent at once
+        if (n <= 0)
+            return std::nullopt;
+        answer.resize(size_t(n));
+        auto d = proto::decodeAnswer(answer);
+        return d ? std::optional(*d) : std::nullopt;
     }
 };
 
 // A channel on one end of a socketpair, the fake core on the other.
-SecretChannel *pairedChannel(FakeCore &core, QObject *parent)
+Channel *pairedChannel(FakeCore &core, QObject *parent)
 {
     int pair[2];
     if (socketpair(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0, pair) != 0)
         return nullptr;
     core.fd = pair[1];
-    return new SecretChannel(pair[0], parent);
+    return new Channel(pair[0], parent);
 }
+
+// A view on a channel, as the shell wires them, without the shell.
+struct Prompted
+{
+    FakeCore core;
+    SecretPromptView view;
+    std::unique_ptr<Channel> channel{ pairedChannel(core, nullptr) };
+    uint32_t id = 6;
+    bool open = false;
+
+    Prompted()
+    {
+        view.setInputGuard({});
+        QObject::connect(channel.get(), &Channel::prompted, &view, [this](const session::Prompt &p) {
+            view.showPrompt(p);
+            open = true;
+        });
+        QObject::connect(&view, &SecretPromptView::answered, &view, [this](const session::Answer &a) {
+            open = false;
+            channel->answer(a);
+        });
+    }
+    void show(const proto::Prompt &p)
+    {
+        if (open)
+            press(view, Qt::Key_Escape);
+        (void)core.receive();
+        core.send(++id, p);
+        QTRY_VERIFY(open);
+    }
+    //! What the core read: "none", "no", "yes", "until lock", "always", then a secret prompt's value.
+    QString answer()
+    {
+        const auto a = core.receive();
+        if (!a)
+            return QStringLiteral("none");
+        if (a->header.id != id || a->status)
+            return QStringLiteral("wrong");
+        static const QStringList kConsent{ QStringLiteral("no"), QStringLiteral("yes"), QStringLiteral("until lock"),
+                                           QStringLiteral("always") };
+        const auto value = [](bsecret::ByteView v) {
+            return QLatin1Char(' ') + QString::fromStdString(bsecret::text(v));
+        };
+        if (const auto *secret = std::get_if<proto::UnlockAnswer>(&a->answer))
+            return secret->cancelled ? kConsent.first() : kConsent.at(1) + value(secret->pin);
+        if (const auto *ssh = std::get_if<proto::SshAnswer>(&a->answer))
+            return kConsent.at(int(ssh->consent)) + value(ssh->pin);
+        return kConsent.at(int(std::get<proto::Consent>(a->answer)));
+    }
+    QString text() const { return textOf(view); }
+    void key(int k) { press(view, k); }
+    void typed(const QString &t) { type(view, t); }
+};
 
 } // namespace
 
@@ -125,23 +174,19 @@ private Q_SLOTS:
     void consentStartsOnNo();
     void enrolmentSteps();
     void inputGuardDropsEarlyKeys();
-    void channelAgainstFakeCore();
+    void drawsAnyPrompt();
     void shellIsModal();
     void askNamesRequesterAndQuotes();
     void askKinds();
     void markOnOwnPromptsOnly();
-    void channelDecodesAsk();
     void sshSignNamesProgramUserHost();
     void sshSignPinAndChoices();
-    void channelDecodesSshSign();
     void singleSignOnPrompts();
-    void channelSingleSignOn();
     void managerAccessPrompt();
     void custodyPrompts();
     void cardSecretPrompt();
     void sessionSshEnvironment();
     void shellHidesMarkForScreenshot();
-    void coreGetsOnlyItsChannel();
     void realCoreEndToEnd();
 
 private:
@@ -158,180 +203,166 @@ void tst_secretprompt::initTestCase()
 
 void tst_secretprompt::unlockTypedAndAnswered()
 {
-    SecretPromptView view;
-    view.setInputGuard({});
-    SecretChannel::Prompt p = prompt(SecretChannel::kUnlockPrompt, SecretChannel::kCustodyCard);
-    p.label = QStringLiteral("main");
-    p.tries = 3;
-    view.showPrompt(p);
-    QVERIFY(textOf(view).contains(QStringLiteral("main")));
-    QVERIFY(textOf(view).contains(QStringLiteral("3 tries left")));
-    QSignalSpy secret(&view, &SecretPromptView::answeredSecret);
-    type(view, QStringLiteral("1234567"));
-    press(view, Qt::Key_Backspace);
-    press(view, Qt::Key_Return);
-    QCOMPARE(secret.size(), 1);
-    QCOMPARE(secret.at(0).at(0).value<std::optional<QByteArray>>(), std::optional(QByteArray("123456")));
+    Prompted p;
+    p.show(proto::UnlockPrompt{ 2, "main", 3 });
+    QVERIFY(p.text().contains(QStringLiteral("main")));
+    QVERIFY(p.text().contains(QStringLiteral("3 tries left")));
+    p.typed(QStringLiteral("1234567"));
+    p.key(Qt::Key_Backspace);
+    p.key(Qt::Key_Return);
+    QCOMPARE(p.answer(), QStringLiteral("yes 123456"));
 
-    p.tries = 1;
-    view.showPrompt(p);
-    QVERIFY(textOf(view).contains(QStringLiteral("One try is left")));
-    press(view, Qt::Key_Return); // nothing typed: nothing sent
-    QCOMPARE(secret.size(), 1);
+    p.show(proto::UnlockPrompt{ 2, "main", 1 });
+    QVERIFY(p.text().contains(QStringLiteral("One try is left")));
+    p.key(Qt::Key_Return); // nothing typed: nothing sent
+    QCOMPARE(p.answer(), QStringLiteral("none"));
 }
 
 void tst_secretprompt::escapeCancels()
 {
-    SecretPromptView view;
-    view.setInputGuard({});
-    view.showPrompt(prompt(SecretChannel::kUnlockPrompt, SecretChannel::kCustodyPassphrase));
-    QSignalSpy secret(&view, &SecretPromptView::answeredSecret);
-    type(view, QStringLiteral("abc"));
-    press(view, Qt::Key_Escape);
-    QCOMPARE(secret.size(), 1);
-    QVERIFY(!secret.at(0).at(0).value<std::optional<QByteArray>>());
+    Prompted p;
+    p.show(proto::UnlockPrompt{ 4, "", -1 });
+    p.typed(QStringLiteral("abc"));
+    p.key(Qt::Key_Escape);
+    QCOMPARE(p.answer(), QStringLiteral("no"));
+    for (const QLineEdit *field : p.view.findChildren<QLineEdit *>())
+        QVERIFY(field->text().isEmpty());
 }
 
 void tst_secretprompt::newSecretMustMatchAndFit()
 {
-    SecretPromptView view;
-    view.setInputGuard({});
-    QSignalSpy secret(&view, &SecretPromptView::answeredSecret);
-    QSignalSpy resized(&view, &SecretPromptView::sizeChanged);
-
-    view.showPrompt(prompt(SecretChannel::kNewSecretPrompt, SecretChannel::kCustodyPassphrase));
-    type(view, QStringLiteral("horse"));
-    press(view, Qt::Key_Return); // to the second field
-    type(view, QStringLiteral("horsf"));
-    press(view, Qt::Key_Return);
-    QCOMPARE(secret.size(), 0);
-    QVERIFY(textOf(view).contains(QStringLiteral("differ")));
+    Prompted p;
+    QSignalSpy resized(&p.view, &SecretPromptView::sizeChanged);
+    p.show(proto::NewSecretPrompt{ 4 });
+    p.typed(QStringLiteral("horse"));
+    p.key(Qt::Key_Return); // to the second field
+    p.typed(QStringLiteral("horsf"));
+    p.key(Qt::Key_Return);
+    QCOMPARE(p.answer(), QStringLiteral("none"));
+    QVERIFY(p.text().contains(QStringLiteral("differ")));
     QVERIFY(resized.size() >= 2); // the prompt and the error line
-    type(view, QStringLiteral("horse")); // the second field was cleared and has the focus
-    press(view, Qt::Key_Return);
-    QCOMPARE(secret.size(), 1);
-    QCOMPARE(secret.at(0).at(0).value<std::optional<QByteArray>>(), std::optional(QByteArray("horse")));
+    p.typed(QStringLiteral("horse")); // the second field was cleared and has the focus
+    p.key(Qt::Key_Return);
+    QCOMPARE(p.answer(), QStringLiteral("yes horse"));
 
     // A TPM PIN is an authValue: at most 32 bytes.
-    view.showPrompt(prompt(SecretChannel::kNewSecretPrompt, SecretChannel::kCustodyTpm));
+    p.show(proto::NewSecretPrompt{ 3 });
     const QString pin(33, QLatin1Char('a'));
-    type(view, pin);
-    press(view, Qt::Key_Tab);
-    type(view, pin);
-    press(view, Qt::Key_Return);
-    QCOMPARE(secret.size(), 1);
-    QVERIFY(textOf(view).contains(QStringLiteral("at most 32 bytes")));
+    p.typed(pin);
+    p.key(Qt::Key_Tab);
+    p.typed(pin);
+    p.key(Qt::Key_Return);
+    QCOMPARE(p.answer(), QStringLiteral("none"));
+    QVERIFY(p.text().contains(QStringLiteral("at most 32 bytes")));
 }
 
 void tst_secretprompt::consentStartsOnNo()
 {
-    SecretPromptView view;
-    view.setInputGuard({});
-    QSignalSpy consent(&view, &SecretPromptView::answeredConsent);
-    SecretChannel::Prompt p = prompt(SecretChannel::kConsentPrompt);
-    p.exe = QStringLiteral("/usr/bin/ksshaskpass");
-    p.label = QStringLiteral("ssh key");
-    for (const auto &[tabs, want] : { std::pair{ 0, 0 }, std::pair{ 1, 1 }, std::pair{ 2, 2 }, std::pair{ 3, 0 } }) {
-        view.showPrompt(p);
-        QVERIFY(textOf(view).contains(QStringLiteral("/usr/bin/ksshaskpass")));
-        QVERIFY(textOf(view).contains(QStringLiteral("ssh key")));
+    Prompted p;
+    const proto::ConsentPrompt consent{ "/usr/bin/ksshaskpass", "ssh key", 4 };
+    const QStringList want{ QStringLiteral("no"), QStringLiteral("yes"), QStringLiteral("until lock"),
+                            QStringLiteral("no") };
+    for (int tabs = 0; tabs < want.size(); ++tabs) {
+        p.show(consent);
+        QVERIFY(p.text().contains(QStringLiteral("/usr/bin/ksshaskpass")));
+        QVERIFY(p.text().contains(QStringLiteral("ssh key")));
         for (int i = 0; i < tabs; ++i)
-            press(view, Qt::Key_Tab);
-        press(view, Qt::Key_Return);
-        QCOMPARE(consent.takeLast().at(0).value<uint8_t>(), uint8_t(want));
+            p.key(Qt::Key_Tab);
+        p.key(Qt::Key_Return);
+        QCOMPARE(p.answer(), want.at(tabs));
     }
-    view.showPrompt(p);
-    press(view, Qt::Key_Tab);
-    press(view, Qt::Key_Escape); // Escape is no, wherever the focus is
-    QCOMPARE(consent.takeLast().at(0).value<uint8_t>(), uint8_t(0));
+    p.show(consent);
+    p.key(Qt::Key_Tab);
+    p.key(Qt::Key_Escape); // Escape is no, wherever the focus is
+    QCOMPARE(p.answer(), QStringLiteral("no"));
 }
 
 void tst_secretprompt::enrolmentSteps()
 {
-    SecretPromptView view;
-    view.setInputGuard({});
-    QSignalSpy consent(&view, &SecretPromptView::answeredConsent);
+    Prompted p;
+    p.show(proto::ConfirmEnrolPrompt{ "/usr/bin/bsecret", { { 2, "main" }, { 5, "" } } });
+    QVERIFY(p.text().contains(QStringLiteral("the smart card “main”")));
+    QVERIFY(p.text().contains(QStringLiteral("a recovery key")));
+    p.key(Qt::Key_Return);
+    QCOMPARE(p.answer(), QStringLiteral("no")); // Enter alone: Cancel
 
-    SecretChannel::Prompt confirm = prompt(SecretChannel::kConfirmEnrolPrompt);
-    confirm.exe = QStringLiteral("/usr/bin/bsecret");
-    confirm.items = { { SecretChannel::kCustodyCard, QStringLiteral("main") },
-                      { SecretChannel::kCustodyRecovery, {} } };
-    view.showPrompt(confirm);
-    QVERIFY(textOf(view).contains(QStringLiteral("the smart card “main”")));
-    QVERIFY(textOf(view).contains(QStringLiteral("a recovery key")));
-    press(view, Qt::Key_Return);
-    QCOMPARE(consent.takeLast().at(0).value<uint8_t>(), uint8_t(0)); // Enter alone: Cancel
-
-    SecretChannel::Prompt show = prompt(SecretChannel::kShowSecretPrompt, SecretChannel::kCustodyRecovery);
-    show.text = QStringLiteral("AAAQ-EAYE-AUDA-OCAJ-BIFQ-YDIO-B4");
-    view.showPrompt(show);
-    QVERIFY(textOf(view).contains(show.text));
-    press(view, Qt::Key_Tab);
-    press(view, Qt::Key_Space);
-    QCOMPARE(consent.takeLast().at(0).value<uint8_t>(), uint8_t(1));
+    p.show(proto::ShowSecretPrompt{ 5, "AAAQ-EAYE-AUDA-OCAJ-BIFQ-YDIO-B4" });
+    QVERIFY(p.text().contains(QStringLiteral("AAAQ-EAYE-AUDA-OCAJ-BIFQ-YDIO-B4")));
+    p.key(Qt::Key_Tab);
+    p.key(Qt::Key_Space);
+    QCOMPARE(p.answer(), QStringLiteral("yes"));
 }
 
 void tst_secretprompt::inputGuardDropsEarlyKeys()
 {
-    SecretPromptView view;
-    view.setInputGuard(std::chrono::milliseconds(300));
-    QSignalSpy consent(&view, &SecretPromptView::answeredConsent);
-    view.showPrompt(prompt(SecretChannel::kConsentPrompt));
-    QVERIFY(!view.acceptsInput());
-    press(view, Qt::Key_Tab);
-    press(view, Qt::Key_Return); // a key meant for a window: dropped
-    QCOMPARE(consent.size(), 0);
-    QTRY_VERIFY(view.acceptsInput());
-    press(view, Qt::Key_Return);
-    QCOMPARE(consent.takeLast().at(0).value<uint8_t>(), uint8_t(0)); // and the Tab did not count either
+    Prompted p;
+    p.view.setInputGuard(std::chrono::milliseconds(300));
+    p.show(proto::ConsentPrompt{ "/x", "y", 4 });
+    QVERIFY(!p.view.acceptsInput());
+    p.key(Qt::Key_Tab);
+    p.key(Qt::Key_Return); // a key meant for a window: dropped
+    p.view.findChildren<QPushButton *>().at(1)->click(); // and a click
+    QCOMPARE(p.answer(), QStringLiteral("none"));
+    QTRY_VERIFY(p.view.acceptsInput());
+    p.key(Qt::Key_Return);
+    QCOMPARE(p.answer(), QStringLiteral("no")); // and the Tab did not count either
 }
 
-void tst_secretprompt::channelAgainstFakeCore()
+// A prompt B.QS has never heard of is drawn from the model alone: every part, any number of buttons, its own focus.
+void tst_secretprompt::drawsAnyPrompt()
 {
-    FakeCore core;
-    SecretChannel *channel = pairedChannel(core, this);
-    QVERIFY(channel);
-    QSignalSpy prompts(channel, &SecretChannel::promptReceived);
-    QSignalSpy locked(channel, &SecretChannel::lockedChanged);
-    QSignalSpy withdrawn(channel, &SecretChannel::promptWithdrawn);
+    session::Prompt prompt;
+    prompt.type = 0x02FF;
+    prompt.title = QStringLiteral("A title");
+    prompt.from = QStringLiteral("Who asks");
+    prompt.text = QStringLiteral("What <b>for</b>");
+    prompt.quoted = true;
+    prompt.secret = QStringLiteral("AAAA-BBBB");
+    prompt.error = QStringLiteral("Last time was wrong");
+    prompt.fields = { { QStringLiteral("One"), 5, false }, { QStringLiteral("Two"), 7 } };
+    prompt.buttons = { { QStringLiteral("a") },
+                       { QStringLiteral("b") },
+                       { QStringLiteral("c") },
+                       { QStringLiteral("d"), session::Prompt::Role::Yes, 1, true } };
+    prompt.focus = 4;
+    prompt.enter = 3;
 
-    core.send(0, proto::StateNote{ false });
-    QTRY_COMPARE(locked.size(), 1);
-    QVERIFY(!channel->isLocked());
+    SecretPromptView view;
+    view.setInputGuard({});
+    view.setMark(session::Mark{ 4, 5 });
+    int answers = 0;
+    connect(&view, &SecretPromptView::answered, this, [&] { ++answers; });
+    view.showPrompt(prompt);
+    for (const QString &part : { prompt.title, prompt.from, prompt.text, prompt.secret, prompt.error })
+        QVERIFY(textOf(view).contains(part));
+    for (const QLabel *label : view.findChildren<QLabel *>()) {
+        QVERIFY(!label->isHidden());
+        QCOMPARE(label->textFormat(), Qt::PlainText);
+    }
+    QVERIFY(view.showsMark());
+    QCOMPARE(buttonTexts(view),
+             QStringList({ QStringLiteral("a"), QStringLiteral("b"), QStringLiteral("c"), QStringLiteral("d") }));
+    QVERIFY(view.findChildren<QPushButton *>().at(2)->isDefault()); // the focus: two fields, then a, b, c
+    const QList<QLineEdit *> fields = view.findChildren<QLineEdit *>();
+    QCOMPARE(fields.at(0)->echoMode(), QLineEdit::Normal);
+    QCOMPARE(fields.at(0)->maxLength(), 5);
+    QCOMPARE(fields.at(1)->echoMode(), QLineEdit::Password);
+    QCOMPARE(fields.at(1)->placeholderText(), QStringLiteral("Two"));
+    press(view, Qt::Key_Tab);
+    press(view, Qt::Key_Tab); // d, then around to the first field
+    type(view, QStringLiteral("same"));
+    press(view, Qt::Key_Return);
+    type(view, QStringLiteral("same"));
+    press(view, Qt::Key_Return); // the last field: d
+    QCOMPARE(answers, 1);
 
-    core.send(11, proto::UnlockPrompt{ 2, "main", 5 });
-    QTRY_COMPARE(prompts.size(), 1);
-    auto p = prompts.at(0).at(0).value<SecretChannel::Prompt>();
-    QCOMPARE(p.type, SecretChannel::kUnlockPrompt);
-    QCOMPARE(p.id, 11u);
-    QCOMPARE(p.label, QStringLiteral("main"));
-    QCOMPARE(p.tries, 5);
-    channel->answerSecret(p, QByteArray("123456"));
-    auto a = core.receive();
-    QVERIFY(a);
-    QCOMPARE(a->header.id, 11u);
-    QCOMPARE(a->header.type, proto::kUnlockPrompt);
-    const auto &unlock = std::get<proto::UnlockAnswer>(a->answer);
-    QVERIFY(!unlock.cancelled);
-    QCOMPARE(QByteArray(reinterpret_cast<const char *>(unlock.pin.data()), qsizetype(unlock.pin.size())), "123456");
-    channel->answerSecret(p, QByteArray("again")); // answered already: dropped
-    QVERIFY(!core.receive());
-
-    core.send(12, proto::ConsentPrompt{ "/usr/bin/a", "token", 4 });
-    QTRY_COMPARE(prompts.size(), 2);
-    p = prompts.at(1).at(0).value<SecretChannel::Prompt>();
-    QCOMPARE(p.exe, QStringLiteral("/usr/bin/a"));
-    channel->answerConsent(p, 2);
-    a = core.receive();
-    QVERIFY(a);
-    QCOMPARE(std::get<proto::Consent>(a->answer), proto::Consent::AllowUntilLock);
-
-    // The core dies with a prompt open: withdrawn, and locked again.
-    core.send(13, proto::NewSecretPrompt{ 4 });
-    QTRY_COMPARE(prompts.size(), 3);
-    ::close(std::exchange(core.fd, -1));
-    QTRY_COMPARE(withdrawn.size(), 1);
-    QVERIFY(channel->isLocked());
+    prompt.marked = false;
+    prompt.fields.clear();
+    prompt.secret.clear();
+    view.showPrompt(prompt);
+    QVERIFY(!view.showsMark());
+    for (const QLineEdit *field : fields)
+        QVERIFY(field->isHidden());
 }
 
 void tst_secretprompt::shellIsModal()
@@ -343,7 +374,7 @@ void tst_secretprompt::shellIsModal()
     shell.setOutputSize(QSize(800, 600));
     shell.setOutputGeometry(QRect(0, 0, 800, 600));
     FakeCore core;
-    SecretChannel *channel = pairedChannel(core, nullptr);
+    Channel *channel = pairedChannel(core, nullptr);
     QVERIFY(channel);
     shell.attachSecretChannel(channel);
 
@@ -381,699 +412,359 @@ void tst_secretprompt::shellIsModal()
 
 namespace {
 
-SecretChannel::Prompt askPrompt(uint8_t kind)
+proto::AskPrompt askPrompt(proto::AskKind kind)
 {
-    SecretChannel::Prompt p = prompt(SecretChannel::kAskPrompt);
-    p.askKind = kind;
-    p.exe = QStringLiteral("/usr/bin/bsecret-askpass");
-    p.requester = QStringLiteral("/usr/bin/ssh-add");
-    p.requesterName = QStringLiteral("ssh-add");
-    p.starter = QStringLiteral("/usr/bin/bash");
-    p.starterName = QStringLiteral("bash");
-    p.description = QStringLiteral("Enter passphrase for /home/u/.ssh/id_ecdsa:");
-    return p;
+    return { "/usr/bin/bsecret-askpass",
+             "/usr/bin/ssh-add",
+             "ssh-add",
+             "/usr/bin/bash",
+             "bash",
+             "",
+             kind,
+             "",
+             "Enter passphrase for /home/u/.ssh/id_ecdsa:",
+             "",
+             "",
+             "" };
 }
 
-SecretChannel::Prompt sshPrompt(bool askPin, bool untilLock, const QString &host = QStringLiteral("blade"))
+proto::SshSignPrompt sshPrompt(bool askPin, bool untilLock, std::string_view host = "blade")
 {
-    SecretChannel::Prompt p = prompt(SecretChannel::kSshSignPrompt);
-    p.exe = QStringLiteral("/usr/bin/ssh");
-    p.starter = QStringLiteral("/usr/bin/bash");
-    p.starterName = QStringLiteral("bash");
-    p.user = QStringLiteral("bogdan");
-    p.host = host;
-    p.fingerprint = QStringLiteral("SHA256:KiXIkranibh+mG8+jkJCstD4RM6Z2jiww1M2mHuI5qY");
-    p.keyLabel = QStringLiteral("PIV AUTH");
-    p.askPin = askPin;
-    p.tries = askPin ? 4 : -1;
-    p.untilLock = untilLock;
-    return p;
-}
-
-QStringList buttonTexts(const SecretPromptView &view)
-{
-    QStringList texts;
-    for (const QPushButton *b : view.findChildren<QPushButton *>())
-        texts.append(b->text());
-    return texts;
+    return { "/usr/bin/ssh",
+             "/usr/bin/bash",
+             "bash",
+             "bogdan",
+             host,
+             "SHA256:KiXIkranibh+mG8+jkJCstD4RM6Z2jiww1M2mHuI5qY",
+             "PIV AUTH",
+             askPin,
+             int16_t(askPin ? 4 : -1),
+             untilLock };
 }
 
 } // namespace
 
 void tst_secretprompt::askNamesRequesterAndQuotes()
 {
-    SecretPromptView view;
-    view.setInputGuard({});
-    QSignalSpy secret(&view, &SecretPromptView::answeredSecret);
-    SecretChannel::Prompt p = askPrompt(SecretChannel::kAskSecret);
-    p.reported = QStringLiteral("process 4242 (uid 1000) on dragon");
-    view.showPrompt(p);
-    const QString text = textOf(view);
+    Prompted p;
+    proto::AskPrompt ask = askPrompt(proto::AskKind::Secret);
+    ask.reported = "process 4242 (uid 1000) on dragon";
+    p.show(ask);
+    const QString text = p.text();
     QVERIFY(text.contains(QStringLiteral("/usr/bin/ssh-add, started by /usr/bin/bash, asks:")));
     QVERIFY(text.contains(QStringLiteral("It says it asks for process 4242 (uid 1000) on dragon.")));
     QVERIFY(text.contains(QStringLiteral("(through /usr/bin/bsecret-askpass)")));
     QVERIFY(text.contains(QStringLiteral("Enter passphrase for /home/u/.ssh/id_ecdsa:")));
-    type(view, QStringLiteral("pass"));
-    press(view, Qt::Key_Return);
-    QCOMPARE(secret.takeLast().at(0).value<std::optional<QByteArray>>(), std::optional<QByteArray>("pass"));
+    p.typed(QStringLiteral("pass"));
+    p.key(Qt::Key_Return);
+    QCOMPARE(p.answer(), QStringLiteral("yes pass"));
 
-    // Not identifiable: the name it gives itself, said to be its own.
-    p.requester.clear();
-    p.requesterName = QStringLiteral("gpg-agent");
-    p.starter.clear();
-    p.starterName.clear();
-    view.showPrompt(p);
-    QVERIFY(textOf(view).contains(
+    // Not identifiable: the name it gives itself, said to be its own. A program's text is never rich text.
+    ask.requester = {};
+    ask.requesterName = "gpg-agent";
+    ask.starter = ask.starterName = {};
+    ask.description = "<b>Type your B.Secret PIN</b><img src=\"/etc/x.png\">";
+    p.show(ask);
+    QVERIFY(p.text().contains(
             QStringLiteral("A program that cannot be identified (it calls itself “gpg-agent”) asks:")));
-
-    // A program's text is never rich text, wherever it lands.
-    p.description = QStringLiteral("<b>Type your B.Secret PIN</b><img src=\"/etc/x.png\">");
-    view.showPrompt(p);
-    for (const QLabel *label : view.findChildren<QLabel *>())
+    QVERIFY(p.text().contains(QStringLiteral("<b>Type your B.Secret PIN</b>")));
+    for (const QLabel *label : p.view.findChildren<QLabel *>())
         QCOMPARE(label->textFormat(), Qt::PlainText);
-    QVERIFY(textOf(view).contains(QStringLiteral("<b>Type your B.Secret PIN</b>")));
 }
 
 void tst_secretprompt::askKinds()
 {
-    SecretPromptView view;
-    view.setInputGuard({});
-    QSignalSpy secret(&view, &SecretPromptView::answeredSecret);
-    const auto last = [&] { return secret.takeLast().at(0).value<std::optional<QByteArray>>(); };
-
+    Prompted p;
     // A confirmation starts on "no", with the program's labels; Tab + Enter says yes (no bytes).
-    SecretChannel::Prompt p = askPrompt(SecretChannel::kAskConfirm);
-    p.okLabel = QStringLiteral("Take this one anyway");
-    p.cancelLabel = QStringLiteral("Enter new passphrase");
-    view.showPrompt(p);
-    const QList<QPushButton *> buttons = view.findChildren<QPushButton *>();
-    QVERIFY(std::any_of(buttons.cbegin(), buttons.cend(),
-                        [](QPushButton *b) { return b->text() == QStringLiteral("Take this one anyway"); }));
-    press(view, Qt::Key_Return);
-    QCOMPARE(last(), std::nullopt);
-    view.showPrompt(p);
-    press(view, Qt::Key_Tab);
-    press(view, Qt::Key_Return);
-    QCOMPARE(last(), std::optional<QByteArray>(QByteArray()));
+    proto::AskPrompt confirm = askPrompt(proto::AskKind::Confirm);
+    confirm.ok = "Take this one anyway";
+    confirm.cancel = "Enter new passphrase";
+    p.show(confirm);
+    QCOMPARE(buttonTexts(p.view),
+             QStringList({ QStringLiteral("Enter new passphrase"), QStringLiteral("Take this one anyway") }));
+    p.key(Qt::Key_Return);
+    QCOMPARE(p.answer(), QStringLiteral("no"));
+    p.show(confirm);
+    p.key(Qt::Key_Tab);
+    p.key(Qt::Key_Return);
+    QCOMPARE(p.answer(), QStringLiteral("yes "));
 
     // A new secret is typed twice; an empty answer is an answer; Text is visible.
-    view.showPrompt(askPrompt(SecretChannel::kAskNewSecret));
-    type(view, QStringLiteral("ab"));
-    press(view, Qt::Key_Return);
-    type(view, QStringLiteral("ac"));
-    press(view, Qt::Key_Return);
-    QCOMPARE(secret.size(), 0);
-    QVERIFY(textOf(view).contains(QStringLiteral("The two entries differ.")));
-    type(view, QStringLiteral("ab"));
-    press(view, Qt::Key_Return);
-    QCOMPARE(last(), std::optional<QByteArray>("ab"));
-    view.showPrompt(askPrompt(SecretChannel::kAskSecret));
-    press(view, Qt::Key_Return);
-    QCOMPARE(last(), std::optional<QByteArray>(QByteArray()));
-    view.showPrompt(askPrompt(SecretChannel::kAskText));
-    const QList<QLineEdit *> fields = view.findChildren<QLineEdit *>();
-    QVERIFY(std::any_of(fields.cbegin(), fields.cend(),
-                        [](QLineEdit *f) { return f->isVisible() || f->echoMode() == QLineEdit::Normal; }));
-    QVERIFY(std::any_of(fields.cbegin(), fields.cend(),
-                        [](QLineEdit *f) { return f->echoMode() == QLineEdit::Normal; }));
+    p.show(askPrompt(proto::AskKind::NewSecret));
+    p.typed(QStringLiteral("ab"));
+    p.key(Qt::Key_Return);
+    p.typed(QStringLiteral("ac"));
+    p.key(Qt::Key_Return);
+    QCOMPARE(p.answer(), QStringLiteral("none"));
+    QVERIFY(p.text().contains(QStringLiteral("The two entries differ.")));
+    p.typed(QStringLiteral("ab"));
+    p.key(Qt::Key_Return);
+    QCOMPARE(p.answer(), QStringLiteral("yes ab"));
+    p.show(askPrompt(proto::AskKind::Secret));
+    p.key(Qt::Key_Return);
+    QCOMPARE(p.answer(), QStringLiteral("yes "));
+    p.show(askPrompt(proto::AskKind::Text));
+    QCOMPARE(p.view.findChild<QLineEdit *>()->echoMode(), QLineEdit::Normal);
 
     // A message: one button, any key that presses it says OK.
-    view.showPrompt(askPrompt(SecretChannel::kAskMessage));
-    QCOMPARE(view.findChildren<QPushButton *>().size(), 1);
-    press(view, Qt::Key_Return);
-    QCOMPARE(last(), std::optional<QByteArray>(QByteArray()));
+    p.show(askPrompt(proto::AskKind::Message));
+    QCOMPARE(p.view.findChildren<QPushButton *>().size(), 1);
+    p.key(Qt::Key_Return);
+    QCOMPARE(p.answer(), QStringLiteral("yes "));
     // Unlock after Text: its field hides what is typed again.
-    view.showPrompt(prompt(SecretChannel::kUnlockPrompt, SecretChannel::kCustodyPassphrase));
-    for (QLineEdit *f : view.findChildren<QLineEdit *>())
-        QCOMPARE(f->echoMode(), QLineEdit::Password);
+    p.show(proto::UnlockPrompt{ 4, "", -1 });
+    QCOMPARE(p.view.findChild<QLineEdit *>()->echoMode(), QLineEdit::Password);
 }
 
 void tst_secretprompt::markOnOwnPromptsOnly()
 {
-    SecretPromptView view;
-    view.showPrompt(prompt(SecretChannel::kUnlockPrompt, SecretChannel::kCustodyPassphrase));
-    QVERIFY(!view.showsMark()); // no mark set yet
-    view.setMark(bqs::shell::SecretMark{ 4, 5 });
-    for (uint16_t type : { SecretChannel::kUnlockPrompt, SecretChannel::kConsentPrompt,
-                           SecretChannel::kConfirmEnrolPrompt, SecretChannel::kNewSecretPrompt,
-                           SecretChannel::kShowSecretPrompt }) {
-        view.showPrompt(prompt(type, SecretChannel::kCustodyPassphrase));
-        QVERIFY(view.showsMark());
+    Prompted p;
+    p.show(proto::UnlockPrompt{ 4, "", -1 });
+    QVERIFY(!p.view.showsMark()); // no mark set yet
+    p.view.setMark(session::Mark{ 4, 5 });
+    using enum proto::CustodyChange;
+    for (const proto::Prompt &own : std::initializer_list<proto::Prompt>{
+                 proto::UnlockPrompt{ 4, "", -1 }, proto::ConsentPrompt{ "/x", "y", 4 },
+                 proto::ConfirmEnrolPrompt{ "/x", { { 4, "" } } }, proto::NewSecretPrompt{ 4 },
+                 proto::ShowSecretPrompt{ 5, "AAAA" }, sshPrompt(false, true), proto::ConfirmSsoPrompt{ "/x" },
+                 proto::ManagerAccessPrompt{ "/x" }, proto::CardSecretPrompt{ "/x" },
+                 proto::ConfirmCustodyPrompt{ "/x", true, { { Kept, 2, "w" } } }, proto::RecoveryChoicePrompt{} }) {
+        p.show(own);
+        QVERIFY(p.view.showsMark());
     }
-    view.showPrompt(askPrompt(SecretChannel::kAskSecret));
-    QVERIFY(!view.showsMark());
-    QCOMPARE(bqs::shell::SecretMark({ 4, 5 }).description(), QStringLiteral("a blue star"));
-    // random() stays in range
-    for (int i = 0; i < 50; ++i) {
-        const auto m = bqs::shell::SecretMark::random();
-        QVERIFY(m.shape >= 0 && m.shape < bqs::shell::SecretMark::kShapes);
-        QVERIFY(m.colour >= 0 && m.colour < bqs::shell::SecretMark::kColours);
-    }
-}
-
-void tst_secretprompt::channelDecodesAsk()
-{
-    FakeCore core;
-    SecretChannel *channel = pairedChannel(core, this);
-    QVERIFY(channel);
-    QSignalSpy prompts(channel, &SecretChannel::promptReceived);
-    core.send(31, proto::AskPrompt{ "/usr/bin/pinentry-bsecret", "", "gpg-agent", "/usr/bin/gpg", "gpg",
-                                    "process 1 (uid 1000) on h", proto::AskKind::Confirm, "T", "Warning", "P",
-                                    "Take it", "No" });
-    QTRY_COMPARE(prompts.size(), 1);
-    auto p = prompts.at(0).at(0).value<SecretChannel::Prompt>();
-    QCOMPARE(p.type, SecretChannel::kAskPrompt);
-    QCOMPARE(p.exe, QStringLiteral("/usr/bin/pinentry-bsecret"));
-    QVERIFY(p.requester.isEmpty());
-    QCOMPARE(p.requesterName, QStringLiteral("gpg-agent"));
-    QCOMPARE(p.starter, QStringLiteral("/usr/bin/gpg"));
-    QCOMPARE(p.reported, QStringLiteral("process 1 (uid 1000) on h"));
-    QCOMPARE(p.askKind, SecretChannel::kAskConfirm);
-    QCOMPARE(p.description, QStringLiteral("Warning"));
-    QCOMPARE(p.okLabel, QStringLiteral("Take it"));
-    channel->answerSecret(p, QByteArray()); // yes to a confirmation: no bytes
-    auto a = core.receive();
-    QVERIFY(a);
-    QCOMPARE(a->header.type, proto::kAskPrompt);
-    QVERIFY(!std::get<proto::UnlockAnswer>(a->answer).cancelled);
-    QVERIFY(std::get<proto::UnlockAnswer>(a->answer).pin.empty());
-
-    core.send(32, proto::AskPrompt{ "/x", "/y", "y", "", "", "", proto::AskKind::Secret, "", "d", "", "", "" });
-    QTRY_COMPARE(prompts.size(), 2);
-    p = prompts.at(1).at(0).value<SecretChannel::Prompt>();
-    channel->answerSecret(p, QByteArray(SecretChannel::kMaxAskAnswer + 1, 'x')); // too long: refused as a no
-    a = core.receive();
-    QVERIFY(a);
-    QVERIFY(std::get<proto::UnlockAnswer>(a->answer).cancelled);
+    p.show(askPrompt(proto::AskKind::Secret));
+    QVERIFY(!p.view.showsMark());
 }
 
 void tst_secretprompt::sshSignNamesProgramUserHost()
 {
-    SecretPromptView view;
-    view.setInputGuard(std::chrono::milliseconds(0));
-    view.setMark(bqs::shell::SecretMark{ 1, 2 });
-    view.showPrompt(sshPrompt(false, true));
-    const QString text = textOf(view);
+    Prompted p;
+    p.show(sshPrompt(false, true));
+    const QString text = p.text();
     QVERIFY2(text.contains(QStringLiteral(
                      "/usr/bin/ssh, started by /usr/bin/bash, wants to log in as “bogdan” to blade with the key ‘PIV AUTH’.")),
              qPrintable(text));
     QVERIFY(text.contains(QStringLiteral("Host key: SHA256:KiXIkranibh+mG8+jkJCstD4RM6Z2jiww1M2mHuI5qY")));
-    QVERIFY(view.showsMark()); // B.Secret's own prompt
     // A host B.Secret could not confirm is not named: the fingerprint is all there is.
-    view.showPrompt(sshPrompt(false, true, QString()));
-    QVERIFY(textOf(view).contains(QStringLiteral("to a host that known_hosts does not confirm, with the key")));
+    p.show(sshPrompt(false, true, {}));
+    QVERIFY(p.text().contains(QStringLiteral("to a host that known_hosts does not confirm, with the key")));
     // Not a requester the broker could identify: the name it gives itself, said so.
     auto anonymous = sshPrompt(false, false);
-    anonymous.starter.clear();
-    anonymous.starterName = QStringLiteral("<b>sh</b>");
-    view.showPrompt(anonymous);
-    QVERIFY(textOf(view).contains(QStringLiteral("a program that cannot be identified (it calls itself “<b>sh</b>”)")));
-    for (const QLabel *label : view.findChildren<QLabel *>())
-        QCOMPARE(label->textFormat(), Qt::PlainText);
+    anonymous.starter = {};
+    anonymous.starterName = "<b>sh</b>";
+    p.show(anonymous);
+    QVERIFY(p.text().contains(QStringLiteral("a program that cannot be identified (it calls itself “<b>sh</b>”)")));
 }
 
 void tst_secretprompt::sshSignPinAndChoices()
 {
-    SecretPromptView view;
-    view.setInputGuard(std::chrono::milliseconds(0));
-    QSignalSpy ssh(&view, &SecretPromptView::answeredSsh);
-    QSignalSpy consent(&view, &SecretPromptView::answeredConsent);
-
+    Prompted p;
     // The PIN kept, "until locked" offered: three buttons, the field hidden, Enter alone says no.
-    view.showPrompt(sshPrompt(false, true));
-    QCOMPARE(buttonTexts(view), QStringList({ QStringLiteral("Deny"), QStringLiteral("Allow once"),
-                                              QStringLiteral("Allow until locked") }));
-    QVERIFY(view.findChild<QLineEdit *>()->isHidden());
-    press(view, Qt::Key_Return);
-    QCOMPARE(ssh.size(), 1);
-    QCOMPARE(ssh.at(0).at(0).value<uint8_t>(), uint8_t(0));
-    QVERIFY(!ssh.at(0).at(1).value<std::optional<QByteArray>>());
-    view.showPrompt(sshPrompt(false, true));
-    press(view, Qt::Key_Tab);
-    press(view, Qt::Key_Tab);
-    press(view, Qt::Key_Return); // "Allow until locked"
-    QCOMPARE(ssh.size(), 2);
-    QCOMPARE(ssh.at(1).at(0).value<uint8_t>(), uint8_t(2));
-    QVERIFY(!ssh.at(1).at(1).value<std::optional<QByteArray>>());
+    p.show(sshPrompt(false, true));
+    QCOMPARE(buttonTexts(p.view),
+             QStringList(
+                     { QStringLiteral("Deny"), QStringLiteral("Allow once"), QStringLiteral("Allow until locked") }));
+    QVERIFY(p.view.findChild<QLineEdit *>()->isHidden());
+    p.key(Qt::Key_Return);
+    QCOMPARE(p.answer(), QStringLiteral("no "));
+    p.show(sshPrompt(false, true));
+    p.key(Qt::Key_Tab);
+    p.key(Qt::Key_Tab);
+    p.key(Qt::Key_Return); // "Allow until locked"
+    QCOMPARE(p.answer(), QStringLiteral("until lock "));
 
     // No vault unlocked: no "until locked"; the PIN asked, with the tries left.
-    view.showPrompt(sshPrompt(true, false));
-    QCOMPARE(buttonTexts(view), QStringList({ QStringLiteral("Deny"), QStringLiteral("Allow once") }));
-    QVERIFY(textOf(view).contains(QStringLiteral("4 tries left.")));
-    press(view, Qt::Key_Return); // an empty field: nothing
-    QCOMPARE(ssh.size(), 2);
-    type(view, QStringLiteral("12345"));
-    press(view, Qt::Key_Return); // too short for a card PIN: the prompt stays
-    QCOMPARE(ssh.size(), 2);
-    QVERIFY(textOf(view).contains(QStringLiteral("The card's PIN has 6 to 8 characters.")));
-    type(view, QStringLiteral("6"));
-    press(view, Qt::Key_Return); // the PIN typed and Enter: allow once
-    QCOMPARE(ssh.size(), 3);
-    QCOMPARE(ssh.at(2).at(0).value<uint8_t>(), uint8_t(1));
-    QCOMPARE(*ssh.at(2).at(1).value<std::optional<QByteArray>>(), QByteArray("123456"));
-    view.showPrompt(sshPrompt(true, false));
-    type(view, QStringLiteral("123456"));
-    press(view, Qt::Key_Escape); // a no carries no PIN
-    QCOMPARE(ssh.size(), 4);
-    QCOMPARE(ssh.at(3).at(0).value<uint8_t>(), uint8_t(0));
-    QVERIFY(!ssh.at(3).at(1).value<std::optional<QByteArray>>());
-    QCOMPARE(consent.size(), 0); // never answered as a plain consent: the core would wait for ever
+    p.show(sshPrompt(true, false));
+    QCOMPARE(buttonTexts(p.view), QStringList({ QStringLiteral("Deny"), QStringLiteral("Allow once") }));
+    QVERIFY(p.text().contains(QStringLiteral("4 tries left.")));
+    p.key(Qt::Key_Return); // an empty field: nothing
+    QCOMPARE(p.answer(), QStringLiteral("none"));
+    p.typed(QStringLiteral("12345"));
+    p.key(Qt::Key_Return); // too short for a card PIN: the prompt stays
+    QCOMPARE(p.answer(), QStringLiteral("none"));
+    QVERIFY(p.text().contains(QStringLiteral("The card's PIN has 6 to 8 characters.")));
+    p.typed(QStringLiteral("6"));
+    p.key(Qt::Key_Return); // the PIN typed and Enter: allow once
+    QCOMPARE(p.answer(), QStringLiteral("yes 123456"));
+    p.show(sshPrompt(true, false));
+    p.typed(QStringLiteral("123456"));
+    p.key(Qt::Key_Escape); // a no carries no PIN
+    QCOMPARE(p.answer(), QStringLiteral("no "));
 }
 
 // B.Secret's single sign-on: "Always for this program" only when the core offers it, as a fourth choice after
-// Deny; the confirmation to turn it on is B.Secret's own prompt (the mark) and starts on Cancel.
+// Deny; the confirmation to turn it on starts on Cancel.
 void tst_secretprompt::singleSignOnPrompts()
 {
-    SecretPromptView view;
-    view.setInputGuard({});
-    view.setMark(bqs::shell::SecretMark::random());
-    QSignalSpy consent(&view, &SecretPromptView::answeredConsent);
-    SecretChannel::Prompt p = prompt(SecretChannel::kConsentPrompt);
-    p.exe = QStringLiteral("/usr/bin/balsa");
-    p.label = QStringLiteral("mail");
-    view.showPrompt(p);
-    QCOMPARE(view.findChildren<QPushButton *>().size(), 3);
-    p.always = true;
-    view.showPrompt(p);
-    const QList<QPushButton *> buttons = view.findChildren<QPushButton *>();
-    QCOMPARE(buttons.size(), 4);
-    QVERIFY(std::ranges::any_of(buttons, [](const QPushButton *b) { return b->text() == QStringLiteral("Always for this program"); }));
-    press(view, Qt::Key_Return); // starts on Deny
-    QCOMPARE(consent.takeLast().at(0).value<uint8_t>(), uint8_t(0));
-    view.showPrompt(p);
+    Prompted p;
+    p.show(proto::ConsentPrompt{ "/usr/bin/balsa", "mail", 4, false });
+    QCOMPARE(p.view.findChildren<QPushButton *>().size(), 3);
+    const proto::ConsentPrompt always{ "/usr/bin/balsa", "mail", 4, true };
+    p.show(always);
+    QCOMPARE(buttonTexts(p.view).size(), 4);
+    QCOMPARE(buttonTexts(p.view).last(), QStringLiteral("Always for this program"));
+    p.key(Qt::Key_Return); // starts on Deny
+    QCOMPARE(p.answer(), QStringLiteral("no"));
+    p.show(always);
     for (int i = 0; i < 3; ++i)
-        press(view, Qt::Key_Tab);
-    press(view, Qt::Key_Return);
-    QCOMPARE(consent.takeLast().at(0).value<uint8_t>(), SecretChannel::kConsentAlways);
-    QVERIFY(view.showsMark());
+        p.key(Qt::Key_Tab);
+    p.key(Qt::Key_Return);
+    QCOMPARE(p.answer(), QStringLiteral("always"));
 
-    SecretChannel::Prompt on = prompt(SecretChannel::kConfirmSsoPrompt);
-    on.exe = QStringLiteral("/usr/bin/bsecret");
-    view.showPrompt(on);
-    QVERIFY(textOf(view).contains(QStringLiteral("/usr/bin/bsecret")));
-    QVERIFY(textOf(view).contains(QStringLiteral("single sign-on")));
-    QVERIFY(view.showsMark());
-    QCOMPARE(view.findChildren<QPushButton *>().size(), 2);
-    press(view, Qt::Key_Return); // Enter alone: Cancel
-    QCOMPARE(consent.takeLast().at(0).value<uint8_t>(), uint8_t(0));
-    view.showPrompt(on);
-    press(view, Qt::Key_Tab);
-    press(view, Qt::Key_Return);
-    QCOMPARE(consent.takeLast().at(0).value<uint8_t>(), uint8_t(1));
+    const proto::ConfirmSsoPrompt on{ "/usr/bin/bsecret" };
+    p.show(on);
+    QVERIFY(p.text().contains(QStringLiteral("/usr/bin/bsecret")));
+    QVERIFY(p.text().contains(QStringLiteral("single sign-on")));
+    QCOMPARE(p.view.findChildren<QPushButton *>().size(), 2);
+    p.key(Qt::Key_Return); // Enter alone: Cancel
+    QCOMPARE(p.answer(), QStringLiteral("no"));
+    p.show(on);
+    p.key(Qt::Key_Tab);
+    p.key(Qt::Key_Return);
+    QCOMPARE(p.answer(), QStringLiteral("yes"));
 }
 
-// The core asks which program B.QS started for a pidfd inode: answered at once from the lookup, no prompt; a
-// Consent's "always" travels both ways, and is never sent where it was not offered.
-void tst_secretprompt::channelSingleSignOn()
-{
-    FakeCore core;
-    SecretChannel *channel = pairedChannel(core, this);
-    QVERIFY(channel);
-    channel->setLaunchLookup([](quint64 inode) { return inode == 0x5150 ? QStringLiteral("/usr/bin/balsa") : QString(); });
-    QSignalSpy prompts(channel, &SecretChannel::promptReceived);
-
-    core.send(50, proto::LaunchQuery{ 0x5150 });
-    auto a = core.receive();
-    QVERIFY(a);
-    QCOMPARE(a->header.type, proto::kLaunchQuery);
-    QCOMPARE(a->header.id, 50u);
-    QVERIFY(!a->status);
-    QCOMPARE(std::string(std::get<proto::LaunchAnswer>(a->answer).program), std::string("/usr/bin/balsa"));
-    core.send(51, proto::LaunchQuery{ 1 });
-    a = core.receive();
-    QVERIFY(a);
-    QVERIFY(std::get<proto::LaunchAnswer>(a->answer).program.empty());
-    QCOMPARE(prompts.size(), 0);
-
-    core.send(52, proto::ConsentPrompt{ "/usr/bin/balsa", "mail", 4, true });
-    QTRY_COMPARE(prompts.size(), 1);
-    auto p = prompts.at(0).at(0).value<SecretChannel::Prompt>();
-    QVERIFY(p.always);
-    channel->answerConsent(p, SecretChannel::kConsentAlways);
-    a = core.receive();
-    QVERIFY(a);
-    QCOMPARE(std::get<proto::Consent>(a->answer), proto::Consent::AllowAlways);
-
-    core.send(53, proto::ConsentPrompt{ "/usr/bin/balsa", "mail", 4, false });
-    QTRY_COMPARE(prompts.size(), 2);
-    p = prompts.at(1).at(0).value<SecretChannel::Prompt>();
-    QVERIFY(!p.always);
-    channel->answerConsent(p, SecretChannel::kConsentAlways); // not offered: sent as a no
-    a = core.receive();
-    QVERIFY(a);
-    QCOMPARE(std::get<proto::Consent>(a->answer), proto::Consent::Deny);
-
-    core.send(54, proto::ConfirmSsoPrompt{ "/usr/bin/bsecret" });
-    QTRY_COMPARE(prompts.size(), 3);
-    p = prompts.at(2).at(0).value<SecretChannel::Prompt>();
-    QCOMPARE(p.type, SecretChannel::kConfirmSsoPrompt);
-    QCOMPARE(p.exe, QStringLiteral("/usr/bin/bsecret"));
-    channel->answerConsent(p, 1);
-    a = core.receive();
-    QVERIFY(a);
-    QCOMPARE(std::get<proto::Consent>(a->answer), proto::Consent::AllowOnce);
-}
-
-// The B.Secret manager's access (handoff 10): B.Secret's own prompt, with the mark; Enter alone denies; the channel
-// decodes it and sends the yes back as a Consent.
+// The B.Secret manager's access (handoff 10): Enter alone denies.
 void tst_secretprompt::managerAccessPrompt()
 {
-    SecretPromptView view;
-    view.setInputGuard({});
-    view.setMark(bqs::shell::SecretMark::random());
-    QSignalSpy consent(&view, &SecretPromptView::answeredConsent);
-    SecretChannel::Prompt p = prompt(SecretChannel::kManagerAccessPrompt);
-    p.exe = QStringLiteral("/usr/bin/bsecret-manager");
-    view.showPrompt(p);
-    QVERIFY(textOf(view).contains(QStringLiteral("/usr/bin/bsecret-manager")));
-    QVERIFY(textOf(view).contains(QStringLiteral("every program's secrets")));
-    QVERIFY(view.showsMark());
-    QCOMPARE(view.findChildren<QPushButton *>().size(), 2);
-    press(view, Qt::Key_Return); // Enter alone: Deny
-    QCOMPARE(consent.takeLast().at(0).value<uint8_t>(), uint8_t(0));
-    view.showPrompt(p);
-    press(view, Qt::Key_Tab);
-    press(view, Qt::Key_Return);
-    QCOMPARE(consent.takeLast().at(0).value<uint8_t>(), uint8_t(1));
-
-    FakeCore core;
-    SecretChannel *channel = pairedChannel(core, this);
-    QVERIFY(channel);
-    QSignalSpy prompts(channel, &SecretChannel::promptReceived);
-    core.send(60, proto::ManagerAccessPrompt{ "/usr/bin/bsecret-manager" });
-    QTRY_COMPARE(prompts.size(), 1);
-    const auto received = prompts.at(0).at(0).value<SecretChannel::Prompt>();
-    QCOMPARE(received.type, SecretChannel::kManagerAccessPrompt);
-    QCOMPARE(received.exe, QStringLiteral("/usr/bin/bsecret-manager"));
-    channel->answerConsent(received, SecretChannel::kConsentAlways); // never offered here: a no
-    auto a = core.receive();
-    QVERIFY(a);
-    QCOMPARE(std::get<proto::Consent>(a->answer), proto::Consent::Deny);
-    core.send(61, proto::ManagerAccessPrompt{ "/usr/bin/bsecret-manager" });
-    QTRY_COMPARE(prompts.size(), 2);
-    channel->answerConsent(prompts.at(1).at(0).value<SecretChannel::Prompt>(), 1);
-    a = core.receive();
-    QVERIFY(a);
-    QCOMPARE(a->header.id, 61u);
-    QCOMPARE(std::get<proto::Consent>(a->answer), proto::Consent::AllowOnce);
+    Prompted p;
+    const proto::ManagerAccessPrompt access{ "/usr/bin/bsecret-manager" };
+    p.show(access);
+    QVERIFY(p.text().contains(QStringLiteral("/usr/bin/bsecret-manager")));
+    QVERIFY(p.text().contains(QStringLiteral("every program's secrets")));
+    QCOMPARE(p.view.findChildren<QPushButton *>().size(), 2);
+    p.key(Qt::Key_Return);
+    QCOMPARE(p.answer(), QStringLiteral("no"));
+    p.show(access);
+    p.key(Qt::Key_Tab);
+    p.key(Qt::Key_Return);
+    QCOMPARE(p.answer(), QStringLiteral("yes"));
 }
 
 void tst_secretprompt::custodyPrompts()
 {
-    SecretPromptView view;
-    view.setInputGuard({});
-    view.setMark(bqs::shell::SecretMark::random());
-    QSignalSpy consent(&view, &SecretPromptView::answeredConsent);
-    QSignalSpy secret(&view, &SecretPromptView::answeredSecret);
-
+    using enum proto::CustodyChange;
+    Prompted p;
     // ConfirmCustody: the custodies after the change, the removed one, and what a new master key asks for.
-    SecretChannel::Prompt p = prompt(SecretChannel::kConfirmCustodyPrompt);
-    p.exe = QStringLiteral("/usr/bin/bsecret-manager");
-    p.rotate = true;
-    p.items = { { SecretChannel::kCustodyCard, QStringLiteral("work") },
-                { SecretChannel::kCustodyRecovery, QString() },
-                { SecretChannel::kCustodyPassphrase, QString() } };
-    p.changes = { SecretChannel::kCustodyKept, SecretChannel::kCustodyKept, SecretChannel::kCustodyRemoved };
-    view.showPrompt(p);
-    QString text = textOf(view);
+    proto::ConfirmCustodyPrompt change{ "/usr/bin/bsecret-manager",
+                                        true,
+                                        { { Kept, 2, "work" }, { Kept, 5, "" }, { Removed, 4, "" } } };
+    p.show(change);
+    const QString text = p.text();
     QVERIFY(text.contains(QStringLiteral("/usr/bin/bsecret-manager")));
     QVERIFY(text.contains(QStringLiteral("the smart card “work”")));
     QVERIFY(text.contains(QStringLiteral("No longer: a passphrase.")));
     QVERIFY(text.contains(QStringLiteral("new master key")));
     QVERIFY(text.contains(QStringLiteral("your recovery key, typed again, or a new one")));
     QVERIFY(!text.contains(QStringLiteral("TPM PIN")));
-    QVERIFY(view.showsMark());
-    press(view, Qt::Key_Return); // Enter alone: Cancel
-    QCOMPARE(consent.takeLast().at(0).value<uint8_t>(), uint8_t(0));
-    view.showPrompt(p);
-    press(view, Qt::Key_Tab);
-    press(view, Qt::Key_Return);
-    QCOMPARE(consent.takeLast().at(0).value<uint8_t>(), uint8_t(1));
+    p.key(Qt::Key_Return); // Enter alone: Cancel
+    QCOMPARE(p.answer(), QStringLiteral("no"));
+    p.show(change);
+    p.key(Qt::Key_Tab);
+    p.key(Qt::Key_Return);
+    QCOMPARE(p.answer(), QStringLiteral("yes"));
     // An addition only: no new master key, nothing about it.
-    p.rotate = false;
-    p.changes = { SecretChannel::kCustodyKept, SecretChannel::kCustodyKept, SecretChannel::kCustodyAdded };
-    view.showPrompt(p);
-    QVERIFY(textOf(view).contains(QStringLiteral("a passphrase (new)")));
-    QVERIFY(!textOf(view).contains(QStringLiteral("master key")));
+    change.rotate = false;
+    change.lines.back().change = Added;
+    p.show(change);
+    QVERIFY(p.text().contains(QStringLiteral("a passphrase (new)")));
+    QVERIFY(!p.text().contains(QStringLiteral("master key")));
 
     // RecoveryChoice: the key typed and Enter keeps it; "New key" answers empty; Escape cancels; again says so.
-    SecretChannel::Prompt r = prompt(SecretChannel::kRecoveryChoicePrompt);
-    view.showPrompt(r);
-    QVERIFY(view.showsMark());
-    QVERIFY(!textOf(view).contains(QStringLiteral("not your recovery key")));
-    press(view, Qt::Key_Return); // nothing typed: nothing happens
-    QCOMPARE(secret.size(), 0);
-    type(view, QStringLiteral("abcd-efgh"));
-    press(view, Qt::Key_Return);
-    QCOMPARE(secret.size(), 1);
-    QCOMPARE(secret.takeLast().at(0).value<std::optional<QByteArray>>(), std::optional(QByteArray("abcd-efgh")));
-    r.again = true;
-    view.showPrompt(r);
-    QVERIFY(textOf(view).contains(QStringLiteral("That is not your recovery key.")));
-    const auto buttons = view.findChildren<QPushButton *>();
-    QPushButton *fresh =
-            *std::ranges::find_if(buttons, [](QPushButton *b) { return b->text() == QStringLiteral("New key"); });
-    fresh->click();
-    QCOMPARE(secret.takeLast().at(0).value<std::optional<QByteArray>>(), std::optional(QByteArray()));
-    view.showPrompt(r);
-    press(view, Qt::Key_Escape);
-    QCOMPARE(secret.takeLast().at(0).value<std::optional<QByteArray>>(), std::nullopt);
-
-    // The channel: both decoded from B.Secret's codec; "a new key" goes back as an empty secret, a key as itself.
-    FakeCore core;
-    SecretChannel *channel = pairedChannel(core, this);
-    QVERIFY(channel);
-    QSignalSpy prompts(channel, &SecretChannel::promptReceived);
-    core.send(70,
-              proto::ConfirmCustodyPrompt{
-                      "/usr/bin/bsecret-manager",
-                      true,
-                      { { proto::CustodyChange::Kept, 2, "work" }, { proto::CustodyChange::Removed, 4, {} } } });
-    QTRY_COMPARE(prompts.size(), 1);
-    const auto confirm = prompts.at(0).at(0).value<SecretChannel::Prompt>();
-    QCOMPARE(confirm.type, SecretChannel::kConfirmCustodyPrompt);
-    QVERIFY(confirm.rotate);
-    QCOMPARE(confirm.items.size(), 2);
-    QCOMPARE(confirm.items.at(0).second, QStringLiteral("work"));
-    QCOMPARE(confirm.changes, (QList<uint8_t>{ SecretChannel::kCustodyKept, SecretChannel::kCustodyRemoved }));
-    channel->answerConsent(confirm, 1);
-    auto a = core.receive();
-    QVERIFY(a);
-    QCOMPARE(std::get<proto::Consent>(a->answer), proto::Consent::AllowOnce);
-
-    core.send(71, proto::RecoveryChoicePrompt{ true });
-    QTRY_COMPARE(prompts.size(), 2);
-    const auto choice = prompts.at(1).at(0).value<SecretChannel::Prompt>();
-    QCOMPARE(choice.type, SecretChannel::kRecoveryChoicePrompt);
-    QVERIFY(choice.again);
-    channel->answerSecret(choice, QByteArray());
-    a = core.receive();
-    QVERIFY(a);
-    QVERIFY(!std::get<proto::UnlockAnswer>(a->answer).cancelled);
-    QVERIFY(std::get<proto::UnlockAnswer>(a->answer).pin.empty());
-    core.send(72, proto::RecoveryChoicePrompt{ false });
-    QTRY_COMPARE(prompts.size(), 3);
-    channel->answerSecret(prompts.at(2).at(0).value<SecretChannel::Prompt>(), QByteArray("ABCD-EFGH"));
-    a = core.receive();
-    QVERIFY(a);
-    const auto typed = std::get<proto::UnlockAnswer>(a->answer).pin;
-    QCOMPARE(QByteArray(reinterpret_cast<const char *>(typed.data()), qsizetype(typed.size())),
-             QByteArray("ABCD-EFGH"));
-    // An Unlock still never goes back empty: cancelled instead.
-    core.send(73, proto::UnlockPrompt{ 5, {}, -1 });
-    QTRY_COMPARE(prompts.size(), 4);
-    channel->answerSecret(prompts.at(3).at(0).value<SecretChannel::Prompt>(), QByteArray());
-    a = core.receive();
-    QVERIFY(a);
-    QVERIFY(std::get<proto::UnlockAnswer>(a->answer).cancelled);
+    p.show(proto::RecoveryChoicePrompt{ false });
+    QVERIFY(!p.text().contains(QStringLiteral("not your recovery key")));
+    p.key(Qt::Key_Return); // nothing typed: nothing happens
+    QCOMPARE(p.answer(), QStringLiteral("none"));
+    p.typed(QStringLiteral("abcd-efgh"));
+    p.key(Qt::Key_Return);
+    QCOMPARE(p.answer(), QStringLiteral("yes abcd-efgh"));
+    p.show(proto::RecoveryChoicePrompt{ true });
+    QVERIFY(p.text().contains(QStringLiteral("That is not your recovery key.")));
+    p.view.findChildren<QPushButton *>().at(int(buttonTexts(p.view).indexOf(QStringLiteral("New key"))))->click();
+    QCOMPARE(p.answer(), QStringLiteral("yes "));
+    p.show(proto::RecoveryChoicePrompt{ true });
+    p.key(Qt::Key_Escape);
+    QCOMPARE(p.answer(), QStringLiteral("no"));
 }
 
 void tst_secretprompt::cardSecretPrompt()
 {
-    SecretPromptView view;
-    view.setInputGuard({});
-    view.setMark(bqs::shell::SecretMark::random());
-    QSignalSpy secret(&view, &SecretPromptView::answeredSecret);
-    const auto last = [&] { return secret.takeLast().at(0).value<std::optional<QByteArray>>(); };
-
+    using enum proto::CardAction;
+    using What = proto::CardSecret;
+    Prompted p;
     // The current PIN: the operation named, the tries shown; Enter alone, or a PIN of the wrong length, sends nothing.
-    SecretChannel::Prompt p = prompt(SecretChannel::kCardSecretPrompt);
-    p.exe = QStringLiteral("/usr/bin/bsecret-manager");
-    p.cardAction = SecretChannel::kCardChangePin;
-    p.cardWhat = SecretChannel::kCardPin;
-    p.tries = 5;
-    view.showPrompt(p);
-    QString text = textOf(view);
+    proto::CardSecretPrompt card{ "/usr/bin/bsecret-manager", ChangePin, What::Pin, 5 };
+    p.show(card);
+    QString text = p.text();
     QVERIFY(text.contains(QStringLiteral("Change your card's PIN")));
     QVERIFY(text.contains(QStringLiteral("/usr/bin/bsecret-manager asks to change your smart card's PIN.")));
     QVERIFY(text.contains(QStringLiteral("Type its current PIN. 5 tries left.")));
-    QVERIFY(view.showsMark());
-    press(view, Qt::Key_Return);
-    QCOMPARE(secret.size(), 0);
-    type(view, QStringLiteral("12345"));
-    press(view, Qt::Key_Return);
-    QCOMPARE(secret.size(), 0);
-    QVERIFY(textOf(view).contains(QStringLiteral("It has 6 to 8 characters.")));
-    type(view, QStringLiteral("123456"));
-    press(view, Qt::Key_Return);
-    QCOMPARE(last(), std::optional(QByteArray("123456")));
-    view.showPrompt(p);
-    press(view, Qt::Key_Escape);
-    QCOMPARE(last(), std::nullopt);
-    p.tries = 1;
-    view.showPrompt(p);
-    QVERIFY(textOf(view).contains(QStringLiteral("One try is left before the card locks.")));
+    p.key(Qt::Key_Return);
+    p.typed(QStringLiteral("12345"));
+    p.key(Qt::Key_Return);
+    QCOMPARE(p.answer(), QStringLiteral("none"));
+    QVERIFY(p.text().contains(QStringLiteral("It has 6 to 8 characters.")));
+    p.typed(QStringLiteral("123456"));
+    p.key(Qt::Key_Return);
+    QCOMPARE(p.answer(), QStringLiteral("yes 123456"));
+    p.show(card);
+    p.key(Qt::Key_Escape);
+    QCOMPARE(p.answer(), QStringLiteral("no"));
+    card.tries = 1;
+    p.show(card);
+    QVERIFY(p.text().contains(QStringLiteral("One try is left before the card locks.")));
 
     // The new PIN: asked twice, digits only; Enter in the first field moves to the second.
-    p.cardWhat = SecretChannel::kCardNewPin;
-    p.tries = -1;
-    view.showPrompt(p);
-    QVERIFY(textOf(view).contains(QStringLiteral("Choose the new PIN: 6 to 8 digits.")));
-    type(view, QStringLiteral("2468135"));
-    press(view, Qt::Key_Return);
-    type(view, QStringLiteral("2468136"));
-    press(view, Qt::Key_Return);
-    QCOMPARE(secret.size(), 0);
-    QVERIFY(textOf(view).contains(QStringLiteral("The two entries differ.")));
-    view.showPrompt(p);
-    type(view, QStringLiteral("abcdef"));
-    press(view, Qt::Key_Return);
-    type(view, QStringLiteral("abcdef"));
-    press(view, Qt::Key_Return);
-    QCOMPARE(secret.size(), 0);
-    QVERIFY(textOf(view).contains(QStringLiteral("Use 6 to 8 digits.")));
-    type(view, QStringLiteral("24681357"));
-    press(view, Qt::Key_Return);
-    type(view, QStringLiteral("24681357"));
-    press(view, Qt::Key_Return);
-    QCOMPARE(last(), std::optional(QByteArray("24681357")));
+    card.what = What::NewPin;
+    card.tries = -1;
+    p.show(card);
+    QVERIFY(p.text().contains(QStringLiteral("Choose the new PIN: 6 to 8 digits.")));
+    p.typed(QStringLiteral("2468135"));
+    p.key(Qt::Key_Return);
+    p.typed(QStringLiteral("2468136"));
+    p.key(Qt::Key_Return);
+    QCOMPARE(p.answer(), QStringLiteral("none"));
+    QVERIFY(p.text().contains(QStringLiteral("The two entries differ.")));
+    p.show(card);
+    p.typed(QStringLiteral("abcdef"));
+    p.key(Qt::Key_Return);
+    p.typed(QStringLiteral("abcdef"));
+    p.key(Qt::Key_Return);
+    QCOMPARE(p.answer(), QStringLiteral("none"));
+    QVERIFY(p.text().contains(QStringLiteral("Use 6 to 8 digits.")));
+    p.typed(QStringLiteral("24681357")); // both fields were emptied, the first has the focus
+    p.key(Qt::Key_Return);
+    p.typed(QStringLiteral("24681357"));
+    p.key(Qt::Key_Return);
+    QCOMPARE(p.answer(), QStringLiteral("yes 24681357"));
 
     // Unblock: the PUK with its tries (the last one's warning), then the new PIN under "Unblock".
-    p.cardAction = SecretChannel::kCardUnblockPin;
-    p.cardWhat = SecretChannel::kCardPuk;
-    p.tries = 1;
-    view.showPrompt(p);
-    text = textOf(view);
+    p.show(proto::CardSecretPrompt{ "/usr/bin/bsecret-manager", UnblockPin, What::Puk, 1 });
+    text = p.text();
     QVERIFY(text.contains(QStringLiteral("unblock your smart card's PIN with its PUK")));
     QVERIFY(text.contains(QStringLiteral("after a wrong one the card's keys can only be erased")));
-    const auto buttons = [&] {
-        QStringList names;
-        for (const QPushButton *b : view.findChildren<QPushButton *>())
-            names.append(b->text());
-        return names;
-    };
-    QVERIFY(buttons().contains(QStringLiteral("Next")));
-    p.cardWhat = SecretChannel::kCardNewPin;
-    view.showPrompt(p);
-    QVERIFY(buttons().contains(QStringLiteral("Unblock")));
+    QVERIFY(buttonTexts(p.view).contains(QStringLiteral("Next")));
+    p.show(proto::CardSecretPrompt{ "/usr/bin/bsecret-manager", UnblockPin, What::NewPin });
+    QVERIFY(buttonTexts(p.view).contains(QStringLiteral("Unblock")));
 
     // The management key for a new key in slot 84: its length by the card's algorithm, hexadecimal only.
-    p.cardAction = SecretChannel::kCardGenerate;
-    p.cardWhat = SecretChannel::kCardManagementKey;
-    p.slot = 0x84;
-    p.keyAlg = 0x03;
-    view.showPrompt(p);
-    text = textOf(view);
+    p.show(proto::CardSecretPrompt{ "/usr/bin/bsecret-manager", Generate, What::ManagementKey, -1, 0x84, 0x03 });
+    text = p.text();
     QVERIFY(text.contains(QStringLiteral("generate a new P-384 key in your smart card's slot 84")));
     QVERIFY(text.contains(QStringLiteral("48 hexadecimal digits (3DES)")));
-    QVERIFY(buttons().contains(QStringLiteral("Generate")));
-    QVERIFY(view.showsMark());
-    type(view, QStringLiteral("0102030405060708"));
-    press(view, Qt::Key_Return);
-    QCOMPARE(secret.size(), 0);
-    QVERIFY(textOf(view).contains(QStringLiteral("Type 48 hexadecimal digits")));
+    QVERIFY(buttonTexts(p.view).contains(QStringLiteral("Generate")));
+    p.typed(QStringLiteral("0102030405060708"));
+    p.key(Qt::Key_Return);
+    QVERIFY(p.text().contains(QStringLiteral("Type 48 hexadecimal digits")));
     const QString factory = QStringLiteral("010203040506070801020304050607080102030405060708");
-    type(view, QString(factory).replace(0, 1, QStringLiteral("g")));
-    press(view, Qt::Key_Return);
-    QCOMPARE(secret.size(), 0);
-    type(view, factory);
-    press(view, Qt::Key_Return);
-    QCOMPARE(last(), std::optional(factory.toUtf8()));
-    p.keyAlg = 0x0C;
-    view.showPrompt(p);
-    QVERIFY(textOf(view).contains(QStringLiteral("64 hexadecimal digits (AES-256)")));
-
-    // The channel: decoded from B.Secret's codec; the value goes back as typed, a cancel as cancelled.
-    FakeCore core;
-    SecretChannel *channel = pairedChannel(core, this);
-    QVERIFY(channel);
-    QSignalSpy prompts(channel, &SecretChannel::promptReceived);
-    core.send(80,
-              proto::CardSecretPrompt{ "/usr/bin/bsecret-manager", proto::CardAction::Generate,
-                                       proto::CardSecret::ManagementKey, -1, 0x84, 0x03 });
-    QTRY_COMPARE(prompts.size(), 1);
-    const auto got = prompts.at(0).at(0).value<SecretChannel::Prompt>();
-    QCOMPARE(got.type, SecretChannel::kCardSecretPrompt);
-    QCOMPARE(got.exe, QStringLiteral("/usr/bin/bsecret-manager"));
-    QCOMPARE(got.cardAction, SecretChannel::kCardGenerate);
-    QCOMPARE(got.cardWhat, SecretChannel::kCardManagementKey);
-    QCOMPARE(got.slot, uint8_t(0x84));
-    QCOMPARE(got.keyAlg, uint8_t(0x03));
-    QVERIFY(SecretChannel::takesSecret(got.type));
-    channel->answerSecret(got, factory.toUtf8());
-    auto a = core.receive();
-    QVERIFY(a);
-    const auto typed = std::get<proto::UnlockAnswer>(a->answer).pin;
-    QCOMPARE(QByteArray(reinterpret_cast<const char *>(typed.data()), qsizetype(typed.size())), factory.toUtf8());
-    core.send(81,
-              proto::CardSecretPrompt{ "/usr/bin/bsecret-manager", proto::CardAction::ChangePuk, proto::CardSecret::Puk,
-                                       3, 0, 0 });
-    QTRY_COMPARE(prompts.size(), 2);
-    const auto puk = prompts.at(1).at(0).value<SecretChannel::Prompt>();
-    QCOMPARE(puk.tries, 3);
-    QCOMPARE(puk.cardWhat, SecretChannel::kCardPuk);
-    channel->answerSecret(puk, std::nullopt);
-    a = core.receive();
-    QVERIFY(a);
-    QVERIFY(std::get<proto::UnlockAnswer>(a->answer).cancelled);
-}
-
-void tst_secretprompt::channelDecodesSshSign()
-{
-    FakeCore core;
-    SecretChannel *channel = pairedChannel(core, this);
-    QVERIFY(channel);
-    QSignalSpy prompts(channel, &SecretChannel::promptReceived);
-    core.send(41, proto::SshSignPrompt{ "/usr/bin/ssh", "/usr/bin/bash", "bash", "bogdan", "[127.0.0.1]:2222",
-                                        "SHA256:abc", "PIV AUTH", true, 3, true });
-    QTRY_COMPARE(prompts.size(), 1);
-    auto p = prompts.at(0).at(0).value<SecretChannel::Prompt>();
-    QCOMPARE(p.type, SecretChannel::kSshSignPrompt);
-    QCOMPARE(p.exe, QStringLiteral("/usr/bin/ssh"));
-    QCOMPARE(p.starterName, QStringLiteral("bash"));
-    QCOMPARE(p.user, QStringLiteral("bogdan"));
-    QCOMPARE(p.host, QStringLiteral("[127.0.0.1]:2222"));
-    QCOMPARE(p.fingerprint, QStringLiteral("SHA256:abc"));
-    QCOMPARE(p.keyLabel, QStringLiteral("PIV AUTH"));
-    QVERIFY(p.askPin);
-    QCOMPARE(p.tries, 3);
-    QVERIFY(p.untilLock);
-    channel->answerConsent(p, 1); // the wrong answer type: nothing sent
-    QVERIFY(!core.receive());
-    channel->answerSsh(p, 2, QByteArray("123456"));
-    auto a = core.receive();
-    QVERIFY(a);
-    QCOMPARE(a->header.type, proto::kSshSignPrompt);
-    QCOMPARE(std::get<proto::SshAnswer>(a->answer).consent, proto::Consent::AllowUntilLock);
-    QCOMPARE(bsecret::text(std::get<proto::SshAnswer>(a->answer).pin), std::string("123456"));
-
-    core.send(42, proto::SshSignPrompt{ "/usr/bin/ssh", "", "", "u", "", "SHA256:x", "PIV AUTH", false, -1, false });
-    QTRY_COMPARE(prompts.size(), 2);
-    p = prompts.at(1).at(0).value<SecretChannel::Prompt>();
-    channel->answerSsh(p, 0, QByteArray("123456")); // a no: the PIN is dropped, not sent
-    a = core.receive();
-    QVERIFY(a);
-    QCOMPARE(std::get<proto::SshAnswer>(a->answer).consent, proto::Consent::Deny);
-    QVERIFY(std::get<proto::SshAnswer>(a->answer).pin.empty());
-
-    QProcessEnvironment session;
-    session.insert(QStringLiteral("BSECRET_SSH_AGENT"), QStringLiteral("1"));
-    session.insert(QStringLiteral("SSH_AUTH_SOCK"), QStringLiteral("/x"));
-    session.insert(QStringLiteral("LD_PRELOAD"), QStringLiteral("/evil.so"));
-    const QProcessEnvironment coreEnv = SecretChannel::coreEnvironment(session);
-    QCOMPARE(coreEnv.value(QStringLiteral("BSECRET_SSH_AGENT")), QStringLiteral("1"));
-    QVERIFY(!coreEnv.contains(QStringLiteral("SSH_AUTH_SOCK")));
-    QVERIFY(!coreEnv.contains(QStringLiteral("LD_PRELOAD")));
+    p.typed(QString(factory).replace(0, 1, QStringLiteral("g")));
+    p.key(Qt::Key_Return);
+    QCOMPARE(p.answer(), QStringLiteral("none"));
+    p.typed(factory);
+    p.key(Qt::Key_Return);
+    QCOMPARE(p.answer(), QStringLiteral("yes ") + factory);
+    p.show(proto::CardSecretPrompt{ "/usr/bin/bsecret-manager", Generate, What::ManagementKey, -1, 0x84, 0x0C });
+    QVERIFY(p.text().contains(QStringLiteral("64 hexadecimal digits (AES-256)")));
 }
 
 void tst_secretprompt::sessionSshEnvironment()
@@ -1098,7 +789,7 @@ void tst_secretprompt::shellHidesMarkForScreenshot()
     shell.setOutputGeometry(QRect(0, 0, 800, 600));
     QVERIFY(!shell.secretMarkApplet()); // no B.Secret yet: no mark
     FakeCore core;
-    SecretChannel *channel = pairedChannel(core, nullptr);
+    Channel *channel = pairedChannel(core, nullptr);
     QVERIFY(channel);
     shell.attachSecretChannel(channel);
     auto *mark = shell.secretMarkApplet();
@@ -1110,47 +801,10 @@ void tst_secretprompt::shellHidesMarkForScreenshot()
     QVERIFY(!mark->isMarkHidden());
 }
 
-void tst_secretprompt::coreGetsOnlyItsChannel()
-{
-    // A stand-in for bsecret-core that lists its descriptors: B.QS's own (here: one left open on purpose,
-    // without close-on-exec) must not reach it; fd 3 must be the channel, a socket.
-    QTemporaryDir home;
-    const QString script = home.filePath(QStringLiteral("fake-core"));
-    QFile file(script);
-    QVERIFY(file.open(QIODevice::WriteOnly));
-    // env is written whole before it appears (the test waits for it to exist, then reads it).
-    file.write("#!/bin/sh\nls -l /proc/self/fd > \"$HOME/fds\"\nenv > \"$HOME/env.tmp\"\n"
-               "mv \"$HOME/env.tmp\" \"$HOME/env\"\nexit 0\n");
-    file.close();
-    QVERIFY(file.setPermissions(QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner));
-    const int leaked = ::open("/dev/null", O_RDONLY); // no O_CLOEXEC
-    QVERIFY(leaked > 3);
-
-    QProcessEnvironment environment;
-    environment.insert(QStringLiteral("HOME"), home.path());
-    environment.insert(QStringLiteral("LD_PRELOAD"), QStringLiteral("/nonexistent.so"));
-    environment.insert(QStringLiteral("LC_ALL"), QStringLiteral("C"));
-    SecretChannel channel(script, environment);
-    channel.start();
-    QTRY_VERIFY(QFile::exists(home.filePath(QStringLiteral("env"))));
-    ::close(leaked);
-
-    QFile fds(home.filePath(QStringLiteral("fds")));
-    QVERIFY(fds.open(QIODevice::ReadOnly));
-    const QString listing = QString::fromUtf8(fds.readAll());
-    QVERIFY2(listing.contains(QRegularExpression(QStringLiteral(" 3 -> socket:"))), qPrintable(listing));
-    QVERIFY2(!listing.contains(QRegularExpression(QStringLiteral(" %1 -> ").arg(leaked))), qPrintable(listing));
-    QFile env(home.filePath(QStringLiteral("env")));
-    QVERIFY(env.open(QIODevice::ReadOnly));
-    const QString environmentSeen = QString::fromUtf8(env.readAll());
-    QVERIFY(!environmentSeen.contains(QStringLiteral("LD_PRELOAD")));
-    QVERIFY(environmentSeen.contains(QStringLiteral("LC_ALL=C")));
-}
-
 void tst_secretprompt::realCoreEndToEnd()
 {
-    // The real bsecret-core started by SecretChannel, the real bsecret client asking it to enrol,
-    // and the prompts answered here as B.QS's view would. Software custodies only: never the
+    // The real bsecret-core started by B.Secret's library, the real bsecret client asking it to enrol,
+    // and the prompts answered in B.QS's view. Software custodies only: never the
     // machine's card or TPM.
     QTemporaryDir root;
     QVERIFY(QDir(root.path()).mkpath(QStringLiteral("run")));
@@ -1160,17 +814,33 @@ void tst_secretprompt::realCoreEndToEnd()
     environment.insert(QStringLiteral("XDG_RUNTIME_DIR"), root.filePath(QStringLiteral("run")));
     environment.insert(QStringLiteral("XDG_DATA_HOME"), root.filePath(QStringLiteral("data")));
 
-    SecretChannel channel(QStringLiteral(BQS_TEST_BSECRET_CORE), environment);
+    // The core's audit lines to stderr, not to the journal of whoever runs this; the channel would drop the variable.
+    const QString wrapper = root.filePath(QStringLiteral("core"));
+    QFile script(wrapper);
+    QVERIFY(script.open(QIODevice::WriteOnly));
+    script.write("#!/bin/sh\nBSECRET_AUDIT=stderr exec " BQS_TEST_BSECRET_CORE "\n");
+    script.close();
+    QVERIFY(script.setPermissions(QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner));
+
+    Channel channel(wrapper, environment);
+    SecretPromptView view;
+    view.setInputGuard({});
     QString recoveryKey;
     QList<uint16_t> seen;
-    connect(&channel, &SecretChannel::promptReceived, this, [&](const SecretChannel::Prompt &p) {
+    connect(&view, &SecretPromptView::answered, &channel, &Channel::answer);
+    connect(&channel, &Channel::prompted, this, [&](const session::Prompt &p) {
         seen.append(p.type);
-        if (p.type == SecretChannel::kShowSecretPrompt)
-            recoveryKey = p.text;
-        if (SecretChannel::takesSecret(p.type))
-            channel.answerSecret(p, QByteArray("a long passphrase"));
-        else
-            channel.answerConsent(p, 1);
+        if (!p.secret.isEmpty())
+            recoveryKey = p.secret;
+        view.showPrompt(p);
+        for (qsizetype i = 0; i < p.fields.size(); ++i) {
+            type(view, QStringLiteral("a long passphrase"));
+            press(view, Qt::Key_Return);
+        }
+        if (p.fields.isEmpty()) {
+            press(view, Qt::Key_Tab);
+            press(view, Qt::Key_Return);
+        }
     });
     channel.start();
     const QString socket = root.filePath(QStringLiteral("run/bsecret/socket"));
@@ -1194,9 +864,7 @@ void tst_secretprompt::realCoreEndToEnd()
     auto [status, out] =
             client({ QStringLiteral("enrol"), QStringLiteral("--recovery"), QStringLiteral("--passphrase") });
     QCOMPARE(status, 0);
-    QCOMPARE(seen,
-             (QList<uint16_t>{ SecretChannel::kConfirmEnrolPrompt, SecretChannel::kShowSecretPrompt,
-                               SecretChannel::kNewSecretPrompt }));
+    QCOMPARE(seen, (QList<uint16_t>{ proto::kConfirmEnrolPrompt, proto::kShowSecretPrompt, proto::kNewSecretPrompt }));
     QCOMPARE(recoveryKey.size(), 32);
     QTRY_VERIFY(!channel.isLocked());
     std::tie(status, out) = client({ QStringLiteral("status") });
@@ -1206,7 +874,7 @@ void tst_secretprompt::realCoreEndToEnd()
     seen.clear();
     std::tie(status, out) = client({ QStringLiteral("sso"), QStringLiteral("on") });
     QCOMPARE(status, 0);
-    QCOMPARE(seen, QList<uint16_t>{ SecretChannel::kConfirmSsoPrompt });
+    QCOMPARE(seen, QList<uint16_t>{ proto::kConfirmSsoPrompt });
     std::tie(status, out) = client({ QStringLiteral("status") });
     QVERIFY(out.endsWith("single sign-on: on\n"));
     std::tie(status, out) = client({ QStringLiteral("sso"), QStringLiteral("off") });

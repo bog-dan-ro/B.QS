@@ -39,7 +39,7 @@ Build-Depends: debhelper-compat (= 13),
                libxcb-xfixes0-dev,
                libpolkit-qt6-1-dev,
                libpulse-dev,
-               bsecret-dev (>= 0.3.0),
+               bsecret-dev (>= 0.4.0),
 Standards-Version: 4.7.2
 Rules-Requires-Root: no
 Homepage: https://bog-dan.go.ro/
@@ -50,10 +50,9 @@ Architecture: any
 Depends: ${shlibs:Depends}, ${misc:Depends},
          breeze-icon-theme,
          seatd
-# bsecret: B.QS draws its prompts with the codec of bsecret-dev, linked in
-# statically, so the two must speak the same prompt protocol. A bsecret that
-# changes it needs a Breaks on the older bqs.
-Recommends: bsecret (>= 0.3.0),
+# bsecret: B.QS draws its prompts through libbsecret-session1, which comes with
+# the core that asks them. A new prompt needs no new bqs.
+Recommends: bsecret (>= 0.4.0),
             polkitd,
             lxqt-qtplugin,
             xwayland,

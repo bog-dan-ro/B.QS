@@ -1,3 +1,20 @@
+bqs (0.2.22-1) unstable; urgency=medium
+
+  * Keep what a GTK 3 application copies on the clipboard: text copied in
+    NetSurf or Firefox can be pasted elsewhere.
+  * Share the clipboard between X11 and Wayland applications.
+  * Paste what is marked with a middle click, between X11 and Wayland
+    applications too.
+  * Drag and drop between applications, X11 ones included, with Shift to
+    move, Control to copy and Escape to cancel. A panel torn out of a Qt
+    window stays where it is dropped.
+  * Draw whatever prompt B.Secret asks, through its library
+    (libbsecret-session1) instead of a copy of its protocol: a new prompt
+    no longer needs a new B.QS.
+  * Build against bsecret-dev 0.4.0.
+
+ -- BogDan Vatra <bogdan@kde.org>  Wed, 23 Dec 2026 13:52:12 +0200
+
 bqs (0.2.21-1) unstable; urgency=medium
 
   * Send keys to every wl_keyboard the focused client has: typing in

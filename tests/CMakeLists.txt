@@ -69,9 +69,21 @@ endif()
 # This integration test opens real OpenGL windows. Run it explicitly inside a
 # graphical session; the ordinary headless CTest suite remains usable over SSH.
 pkg_check_modules(WaylandClient REQUIRED IMPORTED_TARGET wayland-client)
+pkg_get_variable(WAYLAND_PROTOCOLS_DIR wayland-protocols pkgdatadir)
+pkg_get_variable(WAYLAND_SCANNER wayland-scanner wayland_scanner)
+# The header alone: the marshalling code is the compositor's own copy.
+set(PRIMARY_SELECTION_HEADER "${CMAKE_CURRENT_BINARY_DIR}/primary-selection-client-protocol.h")
+add_custom_command(OUTPUT "${PRIMARY_SELECTION_HEADER}"
+    COMMAND "${WAYLAND_SCANNER}" client-header
+        "${WAYLAND_PROTOCOLS_DIR}/unstable/primary-selection/primary-selection-unstable-v1.xml"
+        "${PRIMARY_SELECTION_HEADER}"
+    VERBATIM
+)
 qt_add_executable(tst_multidisplay
     tst_multidisplay.cpp
+    "${PRIMARY_SELECTION_HEADER}"
 )
+target_include_directories(tst_multidisplay PRIVATE "${CMAKE_CURRENT_BINARY_DIR}")
 target_compile_definitions(tst_multidisplay PRIVATE QT_STATICPLUGIN)
 target_link_libraries(tst_multidisplay
     PRIVATE

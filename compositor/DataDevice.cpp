@@ -3,7 +3,6 @@
 #include "compositor/Subsurface.hpp"
 
 #include <QWaylandCompositor>
-#include <QWaylandSeat>
 #include <QWaylandSurface>
 
 #include <unistd.h>
@@ -114,66 +113,25 @@ private:
 };
 
 DataDevice::DataDevice(QWaylandCompositor *compositor)
-    : m_compositor(compositor), m_seat(compositor->defaultSeat())
+    : Selection(compositor->defaultSeat()), m_compositor(compositor)
 {
     removeQtDataDeviceManager(compositor);
     m_manager = std::make_unique<Manager>(this);
-    connect(m_seat, &QWaylandSeat::keyboardFocusChanged, this, &DataDevice::publishSelection);
 }
 
-DataDevice::~DataDevice()
-{
-    if (m_selection)
-        disconnect(m_selection, nullptr, this, nullptr);
-}
+DataDevice::~DataDevice() = default;
 
 void DataDevice::addClientDevice(wl_client *client, uint32_t id, int version)
 {
     Resource *resource = add(client, id, version);
     // It missed the focus change that would have told it.
-    if (m_seat->keyboardFocus() && m_seat->keyboardFocus()->waylandClient() == client)
+    if (hasKeyboard(client))
         sendSelection(resource);
 }
 
-SelectionSource *DataDevice::selection() const
+void DataDevice::sendSelection(wl_client *client)
 {
-    return m_selection;
-}
-
-/*!
- * Put \a source on the clipboard, or nothing.
- *
- * For one copy GTK 3 sets the selection twice, with the same source. That is no
- * change: cancelling the source it replaces, as QtWayland does, would cancel
- * this very one, GTK would destroy it, and the copy would be lost.
- */
-void DataDevice::setSelection(SelectionSource *source)
-{
-    if (source == m_selection)
-        return;
-
-    if (SelectionSource *previous = std::exchange(m_selection, source)) {
-        disconnect(previous, nullptr, this, nullptr);
-        previous->cancel();
-    }
-    if (source) {
-        connect(source, &QObject::destroyed, this, [this] {
-            m_selection = nullptr;
-            publishSelection();
-            emit selectionChanged();
-        });
-    }
-    publishSelection();
-    emit selectionChanged();
-}
-
-//! The client with the keyboard is the only one that gets to see the clipboard.
-void DataDevice::publishSelection()
-{
-    const QWaylandSurface *focus = m_seat->keyboardFocus();
-    if (!focus)
-        return;
-    const auto resources = resourceMap().values(focus->waylandClient());
+    const auto resources = resourceMap().values(client);
     for (Resource *resource : resources)
         sendSelection(resource);
 }
@@ -181,7 +139,7 @@ void DataDevice::publishSelection()
 void DataDevice::sendSelection(Resource *resource)
 {
     // Without a selection too: the client may still have the offer of an old one.
-    auto *offer = m_selection ? new Offer(m_selection, this, resource) : nullptr;
+    auto *offer = selection() ? new Offer(selection(), this, resource) : nullptr;
     send_selection(resource->handle, offer ? offer->resource()->handle : nullptr);
 }
 

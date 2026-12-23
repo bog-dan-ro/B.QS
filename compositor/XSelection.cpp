@@ -1,6 +1,6 @@
-#include "compositor/XClipboard.hpp"
+#include "compositor/XSelection.hpp"
 
-#include "compositor/DataDevice.hpp"
+#include "compositor/Selection.hpp"
 
 #include <QDebug>
 #include <QSocketNotifier>
@@ -22,7 +22,7 @@ namespace bqs {
 namespace {
 
 constexpr const char *kAtomNames[] = {
-    "CLIPBOARD", "TARGETS", "TIMESTAMP", "INCR", "UTF8_STRING", "TEXT", "_BQS_CLIPBOARD",
+    "TARGETS", "TIMESTAMP", "INCR", "UTF8_STRING", "TEXT", "_BQS_SELECTION",
 };
 
 //! Data larger than this goes in pieces of this size.
@@ -124,8 +124,8 @@ QString textType(const SelectionSource *source)
 
 } // namespace
 
-//! What an X11 client has copied, by the MIME types Wayland clients ask for.
-class XClipboard::Source final : public SelectionSource
+//! What an X11 client has selected, by the MIME types Wayland clients ask for.
+class XSelection::Source final : public SelectionSource
 {
 public:
     struct Type {
@@ -133,8 +133,8 @@ public:
         xcb_atom_t target;
     };
 
-    Source(XClipboard *clipboard, const QList<Type> &types)
-        : SelectionSource(clipboard), m_clipboard(clipboard), m_types(types)
+    Source(XSelection *selection, const QList<Type> &types)
+        : SelectionSource(selection), m_selection(selection), m_types(types)
     {
     }
 
@@ -150,7 +150,7 @@ public:
     {
         for (const Type &type : m_types) {
             if (type.mimeType == mimeType) {
-                m_clipboard->fetch(type.target, fd);
+                m_selection->fetch(type.target, fd);
                 return;
             }
         }
@@ -160,12 +160,12 @@ public:
     void cancel() override { deleteLater(); }
 
 private:
-    XClipboard *m_clipboard;
+    XSelection *m_selection;
     QList<Type> m_types;
 };
 
 //! Data on its way from an X11 client, to a window made for it.
-struct XClipboard::Incoming final : QObject
+struct XSelection::Incoming final : QObject
 {
     using QObject::QObject;
 
@@ -177,7 +177,7 @@ struct XClipboard::Incoming final : QObject
 };
 
 //! An X11 client's request, and the data on its way from a Wayland client.
-struct XClipboard::Outgoing final : QObject
+struct XSelection::Outgoing final : QObject
 {
     using QObject::QObject;
     ~Outgoing() override
@@ -199,18 +199,19 @@ struct XClipboard::Outgoing final : QObject
     QTimer stalled;
 };
 
-XClipboard::XClipboard(xcb_connection_t *connection, xcb_screen_t *screen, DataDevice *dataDevice,
+XSelection::XSelection(xcb_connection_t *connection, xcb_screen_t *screen, const QByteArray &name, Selection *shared,
                        std::function<bool()> x11HasKeyboard, QObject *parent)
-    : QObject(parent), m_connection(connection), m_screen(screen), m_dataDevice(dataDevice),
+    : QObject(parent), m_connection(connection), m_screen(screen), m_shared(shared),
       m_x11HasKeyboard(std::move(x11HasKeyboard))
 {
     static_assert(std::size(kAtomNames) == AtomCount);
+    m_name = intern(name);
     for (int index = 0; index < AtomCount; ++index)
         m_atoms[index] = intern(kAtomNames[index]);
 
     const xcb_query_extension_reply_t *xfixes = xcb_get_extension_data(connection, &xcb_xfixes_id);
     if (!xfixes || !xfixes->present) {
-        qWarning() << "Xwayland has no XFIXES; X11 and Wayland applications will not share the clipboard";
+        qWarning() << "Xwayland has no XFIXES; X11 and Wayland applications will not share" << name;
         return;
     }
     // The server refuses every other XFIXES request before this one.
@@ -221,41 +222,44 @@ XClipboard::XClipboard(xcb_connection_t *connection, xcb_screen_t *screen, DataD
     m_window = xcb_generate_id(connection);
     xcb_create_window(connection, XCB_COPY_FROM_PARENT, m_window, screen->root, 0, 0, 1, 1, 0,
                       XCB_WINDOW_CLASS_INPUT_OUTPUT, screen->root_visual, 0, nullptr);
-    xcb_xfixes_select_selection_input(connection, m_window, m_atoms[Clipboard],
+    xcb_xfixes_select_selection_input(connection, m_window, m_name,
                                       XCB_XFIXES_SELECTION_EVENT_MASK_SET_SELECTION_OWNER
                                               | XCB_XFIXES_SELECTION_EVENT_MASK_SELECTION_WINDOW_DESTROY
                                               | XCB_XFIXES_SELECTION_EVENT_MASK_SELECTION_CLIENT_CLOSE);
 
-    connect(dataDevice, &DataDevice::selectionChanged, this, &XClipboard::ownSelection);
+    connect(shared, &Selection::selectionChanged, this, &XSelection::ownSelection);
     ownSelection();
 }
 
-XClipboard::~XClipboard()
+XSelection::~XSelection()
 {
     const auto incoming = m_incoming.values();
     for (Incoming *transfer : incoming)
         finish(transfer, false);
 }
 
-xcb_atom_t XClipboard::intern(const QByteArray &name)
+xcb_atom_t XSelection::intern(const QByteArray &name)
 {
     Reply<xcb_intern_atom_reply_t> reply(xcb_intern_atom_reply(
             m_connection, xcb_intern_atom(m_connection, 0, quint16(name.size()), name.constData()), nullptr));
     return reply ? reply->atom : xcb_atom_t(XCB_ATOM_NONE);
 }
 
-void XClipboard::handleEvent(const xcb_generic_event_t *event)
+void XSelection::handleEvent(const xcb_generic_event_t *event)
 {
-    if (!m_window || !m_dataDevice)
+    if (!m_window || !m_shared)
         return;
 
     const quint8 type = event->response_type & 0x7F;
     if (type == m_xfixesEvent + XCB_XFIXES_SELECTION_NOTIFY) {
         const auto *change = reinterpret_cast<const xcb_xfixes_selection_notify_event_t *>(event);
-        if (change->selection == m_atoms[Clipboard])
+        if (change->selection == m_name)
             handleOwnerChange(change->owner, change->selection_timestamp);
     } else if (type == XCB_SELECTION_REQUEST) {
-        handleRequest(reinterpret_cast<const xcb_selection_request_event_t *>(event));
+        // B.QS shares more than one selection, each with a window of its own.
+        const auto *request = reinterpret_cast<const xcb_selection_request_event_t *>(event);
+        if (request->owner == m_window)
+            handleRequest(request);
     } else if (type == XCB_SELECTION_NOTIFY) {
         const auto *notify = reinterpret_cast<const xcb_selection_notify_event_t *>(event);
         if (Incoming *transfer = m_incoming.value(notify->requestor)) {
@@ -285,20 +289,20 @@ void XClipboard::handleEvent(const xcb_generic_event_t *event)
 // Wayland to X11
 
 //! X11 clients paste what the owner of the selection has, so be it, or nobody.
-void XClipboard::ownSelection()
+void XSelection::ownSelection()
 {
-    SelectionSource *selection = m_dataDevice->selection();
+    SelectionSource *selection = m_shared->selection();
     if (selection && selection == m_source)
         return;
     ++m_ownerChange;
     if (selection)
-        xcb_set_selection_owner(m_connection, m_window, m_atoms[Clipboard], XCB_CURRENT_TIME);
+        xcb_set_selection_owner(m_connection, m_window, m_name, XCB_CURRENT_TIME);
     else if (m_ownedSince != XCB_CURRENT_TIME)
-        xcb_set_selection_owner(m_connection, XCB_WINDOW_NONE, m_atoms[Clipboard], m_ownedSince);
+        xcb_set_selection_owner(m_connection, XCB_WINDOW_NONE, m_name, m_ownedSince);
     xcb_flush(m_connection);
 }
 
-void XClipboard::notify(const Outgoing *transfer, xcb_atom_t property)
+void XSelection::notify(const Outgoing *transfer, xcb_atom_t property)
 {
     xcb_selection_notify_event_t event = {};
     event.response_type = XCB_SELECTION_NOTIFY;
@@ -312,7 +316,7 @@ void XClipboard::notify(const Outgoing *transfer, xcb_atom_t property)
     xcb_flush(m_connection);
 }
 
-void XClipboard::handleRequest(const xcb_selection_request_event_t *event)
+void XSelection::handleRequest(const xcb_selection_request_event_t *event)
 {
     auto *transfer = new Outgoing(this);
     m_outgoing.append(transfer);
@@ -331,11 +335,11 @@ void XClipboard::handleRequest(const xcb_selection_request_event_t *event)
 /*!
  * Answer a request, or start to: \a transfer has a pipe then. False refuses.
  */
-bool XClipboard::answer(Outgoing *transfer)
+bool XSelection::answer(Outgoing *transfer)
 {
     const xcb_selection_request_event_t &request = transfer->request;
-    SelectionSource *selection = m_dataDevice->selection();
-    if (request.selection != m_atoms[Clipboard] || !selection || selection == m_source || !m_x11HasKeyboard()
+    SelectionSource *selection = m_shared->selection();
+    if (!selection || selection == m_source || !m_x11HasKeyboard()
         || m_incoming.contains(request.requestor)) {
         return false;
     }
@@ -413,7 +417,7 @@ bool XClipboard::answer(Outgoing *transfer)
 }
 
 //! All of the data is here: hand it over, or announce that it comes in pieces.
-void XClipboard::deliver(Outgoing *transfer)
+void XSelection::deliver(Outgoing *transfer)
 {
     const xcb_selection_request_event_t &request = transfer->request;
     if (transfer->type == XCB_ATOM_STRING)
@@ -437,7 +441,7 @@ void XClipboard::deliver(Outgoing *transfer)
     notify(transfer, request.property);
 }
 
-void XClipboard::sendNextPiece(Outgoing *transfer)
+void XSelection::sendNextPiece(Outgoing *transfer)
 {
     // The last one is empty, and says so.
     const qsizetype size = std::min(kPieceSize, transfer->data.size() - transfer->sent);
@@ -450,7 +454,7 @@ void XClipboard::sendNextPiece(Outgoing *transfer)
         remove(transfer);
 }
 
-void XClipboard::remove(Outgoing *transfer)
+void XSelection::remove(Outgoing *transfer)
 {
     m_outgoing.removeOne(transfer);
     if (transfer->notifier)
@@ -462,7 +466,7 @@ void XClipboard::remove(Outgoing *transfer)
 
 // X11 to Wayland
 
-void XClipboard::handleOwnerChange(xcb_window_t owner, xcb_timestamp_t time)
+void XSelection::handleOwnerChange(xcb_window_t owner, xcb_timestamp_t time)
 {
     // An owner that was asked for its targets no longer matters, even if this
     // is B.QS itself: the question may have ended up here.
@@ -472,18 +476,18 @@ void XClipboard::handleOwnerChange(xcb_window_t owner, xcb_timestamp_t time)
         return;
     if (owner == XCB_WINDOW_NONE) {
         // The X11 client has gone, or it gave the selection up.
-        if (m_source && m_dataDevice->selection() == m_source)
-            m_dataDevice->setSelection(nullptr);
+        if (m_source && m_shared->selection() == m_source)
+            m_shared->setSelection(nullptr);
         return;
     }
     request(m_atoms[Targets], [this, change](const QByteArray *targets) {
-        if (targets && m_dataDevice && change == m_ownerChange)
+        if (targets && m_shared && change == m_ownerChange)
             offerTargets(*targets);
     });
 }
 
 //! \a targets is what an X11 client can convert its selection to, as atoms.
-void XClipboard::offerTargets(const QByteArray &targets)
+void XSelection::offerTargets(const QByteArray &targets)
 {
     const auto *atoms = reinterpret_cast<const xcb_atom_t *>(targets.constData());
     const qsizetype count = targets.size() / qsizetype(sizeof(xcb_atom_t));
@@ -515,14 +519,14 @@ void XClipboard::offerTargets(const QByteArray &targets)
 
     Source *source = types.isEmpty() ? nullptr : new Source(this, types);
     m_source = source;
-    m_dataDevice->setSelection(source);
+    m_shared->setSelection(source);
 }
 
 /*!
  * Ask the X11 owner of the selection for it as \a target. \a received gets the
  * data, or nullptr if there is none.
  */
-void XClipboard::request(xcb_atom_t target, Received received)
+void XSelection::request(xcb_atom_t target, Received received)
 {
     auto *transfer = new Incoming(this);
     transfer->received = std::move(received);
@@ -532,7 +536,7 @@ void XClipboard::request(xcb_atom_t target, Received received)
     const quint32 events = XCB_EVENT_MASK_PROPERTY_CHANGE;
     xcb_create_window(m_connection, XCB_COPY_FROM_PARENT, transfer->window, m_screen->root, 0, 0, 1, 1, 0,
                       XCB_WINDOW_CLASS_INPUT_OUTPUT, m_screen->root_visual, XCB_CW_EVENT_MASK, &events);
-    xcb_convert_selection(m_connection, transfer->window, m_atoms[Clipboard], target, m_atoms[Transfer],
+    xcb_convert_selection(m_connection, transfer->window, m_name, target, m_atoms[Transfer],
                           XCB_CURRENT_TIME);
     xcb_flush(m_connection);
 
@@ -541,7 +545,7 @@ void XClipboard::request(xcb_atom_t target, Received received)
     transfer->stalled.start();
 }
 
-void XClipboard::readProperty(Incoming *transfer)
+void XSelection::readProperty(Incoming *transfer)
 {
     // Deleting it asks the owner for the next piece, if there are any.
     Reply<xcb_get_property_reply_t> reply(xcb_get_property_reply(
@@ -566,7 +570,7 @@ void XClipboard::readProperty(Incoming *transfer)
         finish(transfer, true);
 }
 
-void XClipboard::finish(Incoming *transfer, bool complete)
+void XSelection::finish(Incoming *transfer, bool complete)
 {
     m_incoming.remove(transfer->window);
     transfer->stalled.stop();
@@ -576,7 +580,7 @@ void XClipboard::finish(Incoming *transfer, bool complete)
     transfer->deleteLater();
 }
 
-void XClipboard::fetch(xcb_atom_t target, int fd)
+void XSelection::fetch(xcb_atom_t target, int fd)
 {
     request(target, [this, target, fd](const QByteArray *data) {
         if (!data) {

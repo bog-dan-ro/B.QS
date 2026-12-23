@@ -10,29 +10,30 @@
 
 namespace bqs {
 
-class DataDevice;
+class Selection;
 class SelectionSource;
 
 /*!
- * One clipboard for X11 and Wayland applications.
+ * A selection that X11 and Wayland applications share: the clipboard, which is
+ * CLIPBOARD to X11, or what a middle click pastes, which is PRIMARY.
  *
- * What a Wayland client copies is offered to X11 by owning the CLIPBOARD
- * selection, and what an X11 client copies becomes a SelectionSource of the
- * DataDevice. Data is only fetched when somebody pastes. Large data goes in
- * pieces, ICCCM's INCR.
+ * What a Wayland client selects is offered to X11 by owning the X11 selection,
+ * and what an X11 client selects becomes a source of the Wayland one. Data is
+ * only fetched when somebody pastes. Large data goes in pieces, ICCCM's INCR.
  *
- * Wayland shows the clipboard to the client with the keyboard and to nobody
+ * Wayland shows a selection to the client with the keyboard and to nobody
  * else. X11 has no such rule, so B.QS keeps it: requests are answered only
  * while an X11 window has the keyboard.
  */
-class XClipboard final : public QObject
+class XSelection final : public QObject
 {
     Q_OBJECT
 
 public:
-    XClipboard(xcb_connection_t *connection, xcb_screen_t *screen, DataDevice *dataDevice,
+    //! \a shared is known to X11 as \a name.
+    XSelection(xcb_connection_t *connection, xcb_screen_t *screen, const QByteArray &name, Selection *shared,
                std::function<bool()> x11HasKeyboard, QObject *parent = nullptr);
-    ~XClipboard() override;
+    ~XSelection() override;
 
     //! Every event of the connection; those of others are left alone.
     void handleEvent(const xcb_generic_event_t *event);
@@ -43,7 +44,7 @@ private:
     struct Outgoing;
     using Received = std::function<void(const QByteArray *data)>;
 
-    enum Atom { Clipboard, Targets, Timestamp, Incr, Utf8String, Text, Transfer, AtomCount };
+    enum Atom { Targets, Timestamp, Incr, Utf8String, Text, Transfer, AtomCount };
 
     xcb_atom_t intern(const QByteArray &name);
     void notify(const Outgoing *transfer, xcb_atom_t property);
@@ -66,8 +67,9 @@ private:
 
     xcb_connection_t *m_connection = nullptr;
     xcb_screen_t *m_screen = nullptr;
-    QPointer<DataDevice> m_dataDevice;
+    QPointer<Selection> m_shared;
     std::function<bool()> m_x11HasKeyboard;
+    xcb_atom_t m_name = XCB_ATOM_NONE;
     xcb_atom_t m_atoms[AtomCount] = {};
     quint8 m_xfixesEvent = 0;
     //! Owns the selection for Wayland clients.

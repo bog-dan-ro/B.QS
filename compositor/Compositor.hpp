@@ -34,6 +34,7 @@ class Gl13Renderer;
 class FractionalScaleManager;
 class LinuxDmabuf;
 class PointerConstraints;
+class PrimarySelection;
 class DataDevice;
 class SeatKeyboard;
 class SurfaceView;
@@ -228,6 +229,7 @@ private:
     LinuxDmabuf *m_linuxDmabuf = nullptr;
     std::unique_ptr<PointerConstraints> m_pointerConstraints;
     std::unique_ptr<DataDevice> m_dataDevice;
+    std::unique_ptr<PrimarySelection> m_primarySelection;
     XdgToplevelDragManager *m_xdgToplevelDragManager = nullptr;
     QPointer<QWaylandXdgToplevel> m_dragToplevel;
     QPoint m_dragOffset;

@@ -8,6 +8,7 @@
 #include "compositor/XdgToplevelDrag.hpp"
 #include "compositor/LinuxDmabuf.hpp"
 #include "compositor/PointerConstraints.hpp"
+#include "compositor/PrimarySelection.hpp"
 #include "compositor/SeatKeyboard.hpp"
 #include "compositor/SurfaceView.hpp"
 #include "compositor/Subsurface.hpp"
@@ -252,6 +253,7 @@ void Compositor::initialize()
     m_pointerConstraints = std::make_unique<PointerConstraints>(this);
 
     m_dataDevice = std::make_unique<DataDevice>(this);
+    m_primarySelection = std::make_unique<PrimarySelection>(this);
 
     /*
      * QWaylandXdgPopupPrivate accepts xdg_popup.grab but its handler is still
@@ -1437,7 +1439,8 @@ void Compositor::startXWayland()
 
     m_xwaylandServer = new platform::XWaylandServer(this, this);
     connect(m_xwaylandServer, &platform::XWaylandServer::ready, this, [this] {
-        m_xwaylandManager = new XWaylandManager(this, m_windowManager, m_dataDevice.get(), m_xwaylandServer, this);
+        m_xwaylandManager = new XWaylandManager(this, m_windowManager, m_dataDevice.get(), m_primarySelection.get(),
+                                                m_xwaylandServer, this);
         if (!m_xwaylandManager->start()) {
             delete m_xwaylandManager;
             m_xwaylandManager = nullptr;

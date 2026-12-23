@@ -13,9 +13,9 @@ class QWaylandSurface;
 
 namespace bqs {
 
-class DataDevice;
+class Selection;
 class SurfaceView;
-class XClipboard;
+class XSelection;
 
 namespace platform {
 class XWaylandServer;
@@ -96,8 +96,8 @@ class XWaylandManager : public QObject
     Q_OBJECT
 
 public:
-    XWaylandManager(QWaylandCompositor *compositor, wm::WindowManager *windowManager, DataDevice *dataDevice,
-                    platform::XWaylandServer *server, QObject *parent = nullptr);
+    XWaylandManager(QWaylandCompositor *compositor, wm::WindowManager *windowManager, Selection *clipboard,
+                    Selection *primarySelection, platform::XWaylandServer *server, QObject *parent = nullptr);
     ~XWaylandManager() override;
 
     bool start();
@@ -204,9 +204,10 @@ private:
 
     QWaylandCompositor *m_compositor = nullptr;
     wm::WindowManager *m_windowManager = nullptr;
-    DataDevice *m_dataDevice = nullptr;
+    Selection *m_clipboard = nullptr;
+    Selection *m_primarySelection = nullptr;
     platform::XWaylandServer *m_server = nullptr;
-    XClipboard *m_clipboard = nullptr;
+    QList<XSelection *> m_selections;
 
     xcb_connection_t *m_connection = nullptr;
     xcb_screen_t *m_screen = nullptr;

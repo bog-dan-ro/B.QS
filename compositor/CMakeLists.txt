@@ -36,10 +36,14 @@ qt_add_library(bqs_compositor STATIC
     LinuxDmabuf.hpp
     PointerConstraints.cpp
     PointerConstraints.hpp
+    PrimarySelection.cpp
+    PrimarySelection.hpp
     SeatKeyboard.cpp
     SeatKeyboard.hpp
-    XClipboard.cpp
-    XClipboard.hpp
+    Selection.cpp
+    Selection.hpp
+    XSelection.cpp
+    XSelection.hpp
     XWaylandManager.cpp
     XWaylandManager.hpp
     XdgShellSurface.cpp
@@ -55,6 +59,7 @@ qt_generate_wayland_protocol_server_sources(bqs_compositor
         "${WAYLAND_PROTOCOLS_DIR}/stable/linux-dmabuf/linux-dmabuf-v1.xml"
         "${WAYLAND_PROTOCOLS_DIR}/unstable/pointer-constraints/pointer-constraints-unstable-v1.xml"
         "${WAYLAND_PROTOCOLS_DIR}/unstable/relative-pointer/relative-pointer-unstable-v1.xml"
+        "${WAYLAND_PROTOCOLS_DIR}/unstable/primary-selection/primary-selection-unstable-v1.xml"
         "${WAYLAND_PROTOCOLS_DIR}/staging/xdg-toplevel-drag/xdg-toplevel-drag-v1.xml"
         "${WAYLAND_PROTOCOLS_DIR}/stable/xdg-shell/xdg-shell.xml"
         "${WAYLAND_PROTOCOLS_DIR}/staging/fractional-scale/fractional-scale-v1.xml"

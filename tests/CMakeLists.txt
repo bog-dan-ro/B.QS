@@ -72,7 +72,8 @@ pkg_check_modules(WaylandClient REQUIRED IMPORTED_TARGET wayland-client)
 pkg_get_variable(WAYLAND_PROTOCOLS_DIR wayland-protocols pkgdatadir)
 pkg_get_variable(WAYLAND_SCANNER wayland-scanner wayland_scanner)
 # The headers alone: the marshalling code is the compositor's own copy.
-foreach(protocol IN ITEMS unstable/primary-selection/primary-selection-unstable-v1 stable/xdg-shell/xdg-shell)
+foreach(protocol IN ITEMS unstable/primary-selection/primary-selection-unstable-v1 stable/xdg-shell/xdg-shell
+        stable/viewporter/viewporter)
     get_filename_component(header "${protocol}" NAME)
     string(REPLACE "-unstable-v1" "" header "${CMAKE_CURRENT_BINARY_DIR}/${header}-client-protocol.h")
     add_custom_command(OUTPUT "${header}"
@@ -81,9 +82,16 @@ foreach(protocol IN ITEMS unstable/primary-selection/primary-selection-unstable-
     )
     list(APPEND CLIENT_PROTOCOL_HEADERS "${header}")
 endforeach()
+# Except for viewporter, which the compositor leaves to QtWayland.
+set(VIEWPORTER_CODE "${CMAKE_CURRENT_BINARY_DIR}/viewporter-protocol.c")
+add_custom_command(OUTPUT "${VIEWPORTER_CODE}"
+    COMMAND "${WAYLAND_SCANNER}" private-code "${WAYLAND_PROTOCOLS_DIR}/stable/viewporter/viewporter.xml" "${VIEWPORTER_CODE}"
+    VERBATIM
+)
 qt_add_executable(tst_multidisplay
     tst_multidisplay.cpp
     ${CLIENT_PROTOCOL_HEADERS}
+    "${VIEWPORTER_CODE}"
 )
 target_include_directories(tst_multidisplay PRIVATE "${CMAKE_CURRENT_BINARY_DIR}")
 target_compile_definitions(tst_multidisplay PRIVATE QT_STATICPLUGIN)

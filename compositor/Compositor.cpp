@@ -631,10 +631,9 @@ bool Compositor::renderFrame(Gl13Renderer *renderer, const QString &id, bool all
             const QRectF sample(source.topLeft() * scale, source.size() * scale);
             const bool advanced = view->advance();
             const bool opaque = view->isOpaque();
-            const QRegion opaqueRegion = view->isViewportScaled()
-                    ? QRegion()
-                    : (opaque ? QRegion(QRect(QPoint(0, 0), surface->destinationSize()))
-                              : view->declaredOpaqueRegion());
+            const QRegion opaqueRegion = opaque
+                    ? QRegion(QRect(QPoint(0, 0), surface->destinationSize()))
+                    : (view->unscaledSource().isEmpty() ? QRegion() : view->declaredOpaqueRegion());
             placements.insert(view->id(), {rect, visible, sample, opaqueRegion, order, aboveRoot, opaque});
             const auto previous = m_subsurfacePlacements.find(view->id());
             if (previous == m_subsurfacePlacements.end()) {
@@ -647,13 +646,8 @@ bool Compositor::renderFrame(Gl13Renderer *renderer, const QString &id, bool all
                     sceneDamage |= QRegion(previous->visible) | visible;
                 m_subsurfacePlacements.erase(previous);
             }
-            if (advanced) {
-                const QRegion damage = view->currentDamage();
-                if (damage.isEmpty() || view->isViewportScaled())
-                    sceneDamage |= visible;
-                else
-                    sceneDamage |= damage.translated(rect.topLeft()) & visible;
-            }
+            if (advanced)
+                sceneDamage |= view->currentSurfaceDamage().translated(rect.topLeft()) & visible;
         }
         trees.insert(root, std::move(tree));
     };
@@ -895,17 +889,39 @@ bool Compositor::renderFrame(Gl13Renderer *renderer, const QString &id, bool all
             renderer->drawSurface(root, root->surfaceRect(), root->surface()->sourceGeometry());
             return;
         }
-        for (SurfaceView *view : tree.value()) {
+        // A client that builds its window out of opaque tiles puts them above a
+        // root surface of the same size: draw only what they leave exposed.
+        const auto &views = tree.value();
+        QList<QRect> exposed(views.size());
+        QRegion covered;
+        for (qsizetype i = views.size() - 1; i >= 0; --i) {
+            const auto placement = m_subsurfacePlacements.constFind(views.at(i)->id());
+            const bool placed = views.at(i) != root;
+            const QRect visible = placed ? placement->visible : views.at(i)->surfaceRect();
+            exposed[i] = (QRegion(visible) - covered).boundingRect();
+            if (placed && !placement->opaqueRegion.isEmpty())
+                covered |= placement->opaqueRegion.translated(placement->rect.topLeft()) & visible;
+        }
+        const QRect clip = renderer->clip();
+        for (qsizetype i = 0; i < views.size(); ++i) {
+            SurfaceView *view = views.at(i);
             const QRect rect = view->surfaceRect();
+            const QRect shown = clip.isNull() ? exposed.at(i) : exposed.at(i) & clip;
             if (view == root) {
+                if (shown.isEmpty())
+                    continue;
+                renderer->setClip(shown);
                 renderer->drawSurface(view, rect, view->surface()->sourceGeometry());
             } else {
                 const auto &placement = *m_subsurfacePlacements.constFind(view->id());
-                if (placement.visible.intersects(outputRect)
-                    && renderer->drawSurface(view, rect, placement.sample))
+                if (!placement.visible.intersects(outputRect))
+                    continue;
+                renderer->setClip(shown);
+                if (shown.isEmpty() || renderer->drawSurface(view, rect, placement.sample))
                     state.presentedSubsurfaces.append(view->surface());
             }
         }
+        renderer->setClip(clip);
     };
 
     /*

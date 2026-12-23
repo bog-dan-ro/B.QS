@@ -136,14 +136,19 @@ bool SurfaceView::isViewportScaled(const QSize &bufferSize, int bufferScale, con
     return source != QRectF(QPointF(0, 0), surfaceSize) || QSizeF(destination) != surfaceSize;
 }
 
+QRect SurfaceView::unscaledSource() const
+{
+    const QWaylandSurface *s = surface();
+    if (!s || s->bufferScale() != 1)
+        return {};
+    const QRectF source = s->sourceGeometry();
+    const QRect pixels = source.toRect();
+    return QRectF(pixels) == source && pixels.size() == s->destinationSize() ? pixels : QRect();
+}
+
 bool SurfaceView::hasContent() const
 {
     return surface() && surface()->hasContent() && !surface()->destinationSize().isEmpty();
-}
-
-bool SurfaceView::declaredOpaque() const
-{
-    return surface() && surface()->isOpaque();
 }
 
 bool SurfaceView::isOpaque()
@@ -177,6 +182,18 @@ void SurfaceView::bufferCommitted(const QWaylandBufferRef &buffer, const QRegion
 
     m_hasPendingCommit = true;
     m_pendingDamage |= damage;
+
+    const QRect pixels(QPoint(0, 0), buffer.size());
+    QRegion changed;
+    if (m_requestedDamage) {
+        changed = m_requestedDamage->buffer & pixels;
+        const QRegion shown = m_requestedDamage->surface & QRect(QPoint(0, 0), surface()->destinationSize());
+        if (!shown.isEmpty()) {
+            const QRect source = unscaledSource();
+            changed |= source.isEmpty() ? QRegion(pixels) : shown.translated(source.topLeft()) & pixels;
+        }
+    }
+    m_pendingBufferDamage |= changed.isEmpty() ? QRegion(pixels) : changed;
     QWaylandView::bufferCommitted(buffer, damage);
 }
 
@@ -195,7 +212,21 @@ bool SurfaceView::advance()
     m_latchedDamage = m_pendingDamage;
     ++m_bufferRevision;
     m_pendingDamage = QRegion();
+    m_latchedBufferDamage = std::exchange(m_pendingBufferDamage, {});
     return true;
+}
+
+QRegion SurfaceView::currentBufferDamage()
+{
+    const QRect pixels(QPoint(0, 0), currentBuffer().size());
+    return m_latchedBufferDamage.isEmpty() ? QRegion(pixels) : m_latchedBufferDamage & pixels;
+}
+
+QRegion SurfaceView::currentSurfaceDamage()
+{
+    const QRect whole(QPoint(0, 0), surface() ? surface()->destinationSize() : QSize());
+    const QRect source = unscaledSource();
+    return source.isEmpty() ? QRegion(whole) : currentBufferDamage().translated(-source.topLeft()) & whole;
 }
 
 QRegion SurfaceView::currentDamage()

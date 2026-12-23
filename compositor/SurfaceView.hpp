@@ -6,6 +6,8 @@
 #include <QRegion>
 #include <QWaylandView>
 
+#include <optional>
+
 namespace bqs {
 
 class SurfaceState;
@@ -64,8 +66,13 @@ public:
     static bool isViewportScaled(const QSize &bufferSize, int bufferScale, const QRectF &source,
                                  const QSize &destination);
     /*!
+     * The buffer pixels shown one to one, or an empty rectangle when the
+     * buffer is resampled. A plain wp_viewport crop is still one to one.
+     */
+    QRect unscaledSource() const;
+    /*!
      * True when the client declared the whole surface opaque with
-     * wl_surface.set_opaque_region (QWaylandSurface::isOpaque, Qt 6.4).
+     * wl_surface.set_opaque_region.
      *
      * That declaration is what makes a buffer's alpha channel meaningless: SDL
      * sets it for every non-transparent window, and games then leave junk in
@@ -100,6 +107,16 @@ public:
     void bufferCommitted(const QWaylandBufferRef &buffer, const QRegion &damage) override;
     bool advance() override;
     QRegion currentDamage() override;
+    /*!
+     * The same union in buffer pixels, and what it changes on the surface.
+     *
+     * QtWayland clips buffer damage to the surface size before anyone sees it,
+     * so the damage of a cropped buffer loses whatever lies past that size in
+     * the buffer. These come from the client's requests instead. Without
+     * usable damage they are the whole buffer and the whole surface.
+     */
+    QRegion currentBufferDamage();
+    QRegion currentSurfaceDamage();
     quint64 id() const { return m_id; }
     quint64 bufferRevision() const { return m_bufferRevision; }
 
@@ -124,6 +141,14 @@ private:
     QRegion m_pendingDamage;
     //! What the latched buffer changed relative to the one latched before it.
     QRegion m_latchedDamage;
+    struct RequestedDamage {
+        QRegion surface;
+        QRegion buffer;
+    };
+    //! The client's own damage requests, set while its commit is applied.
+    std::optional<RequestedDamage> m_requestedDamage;
+    QRegion m_pendingBufferDamage;
+    QRegion m_latchedBufferDamage;
     const quint64 m_id;
     quint64 m_bufferRevision = 0;
 };

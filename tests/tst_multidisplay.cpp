@@ -49,6 +49,7 @@
 #include <unistd.h>
 #include <wayland-client.h>
 #include "primary-selection-client-protocol.h"
+#include "viewporter-client-protocol.h"
 #include "xdg-shell-client-protocol.h"
 #include <wayland-server-core.h>
 #include <xcb/xcb.h>
@@ -1033,6 +1034,7 @@ void MultiDisplayTest::subsurfaceTree()
         wl_subcompositor *subcompositor = nullptr;
         wl_shm *shm = nullptr;
         wl_seat *seat = nullptr;
+        wp_viewporter *viewporter = nullptr;
     } globals;
     static const wl_registry_listener registryListener{
         [](void *data, wl_registry *registry, uint32_t name, const char *interface, uint32_t) {
@@ -1040,6 +1042,8 @@ void MultiDisplayTest::subsurfaceTree()
             const QByteArrayView iface(interface);
             if (iface == "wl_compositor")
                 g.compositor = static_cast<wl_compositor *>(wl_registry_bind(registry, name, &wl_compositor_interface, 4));
+            else if (iface == "wp_viewporter")
+                g.viewporter = static_cast<wp_viewporter *>(wl_registry_bind(registry, name, &wp_viewporter_interface, 1));
             else if (iface == "wl_subcompositor")
                 g.subcompositor = static_cast<wl_subcompositor *>(wl_registry_bind(registry, name, &wl_subcompositor_interface, 1));
             else if (iface == "wl_shm")
@@ -1177,6 +1181,63 @@ void MultiDisplayTest::subsurfaceTree()
     QCOMPARE(screenshot.pixelColor(130, 130), QColor(Qt::red));
     QCOMPARE(screenshot.pixelColor(170, 130), QColor(Qt::yellow));
     QCOMPARE(screenshot.pixelColor(190, 190), QColor(Qt::blue));
+
+    // The lower half of the buffer, one to one. Damage past the surface's own
+    // 32 rows is where a crop puts it, and only it is repainted.
+    QVERIFY(globals.viewporter);
+    const auto paint = [&](int index, int top, int rows, QRgb color) {
+        std::fill_n(reinterpret_cast<QRgb *>(mapping + index * bufferBytes) + top * extent, rows * extent, color);
+    };
+    const auto crop = [](wp_viewport *viewport, int y, int height) {
+        wp_viewport_set_source(viewport, 0, wl_fixed_from_int(y), wl_fixed_from_int(extent), wl_fixed_from_int(height));
+        wp_viewport_set_destination(viewport, extent, height);
+    };
+    auto *viewport = wp_viewporter_get_viewport(globals.viewporter, grandchild);
+    wl_subsurface_set_position(nested, 64, 0);
+    crop(viewport, 32, 32);
+    wl_surface_commit(grandchild);
+    wl_surface_commit(child);
+    wl_surface_commit(root);
+    QVERIFY(dispatch());
+    const QPoint tile(100 + 24 + 64, 100 + 24);
+    QTRY_COMPARE(frame.pixelColor(tile + QPoint(5, 5)), QColor(Qt::blue));
+    QTRY_VERIFY(frame.pixelColor(tile + QPoint(5, 40)) != QColor(Qt::blue));
+
+    auto *tileView = rootView->subsurfaceTree().at(1);
+    QCOMPARE(tileView->unscaledSource(), QRect(0, 32, extent, 32));
+    std::copy_n(mapping + 2 * bufferBytes, bufferBytes, mapping + bufferBytes);
+    paint(1, 48, 8, qRgb(255, 0, 0));
+    paint(1, 0, 8, qRgb(255, 255, 0));
+    wl_surface_attach(grandchild, green, 0, 0);
+    wl_surface_damage_buffer(grandchild, 0, 48, extent, 8);
+    wl_surface_damage_buffer(grandchild, 0, 0, extent, 8);
+    wl_surface_commit(grandchild);
+    QVERIFY(dispatch());
+    QTRY_COMPARE(frame.pixelColor(tile + QPoint(5, 20)), QColor(Qt::red));
+    QCOMPARE(frame.pixelColor(tile + QPoint(5, 5)), QColor(Qt::blue));
+    QCOMPARE(tileView->currentBufferDamage(), QRegion(0, 48, extent, 8) + QRegion(0, 0, extent, 8));
+    QCOMPARE(tileView->currentSurfaceDamage(), QRegion(0, 16, extent, 8));
+
+    // Moving the crop attaches nothing, yet shows what was cropped away.
+    const auto tileRevision = tileView->bufferRevision();
+    crop(viewport, 0, 32);
+    wl_surface_commit(grandchild);
+    QVERIFY(dispatch());
+    QTRY_COMPARE(frame.pixelColor(tile + QPoint(5, 4)), QColor(Qt::yellow));
+    QCOMPARE(frame.pixelColor(tile + QPoint(5, 20)), QColor(Qt::blue));
+    QCOMPARE(tileView->bufferRevision(), tileRevision);
+
+    // Surface damage starts at the crop.
+    crop(viewport, 32, 32);
+    paint(2, 32, 8, qRgb(0, 255, 0));
+    paint(2, 48, 8, qRgb(255, 0, 0));
+    wl_surface_attach(grandchild, blue, 0, 0);
+    wl_surface_damage(grandchild, 0, 0, extent, 8);
+    wl_surface_commit(grandchild);
+    QVERIFY(dispatch());
+    QTRY_COMPARE(frame.pixelColor(tile + QPoint(5, 4)), QColor(Qt::green));
+    QCOMPARE(tileView->currentBufferDamage(), QRegion(0, 32, extent, 8));
+    wp_viewport_destroy(viewport);
 
     wl_surface_destroy(root);
     QVERIFY(dispatch());

@@ -293,7 +293,11 @@ void Gl13Renderer::syncSurface(SurfaceView *view)
     view->advance();
     const quint64 revision = view->bufferRevision();
     const bool sameView = texture.viewId == view->id();
-    if (sameView && texture.ready && texture.revision == revision)
+    // Only the pixels a 1:1 wp_viewport crop shows are needed; the rest wait
+    // until the crop moves over them.
+    const QRect source = view->unscaledSource();
+    if (sameView && texture.ready && texture.revision == revision
+        && (texture.stale.isEmpty() || (!source.isEmpty() && !texture.stale.intersects(source))))
         return;
     const bool consecutive = sameView && texture.ready && texture.revision + 1 == revision
             && texture.owned && !texture.image;
@@ -325,13 +329,20 @@ void Gl13Renderer::syncSurface(SurfaceView *view)
         return;
     }
 
-    // Surface damage is in surface coordinates; with a scaled buffer those are
-    // not buffer pixels, so such a surface is re-uploaded whole.
-    const bool scaled = view->surface()
-            && (view->surface()->bufferScale() != 1
-                || view->surface()->destinationSize() != buffer.size()
-                || view->surface()->sourceGeometry() != QRectF(QPointF(0, 0), QSizeF(buffer.size())));
-    uploadImage(texture, image, false, scaled || !consecutive ? QRegion() : view->currentDamage());
+    const bool reallocate = needsAllocation(texture, image.size(), false);
+    if (reallocate)
+        allocate(texture, image.size(), false);
+    const QRect content(QPoint(0, 0), texture.contentSize);
+    if (reallocate) {
+        texture.stale = content;
+    } else if (consecutive) {
+        texture.stale |= view->currentBufferDamage();
+    } else if (!sameView || texture.revision != revision) {
+        texture.stale = content;
+    }
+    const QRegion needed = texture.stale & (source.isEmpty() ? content : source & content);
+    uploadRegion(texture, image, needed);
+    texture.stale -= needed;
     texture.revision = revision;
     texture.viewId = view->id();
     texture.originTopLeft = buffer.origin() == QWaylandSurface::OriginTopLeft;
@@ -442,7 +453,7 @@ bool Gl13Renderer::drawSurface(SurfaceView *view, const QRect &rect, const QRect
         return true;
     }
 
-    if (!view->isViewportScaled()) {
+    if (!view->unscaledSource().isEmpty()) {
         const QRegion opaqueSurface = view->declaredOpaqueRegion();
         if (!opaqueSurface.isEmpty() && opaqueSurface.rectCount() <= 8) {
             const QRegion opaqueWorld = opaqueSurface.translated(rect.topLeft()) & QRegion(rect);
@@ -527,21 +538,24 @@ void Gl13Renderer::allocate(Texture &texture, const QSize &contentSize, bool smo
 
 void Gl13Renderer::uploadImage(Texture &texture, const QImage &source, bool smooth, const QRegion &damage)
 {
-    const bool reallocate = texture.id == 0 || texture.contentSize != source.size()
-            || texture.allocatedSize != allocationSizeFor(source.size()) || texture.smooth != smooth;
+    const bool reallocate = needsAllocation(texture, source.size(), smooth);
     if (reallocate)
         allocate(texture, source.size(), smooth);
-    else
-        glBindTexture(GL_TEXTURE_2D, texture.id);
-
-    setTexturingEnabled(true);
 
     const QRect content(QPoint(0, 0), texture.contentSize);
-    QRegion region = damage;
-    if (reallocate || region.isEmpty())
-        region = QRegion(content);
-    else
-        region &= QRegion(content);
+    uploadRegion(texture, source, reallocate || damage.isEmpty() ? QRegion(content) : damage & content);
+}
+
+bool Gl13Renderer::needsAllocation(const Texture &texture, const QSize &contentSize, bool smooth) const
+{
+    return texture.id == 0 || texture.contentSize != contentSize
+            || texture.allocatedSize != allocationSizeFor(contentSize) || texture.smooth != smooth;
+}
+
+void Gl13Renderer::uploadRegion(Texture &texture, const QImage &source, const QRegion &region)
+{
+    setTexturingEnabled(true);
+    glBindTexture(GL_TEXTURE_2D, texture.id);
 
     /*
      * A buffer that is already in the renderer's own format is uploaded straight

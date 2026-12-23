@@ -253,8 +253,11 @@ bool SurfaceState::applyCommit(const QList<Layer> &layout)
     if (targetView)
         targetView->m_subsurfaceBufferUnchanged = !pending.newlyAttached
                 && pending.surfaceDamage.isEmpty() && pending.bufferDamage.isEmpty();
+    if (targetView)
+        targetView->m_requestedDamage = {pending.surfaceDamage, pending.bufferDamage};
     QWaylandSurfacePrivate::surface_commit(resource());
     if (targetView) {
+        targetView->m_requestedDamage.reset();
         targetView->m_subsurfaceBufferUnchanged = false;
         if (!surface->hasContent())
             targetView->advance();
@@ -418,6 +421,17 @@ SurfaceState *SurfaceView::subsurfaceStateFor(QWaylandSurface *surface)
     return Surface::state(surface);
 }
 
+bool SurfaceView::declaredOpaque() const
+{
+    QWaylandSurface *s = surface();
+    // QWaylandSurface::isOpaque() only looks at the bounding rectangle of the
+    // region, which also holds for a region that leaves out rounded corners.
+    if (!s || !s->isOpaque())
+        return false;
+    const auto *priv = QWaylandSurfacePrivate::get(s);
+    return (QRegion(QRect(QPoint(0, 0), s->destinationSize())) - priv->opaqueRegion).isEmpty();
+}
+
 QRegion SurfaceView::declaredOpaqueRegion() const
 {
     QWaylandSurface *s = surface();
@@ -426,8 +440,6 @@ QRegion SurfaceView::declaredOpaqueRegion() const
     const QRect bounds(QPoint(0, 0), s->destinationSize());
     if (bounds.isEmpty())
         return {};
-    if (s->isOpaque())
-        return QRegion(bounds);
     auto *priv = QWaylandSurfacePrivate::get(s);
     if (!priv || priv->opaqueRegion.isEmpty())
         return {};

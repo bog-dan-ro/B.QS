@@ -78,6 +78,7 @@ public:
     QImage readPixels(const QSize &pixelSize);
 
     void setClip(const QRect &rect);
+    QRect clip() const { return m_clip; }
     void clearClip();
 
     void drawSolidRect(const QRect &rect, const QColor &color);
@@ -126,6 +127,8 @@ private:
         QSize allocatedSize;
         quint64 revision = 0;
         quint64 viewId = 0;
+        //! Client pixels that changed but were cropped away, so not uploaded yet.
+        QRegion stale;
         bool ready = false;
         bool originTopLeft = true;
         bool smooth = false;
@@ -152,7 +155,9 @@ private:
     Texture &textureFor(const void *key);
     QSize allocationSizeFor(const QSize &contentSize) const;
     void allocate(Texture &texture, const QSize &contentSize, bool smooth);
+    bool needsAllocation(const Texture &texture, const QSize &contentSize, bool smooth) const;
     void uploadImage(Texture &texture, const QImage &source, bool smooth, const QRegion &damage);
+    void uploadRegion(Texture &texture, const QImage &source, const QRegion &region);
     //! Adopt a client's GPU buffer as a texture, without copying it.
     bool importBuffer(Texture &texture, const QWaylandBufferRef &buffer);
     void drawTexturedQuad(const Texture &texture, const QRect &rect, const QRectF &source = QRectF());

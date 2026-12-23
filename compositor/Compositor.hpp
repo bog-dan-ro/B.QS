@@ -36,6 +36,7 @@ class LinuxDmabuf;
 class PointerConstraints;
 class PrimarySelection;
 class DataDevice;
+class Drag;
 class SeatKeyboard;
 class SurfaceView;
 class XWaylandManager;
@@ -183,6 +184,10 @@ private:
     void handleToplevelCreated(QWaylandXdgToplevel *toplevel, QWaylandXdgSurface *xdgSurface);
     void handlePopupCreated(QWaylandXdgPopup *popup, QWaylandXdgSurface *xdgSurface);
     void forwardPointerMove(const QPoint &position);
+    void startDrag(Drag *drag);
+    void moveDrag(const QPoint &position);
+    void dropDrag();
+    void updateDragModifiers(const QKeyEvent *event, bool pressed);
     SeatKeyboard *seatKeyboard() const;
     void updateKeyboardState(QKeyEvent *event, bool pressed);
     void consumeKeyPress(const QKeyEvent *event);
@@ -231,6 +236,11 @@ private:
     std::unique_ptr<DataDevice> m_dataDevice;
     std::unique_ptr<PrimarySelection> m_primarySelection;
     XdgToplevelDragManager *m_xdgToplevelDragManager = nullptr;
+    //! What the pointer drags at the moment.
+    QPointer<Drag> m_drag;
+    //! The button that holds it, or m_pointerGrab.
+    Qt::MouseButton m_grabButton = Qt::NoButton;
+    //! The window that goes with a drag, a tab torn off for example.
     QPointer<QWaylandXdgToplevel> m_dragToplevel;
     QPoint m_dragOffset;
     QPoint m_pointerPosition;

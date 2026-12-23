@@ -97,6 +97,10 @@ public:
     SurfaceView *addUnmanagedSurface(QWaylandSurface *surface, const QPoint &position);
     void setUnmanagedPosition(SurfaceView *view, const QPoint &position);
     void removePopup(SurfaceView *view);
+    //! The picture that goes with the pointer in a drag, above everything. Null for none.
+    void setDragIcon(QWaylandSurface *surface, const QPoint &pointer = {});
+    void moveDragIcon(const QPoint &pointer);
+    SurfaceView *dragIcon() const;
 
     //! Bottom to top: the stacking order.
     const QList<Window *> &windows() const;
@@ -118,7 +122,8 @@ public:
     QList<Window *> transientDescendants(const Window *window) const;
     Window *findModalChild(const Window *window) const;
 
-    Hit hitTest(const QPoint &position) const;
+    //! What is at \a position, not counting \a ignored.
+    Hit hitTest(const QPoint &position, const Window *ignored = nullptr) const;
     //! Record the popup grab QtWaylandCompositor does not expose publicly.
     void registerPopupGrab(wl_client *client);
     /*!
@@ -195,6 +200,9 @@ private:
     QHash<SurfaceView *, QPointer<QWaylandXdgPopup>> m_popupShells;
     QSet<SurfaceView *> m_popupGrabs;
     QList<SurfaceView *> m_popups;
+    QPointer<SurfaceView> m_dragIcon;
+    //! Where the icon is, seen from the pointer.
+    QPoint m_dragIconOffset;
     QPointer<Window> m_activeWindow;
 
     Interaction m_interaction = Interaction::None;

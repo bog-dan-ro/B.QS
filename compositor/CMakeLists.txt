@@ -26,6 +26,8 @@ qt_add_library(bqs_compositor STATIC
     Compositor.hpp
     DataDevice.cpp
     DataDevice.hpp
+    Drag.cpp
+    Drag.hpp
     FractionalScale.cpp
     FractionalScale.hpp
     DmabufClientBuffer.cpp

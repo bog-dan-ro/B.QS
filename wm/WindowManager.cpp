@@ -168,6 +168,8 @@ void WindowManager::updateViewOutputs()
         assign(window->view(), window->clientRect());
     for (SurfaceView *popup : m_popups)
         assign(popup, popup->surfaceRect());
+    if (m_dragIcon)
+        assign(m_dragIcon, m_dragIcon->surfaceRect());
 }
 
 void WindowManager::setOutputSize(const QSize &size)
@@ -534,6 +536,43 @@ void WindowManager::removePopup(SurfaceView *view)
     emit damaged();
 }
 
+void WindowManager::setDragIcon(QWaylandSurface *surface, const QPoint &pointer)
+{
+    if (m_dragIcon) {
+        m_damage |= QRegion(m_dragIcon->surfaceRect());
+        delete m_dragIcon;
+        emit damaged();
+    }
+    m_dragIconOffset = {};
+    if (!surface)
+        return;
+
+    auto *view = new SurfaceView(surface, this);
+    m_dragIcon = view;
+    view->setOutput(m_output);
+    view->setWindowPosition(pointer);
+    connect(view, &QWaylandView::surfaceDestroyed, this, [this] { setDragIcon(nullptr); });
+    // How the client says which point of the picture is the pointer's.
+    connect(surface, &QWaylandSurface::offsetForNextFrame, view, [this, view](const QPoint &offset) {
+        m_dragIconOffset += offset;
+        setUnmanagedPosition(view, view->windowPosition() + offset);
+    });
+    connect(surface, &QWaylandSurface::redraw, view, [this, view] {
+        m_damage |= QRegion(view->surfaceRect());
+        emit damaged();
+    });
+}
+
+void WindowManager::moveDragIcon(const QPoint &pointer)
+{
+    setUnmanagedPosition(m_dragIcon, pointer + m_dragIconOffset);
+}
+
+SurfaceView *WindowManager::dragIcon() const
+{
+    return m_dragIcon;
+}
+
 const QList<Window *> &WindowManager::windows() const
 {
     return m_windows;
@@ -823,7 +862,7 @@ void WindowManager::raise(Window *window)
     emit damaged();
 }
 
-WindowManager::Hit WindowManager::hitTest(const QPoint &position) const
+WindowManager::Hit WindowManager::hitTest(const QPoint &position, const Window *ignored) const
 {
     for (auto it = m_popups.crbegin(); it != m_popups.crend(); ++it) {
         if (auto *target = (*it)->inputViewAt(position))
@@ -832,6 +871,8 @@ WindowManager::Hit WindowManager::hitTest(const QPoint &position) const
 
     for (auto it = m_windows.crbegin(); it != m_windows.crend(); ++it) {
         Window *window = *it;
+        if (window == ignored)
+            continue;
         if (!window->isDecorated()) {
             if (window->clientRect().contains(position)) {
                 auto *view = window->view();

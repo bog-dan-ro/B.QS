@@ -1,5 +1,6 @@
 #include "compositor/Compositor.hpp"
 #include "compositor/DataDevice.hpp"
+#include "compositor/Drag.hpp"
 #include "compositor/FractionalScale.hpp"
 
 #include "compositor/DmabufClientBuffer.hpp"
@@ -253,6 +254,7 @@ void Compositor::initialize()
     m_pointerConstraints = std::make_unique<PointerConstraints>(this);
 
     m_dataDevice = std::make_unique<DataDevice>(this);
+    connect(m_dataDevice.get(), &DataDevice::dragRequested, this, &Compositor::startDrag);
     m_primarySelection = std::make_unique<PrimarySelection>(this);
 
     /*
@@ -655,6 +657,9 @@ bool Compositor::renderFrame(Gl13Renderer *renderer, const QString &id, bool all
         advanceTree(window->view(), window->clientRect());
     for (SurfaceView *popup : m_windowManager->popups())
         advanceTree(popup, {});
+    SurfaceView *dragIcon = m_windowManager->dragIcon();
+    if (dragIcon)
+        advanceTree(dragIcon, {});
     for (const auto &previous : std::as_const(m_subsurfacePlacements))
         sceneDamage |= previous.visible;
     m_subsurfacePlacements = std::move(placements);
@@ -707,7 +712,7 @@ bool Compositor::renderFrame(Gl13Renderer *renderer, const QString &id, bool all
 
     // Exact, opaque, unscaled fullscreen only. A popup/crop/offset goes through
     // GL so it cannot disappear behind a successful whole-display copy.
-    const bool noPopups = m_windowManager->popups().isEmpty();
+    const bool noPopups = m_windowManager->popups().isEmpty() && !dragIcon;
     bool directExact = false;
     bool directAttempted = false;
     if (exclusive && m_outputs.size() == 1 && m_directPresenter && devicePixelRatio == 1.0 && noPopups
@@ -870,6 +875,8 @@ bool Compositor::renderFrame(Gl13Renderer *renderer, const QString &id, bool all
         renderer->syncSurface(window->view());
     for (SurfaceView *popup : m_windowManager->popups())
         renderer->syncSurface(popup);
+    if (dragIcon)
+        renderer->syncSurface(dragIcon);
 
     for (auto it = trees.cbegin(); it != trees.cend(); ++it) {
         for (SurfaceView *view : it.value()) {
@@ -977,6 +984,8 @@ bool Compositor::renderFrame(Gl13Renderer *renderer, const QString &id, bool all
             if (popup->hasContent())
                 drawTree(popup);
         }
+        if (dragIcon && dragIcon->hasContent())
+            drawTree(dragIcon);
         renderer->endFrame();
         if (output)
             output->sendFrameCallbacks();
@@ -1043,6 +1052,9 @@ bool Compositor::renderFrame(Gl13Renderer *renderer, const QString &id, bool all
                             layer.widget->revisionDamage());
     }
 
+    if (dragIcon && dragIcon->hasContent())
+        drawTree(dragIcon);
+
     renderer->endFrame();
 
     if (output)
@@ -1067,6 +1079,9 @@ void Compositor::handleMousePress(const QPoint &position, Qt::MouseButton button
 {
     m_windowManager->endWindowCycle();
     m_pointerPosition = position;
+    // Another button makes no difference to a drag.
+    if (m_drag)
+        return;
     if (m_windowManager->dismissPopupGrabAt(position, m_shell->coversPoint(position))) {
         m_pointerConsumed = true;
         m_pointerGrab = nullptr;
@@ -1096,8 +1111,10 @@ void Compositor::handleMousePress(const QPoint &position, Qt::MouseButton button
         return;
     }
 
-    if (!m_pointerGrab)
+    if (!m_pointerGrab) {
         m_pointerGrab = m_windowManager->hitTest(position).view;
+        m_grabButton = button;
+    }
 
     forwardPointerMove(position);
     defaultSeat()->sendMousePressEvent(button);
@@ -1107,25 +1124,14 @@ void Compositor::handleMouseRelease(const QPoint &position, Qt::MouseButton butt
 {
     m_pointerPosition = position;
 
-    if (m_dragToplevel) {
-        const auto target = m_windowManager->hitTest(position);
-        SurfaceView *view = target.view;
-        QWaylandSurface *targetSurface = view ? view->surface() : nullptr;
-        QWaylandSurface *dragSurface = (m_dragToplevel && m_dragToplevel->xdgSurface())
-                ? m_dragToplevel->xdgSurface()->surface() : nullptr;
-        if (targetSurface && targetSurface != dragSurface
-            && (!target.window || target.window->view()->surface() != dragSurface)) {
-            QPoint surfacePos = view->mapToSurface(position);
-            m_dataDevice->dragMove(targetSurface, surfacePos);
-            m_dataDevice->drop();
-        } else {
-            if (m_xdgToplevelDragManager && m_xdgToplevelDragManager->activeDrag())
-                m_xdgToplevelDragManager->activeDrag()->completeDropOnDesktop();
-            m_dataDevice->cancelDrag();
-        }
-        m_dragToplevel = nullptr;
-        m_pointerGrab = nullptr;
-        emit renderRequested();
+    if (m_drag) {
+        if (button != m_grabButton)
+            return;
+        moveDrag(position);
+        dropDrag();
+        m_pointerConsumed = buttons != Qt::NoButton;
+        if (!m_pointerConsumed)
+            forwardPointerMove(position);
         return;
     }
 
@@ -1163,26 +1169,8 @@ void Compositor::handleMouseMove(const QPoint &position)
 {
     m_pointerPosition = position;
 
-    QWaylandSurface *dragSurface = (m_dragToplevel && m_dragToplevel->xdgSurface())
-            ? m_dragToplevel->xdgSurface()->surface() : nullptr;
-    if (dragSurface) {
-        wm::Window *window = m_windowManager->windowForSurface(dragSurface);
-        if (window) {
-            window->setPosition(position - m_dragOffset);
-            window->markPlaced();
-            emit renderRequested();
-        }
-
-        const auto target = m_windowManager->hitTest(position);
-        SurfaceView *view = target.view;
-        QWaylandSurface *targetSurface = view ? view->surface() : nullptr;
-        if (targetSurface && targetSurface != dragSurface
-            && (!target.window || target.window->view()->surface() != dragSurface)) {
-            QPoint surfacePos = view->mapToSurface(position);
-            m_dataDevice->dragMove(targetSurface, surfacePos);
-        } else {
-            m_dataDevice->dragMove(nullptr, {});
-        }
+    if (m_drag) {
+        moveDrag(position);
         return;
     }
 
@@ -1192,6 +1180,95 @@ void Compositor::handleMouseMove(const QPoint &position)
         return;
 
     forwardPointerMove(position);
+}
+
+/*!
+ * Let \a drag have the pointer, if its client has it now.
+ *
+ * The client gets no more pointer events, also not the release of the button:
+ * the drag has taken its place, as wl_data_device.start_drag has it.
+ */
+void Compositor::startDrag(Drag *drag)
+{
+    const QWaylandSurface *grabbed = m_pointerGrab ? m_pointerGrab->surface() : nullptr;
+    if (m_drag || m_windowManager->isInteracting() || !grabbed || grabbed->waylandClient() != drag->client()) {
+        drag->cancel();
+        return;
+    }
+
+    m_drag = drag;
+    m_pointerGrab = nullptr;
+    defaultSeat()->setMouseFocus(nullptr);
+    // Nobody has the focus to receive it, but the seat counts its buttons.
+    defaultSeat()->sendMouseReleaseEvent(m_grabButton);
+    m_windowManager->setDragIcon(drag->icon(), m_pointerPosition);
+    updateDragModifiers(nullptr, false);
+    connect(drag, &Drag::ended, this, [this] {
+        m_drag = nullptr;
+        m_dragToplevel = nullptr;
+        m_windowManager->setDragIcon(nullptr);
+        // Unless the button was just released, it is still down.
+        m_pointerConsumed = true;
+        emit renderRequested();
+        emit cursorShapeChanged();
+    });
+    moveDrag(m_pointerPosition);
+    emit cursorShapeChanged();
+}
+
+void Compositor::moveDrag(const QPoint &position)
+{
+    m_windowManager->moveDragIcon(position);
+
+    wm::Window *dragged = nullptr;
+    if (m_dragToplevel && m_dragToplevel->xdgSurface())
+        dragged = m_windowManager->windowForSurface(m_dragToplevel->xdgSurface()->surface());
+    if (dragged) {
+        dragged->setPosition(position - m_dragOffset);
+        dragged->markPlaced();
+        emit renderRequested();
+    }
+
+    SurfaceView *view = m_shell->coversPoint(position) ? nullptr : m_windowManager->hitTest(position, dragged).view;
+    QWaylandSurface *surface = view ? view->surface() : nullptr;
+    if (surface && !m_drag->concerns(surface->waylandClient()))
+        surface = nullptr;
+    const QPoint local = surface ? view->mapToSurface(position) : QPoint();
+    if (surface != m_drag->surface())
+        m_drag->enter(surface, surface ? m_dataDevice->enterDrag(m_drag, surface, local) : nullptr);
+    m_drag->move(local);
+}
+
+void Compositor::dropDrag()
+{
+    if (m_drag->drop())
+        return;
+    // A window dropped where nobody takes it stays there.
+    XdgToplevelDrag *toplevelDrag = m_dragToplevel ? m_xdgToplevelDragManager->activeDrag() : nullptr;
+    if (toplevelDrag) {
+        toplevelDrag->completeDropOnDesktop();
+        m_drag->end();
+    } else {
+        m_drag->cancel();
+    }
+}
+
+//! \a event, if any, has yet to make its change to the keyboard's state.
+void Compositor::updateDragModifiers(const QKeyEvent *event, bool pressed)
+{
+    if (!m_drag)
+        return;
+    Qt::KeyboardModifiers modifiers;
+    if (event) {
+        modifiers = event->modifiers();
+        if (event->key() == Qt::Key_Shift)
+            modifiers.setFlag(Qt::ShiftModifier, pressed);
+        else if (event->key() == Qt::Key_Control)
+            modifiers.setFlag(Qt::ControlModifier, pressed);
+    } else if (xkb_state *state = QWaylandKeyboardPrivate::get(defaultSeat()->keyboard())->xkbState()) {
+        modifiers = QXkbCommon::modifiers(state);
+    }
+    m_drag->setModifiers(modifiers);
 }
 
 bool Compositor::handleRelativeMouseMove(const QPointF &delta, const QPointF &unaccelerated,
@@ -1321,6 +1398,13 @@ void Compositor::handleKeyPress(QKeyEvent *event)
     if (key->key() == Qt::Key_Alt && !key->isAutoRepeat())
         m_windowManager->endWindowCycle();
 
+    if (m_drag && key->key() == Qt::Key_Escape) {
+        consumeKeyPress(key);
+        m_drag->cancel();
+        return;
+    }
+    updateDragModifiers(key, true);
+
     if (key->key() == Qt::Key_Print) {
         // Never while a B.Secret prompt is up: it can show a recovery key.
         if (!key->isAutoRepeat() && m_shell->allowsScreenshot())
@@ -1341,6 +1425,7 @@ void Compositor::handleKeyRelease(QKeyEvent *event)
     const std::unique_ptr<QKeyEvent> translated = translateKey(event, false);
     QKeyEvent *key = translated ? translated.get() : event;
     updateKeyboardState(key, false);
+    updateDragModifiers(key, false);
     if (key->key() == Qt::Key_Alt && !key->isAutoRepeat())
         m_windowManager->endWindowCycle();
     if (m_shellKeys.contains(key->nativeScanCode())) {
@@ -1366,7 +1451,7 @@ Qt::CursorShape Compositor::cursorShape(const QPoint &position) const
 
     // The client that has the pointer asked for no pointer; over its own
     // window, and while B.QS is not dragging its frame, that is its call.
-    if (m_clientHidCursor && !m_windowManager->isInteracting()
+    if (m_clientHidCursor && !m_drag && !m_windowManager->isInteracting()
         && m_windowManager->hitTest(position).view)
         return Qt::BlankCursor;
 

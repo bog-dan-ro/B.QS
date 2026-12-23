@@ -1,5 +1,5 @@
 #include "compositor/Compositor.hpp"
-#include "compositor/DataDevice.hpp"
+#include "compositor/Drag.hpp"
 #include "compositor/SurfaceView.hpp"
 #include "platform/XWaylandServer.hpp"
 #include "platform/backend/NestedWindow.hpp"
@@ -44,10 +44,12 @@
 #include <qpa/qwindowsysteminterface.h>
 #include <fcntl.h>
 #include <poll.h>
+#include <sys/mman.h>
 #include <sys/socket.h>
 #include <unistd.h>
 #include <wayland-client.h>
 #include "primary-selection-client-protocol.h"
+#include "xdg-shell-client-protocol.h"
 #include <wayland-server-core.h>
 #include <xcb/xcb.h>
 
@@ -167,9 +169,12 @@ public:
         wl_data_source *proxy = nullptr;
         QByteArray data;
         int cancelled = 0;
+        //! What a drag of it has come to so far.
+        QStringList events;
     };
     struct Device
     {
+        ClipboardClient *client = nullptr;
         wl_data_device *proxy = nullptr;
         wl_data_offer *selection = nullptr;
         wl_data_offer *drag = nullptr;
@@ -177,7 +182,10 @@ public:
         QStringList events;
     };
 
-    explicit ClipboardClient(bqs::Compositor *compositor) : m_server(compositor) {}
+    explicit ClipboardClient(bqs::Compositor *compositor, int dataVersion = 3)
+        : m_server(compositor), m_dataVersion(dataVersion)
+    {
+    }
     ~ClipboardClient()
     {
         if (display)
@@ -207,7 +215,9 @@ public:
                 };
                 bind(self->m_compositor, &wl_compositor_interface, 4);
                 bind(self->m_seat, &wl_seat_interface, 4);
-                bind(self->m_manager, &wl_data_device_manager_interface, 1);
+                bind(self->m_manager, &wl_data_device_manager_interface, self->m_dataVersion);
+                bind(self->m_shm, &wl_shm_interface, 1);
+                bind(self->m_shell, &xdg_wm_base_interface, 1);
                 bind(self->m_primaryManager, &zwp_primary_selection_device_manager_v1_interface, 1);
             },
             [](void *, wl_registry *, uint32_t) {},
@@ -223,8 +233,73 @@ public:
         addDevice();
         addPrimaryDevice();
         surface = wl_compositor_create_surface(m_compositor);
+        static const wl_pointer_listener listener{
+            [](void *data, wl_pointer *, uint32_t, wl_surface *, wl_fixed_t, wl_fixed_t) { saw(data, "enter"); },
+            [](void *data, wl_pointer *, uint32_t, wl_surface *) { saw(data, "leave"); },
+            [](void *, wl_pointer *, uint32_t, wl_fixed_t, wl_fixed_t) {},
+            [](void *data, wl_pointer *, uint32_t, uint32_t, uint32_t, uint32_t state) {
+                saw(data, state == WL_POINTER_BUTTON_STATE_PRESSED ? "press" : "release");
+            },
+            [](void *, wl_pointer *, uint32_t, uint32_t, wl_fixed_t) {},
+            {}, {}, {}, {}, {}, {},
+        };
+        wl_pointer_add_listener(wl_seat_get_pointer(m_seat), &listener, this);
         return true;
     }
+
+    //! Make the surface a window of 200 by 150 pixels.
+    void map(const QColor &color)
+    {
+        static const xdg_surface_listener listener{
+            [](void *data, xdg_surface *role, uint32_t serial) {
+                auto *self = static_cast<ClipboardClient *>(data);
+                xdg_surface_ack_configure(role, serial);
+                wl_surface_attach(self->surface, self->m_buffer, 0, 0);
+                wl_surface_damage(self->surface, 0, 0, 200, 150);
+                wl_surface_commit(self->surface);
+            },
+        };
+        m_buffer = createBuffer({200, 150}, color);
+        xdg_surface *role = xdg_wm_base_get_xdg_surface(m_shell, surface);
+        xdg_surface_add_listener(role, &listener, this);
+        xdg_surface_get_toplevel(role);
+        wl_surface_commit(surface);
+    }
+
+    void startDrag(const Source &source, wl_surface *icon = nullptr) const
+    {
+        wl_data_device_start_drag(devices.front().proxy, source.proxy, surface, icon, 0);
+    }
+    //! Take the drag over a surface of this client as \a type.
+    void answerDrag(const char *type, uint actions, uint preferred)
+    {
+        wl_data_offer_accept(devices.front().drag, 0, type);
+        if (m_dataVersion >= 3)
+            wl_data_offer_set_actions(devices.front().drag, actions, preferred);
+    }
+    void finishDrag() const
+    {
+        if (m_dataVersion >= 3)
+            wl_data_offer_finish(devices.front().drag);
+        wl_data_offer_destroy(devices.front().drag);
+    }
+
+    wl_buffer *createBuffer(const QSize &size, const QColor &color)
+    {
+        const int stride = size.width() * 4, bytes = stride * size.height();
+        const int fd = memfd_create("bqs-test", MFD_CLOEXEC);
+        const QByteArray row(reinterpret_cast<const char *>(QList<QRgb>(size.width(), color.rgba()).constData()), stride);
+        for (int y = 0; y < size.height(); ++y) {
+            [[maybe_unused]] const auto written = ::write(fd, row.constData(), row.size());
+        }
+        wl_shm_pool *pool = wl_shm_create_pool(m_shm, fd, bytes);
+        wl_buffer *buffer = wl_shm_pool_create_buffer(pool, 0, size.width(), size.height(), stride,
+                                                      WL_SHM_FORMAT_ARGB8888);
+        wl_shm_pool_destroy(pool);
+        ::close(fd);
+        return buffer;
+    }
+    wl_surface *createSurface() const { return wl_compositor_create_surface(m_compositor); }
 
     void addDevice()
     {
@@ -233,7 +308,9 @@ public:
                 static_cast<Device *>(data)->types[offer].append(QString::fromUtf8(type));
             },
             [](void *, wl_data_offer *, uint32_t) {},
-            [](void *, wl_data_offer *, uint32_t) {},
+            [](void *data, wl_data_offer *, uint32_t action) {
+                static_cast<Device *>(data)->client->dragAction = action;
+            },
         };
         static const auto at = [](wl_fixed_t x, wl_fixed_t y) {
             return QStringLiteral(" %1,%2").arg(wl_fixed_to_int(x)).arg(wl_fixed_to_int(y));
@@ -254,6 +331,7 @@ public:
             [](void *data, wl_data_device *, wl_data_offer *offer) { static_cast<Device *>(data)->selection = offer; },
         };
         Device &device = devices.emplace_back();
+        device.client = this;
         device.proxy = wl_data_device_manager_get_data_device(m_manager, m_seat);
         wl_data_device_add_listener(device.proxy, &listener, &device);
     }
@@ -287,24 +365,31 @@ public:
     }
     bool focus() const { return m_server->defaultSeat()->setKeyboardFocus(serverSurface()); }
 
-    void offer(Source *source, const QList<QByteArray> &types) const
+    //! With \a actions it is for a drag.
+    void offer(Source *source, const QList<QByteArray> &types, uint actions = 0) const
     {
         static const wl_data_source_listener listener{
-            [](void *, wl_data_source *, const char *) {},
+            [](void *data, wl_data_source *, const char *type) {
+                static_cast<Source *>(data)->events.append("target " + QString::fromUtf8(type));
+            },
             [](void *data, wl_data_source *, const char *, int32_t fd) { write(data, fd); },
             // As GTK does: a cancelled source is of no more use.
             [](void *data, wl_data_source *proxy) {
                 ++static_cast<Source *>(data)->cancelled;
                 wl_data_source_destroy(proxy);
             },
-            [](void *, wl_data_source *) {},
-            [](void *, wl_data_source *) {},
-            [](void *, wl_data_source *, uint32_t) {},
+            [](void *data, wl_data_source *) { static_cast<Source *>(data)->events.append("dropped"); },
+            [](void *data, wl_data_source *) { static_cast<Source *>(data)->events.append("finished"); },
+            [](void *data, wl_data_source *, uint32_t action) {
+                static_cast<Source *>(data)->events.append(QString("action %1").arg(action));
+            },
         };
         source->proxy = wl_data_device_manager_create_data_source(m_manager);
         wl_data_source_add_listener(source->proxy, &listener, source);
         for (const QByteArray &type : types)
             wl_data_source_offer(source->proxy, type);
+        if (actions && m_dataVersion >= 3)
+            wl_data_source_set_actions(source->proxy, actions);
     }
     void copy(const Source &source) const { wl_data_device_set_selection(devices.front().proxy, source.proxy, 0); }
 
@@ -323,8 +408,16 @@ public:
     wl_surface *surface = nullptr;
     std::deque<Device> devices; // Its elements stay where they are.
     zwp_primary_selection_offer_v1 *marked = nullptr;
+    QStringList pointerEvents;
+    //! What a drop on this client would do.
+    uint dragAction = 0;
 
 private:
+    static void saw(void *client, const char *event)
+    {
+        static_cast<ClipboardClient *>(client)->pointerEvents.append(QString::fromLatin1(event));
+    }
+
     void addPrimaryDevice()
     {
         static const zwp_primary_selection_offer_v1_listener offerListener{
@@ -375,7 +468,11 @@ private:
     }
 
     bqs::Compositor *m_server;
+    int m_dataVersion;
     wl_client *m_peer = nullptr;
+    wl_shm *m_shm = nullptr;
+    xdg_wm_base *m_shell = nullptr;
+    wl_buffer *m_buffer = nullptr;
     wl_compositor *m_compositor = nullptr;
     wl_seat *m_seat = nullptr;
     wl_data_device_manager *m_manager = nullptr;
@@ -396,8 +493,21 @@ bool dispatchClients(bqs::Compositor *compositor, const QList<ClipboardClient *>
         QCoreApplication::processEvents();
         wl_display_flush_clients(compositor->display());
         for (ClipboardClient *client : clients) {
-            pollfd fd{client->display ? wl_display_get_fd(client->display) : -1, POLLIN, 0};
-            if (client->display && poll(&fd, 1, 0) > 0 && wl_display_dispatch(client->display) < 0)
+            // Not wl_display_dispatch(): it waits for more if there was nothing for the client itself.
+            if (!client->display)
+                continue;
+            while (wl_display_prepare_read(client->display) != 0) {
+                if (wl_display_dispatch_pending(client->display) < 0)
+                    return false;
+            }
+            pollfd fd{wl_display_get_fd(client->display), POLLIN, 0};
+            if (poll(&fd, 1, 0) > 0) {
+                if (wl_display_read_events(client->display) < 0)
+                    return false;
+            } else {
+                wl_display_cancel_read(client->display);
+            }
+            if (wl_display_dispatch_pending(client->display) < 0)
                 return false;
         }
     }
@@ -573,17 +683,28 @@ private:
     bool m_inPieces = false;
 };
 
-//! B.QS on one display, with the Xwayland that main() keeps from the other tests.
-struct X11Desktop
+//! B.QS on one display, not initialized yet.
+struct NestedDesktop
 {
-    X11Desktop() : window(&compositor, QStringLiteral("X11-1"))
+    NestedDesktop() : window(&compositor, QStringLiteral("Nested-1"))
     {
-        compositor.setSocketName(QStringLiteral("bqs-x11-%1").arg(QCoreApplication::applicationPid()).toUtf8());
+        compositor.setSocketName(QStringLiteral("bqs-nested-%1").arg(QCoreApplication::applicationPid()).toUtf8());
         const QWaylandOutputMode mode({640, 480}, 60000);
         window.resize(mode.size());
-        compositor.addOutput({{QStringLiteral("X11-1"), mode, {}, 96, true, true},
-                              QStringLiteral("X11 test"), {}, {mode}, true}, &window);
+        compositor.addOutput({{QStringLiteral("Nested-1"), mode, {}, 96, true, true},
+                              QStringLiteral("Nested test"), {}, {mode}, true}, &window);
         window.show();
+    }
+
+    bqs::Compositor compositor;
+    bqs::NestedWindow window;
+};
+
+//! The same with the Xwayland that main() keeps from the other tests.
+struct X11Desktop : NestedDesktop
+{
+    X11Desktop()
+    {
         qunsetenv("BQS_NO_XWAYLAND");
         compositor.initialize();
         qputenv("BQS_NO_XWAYLAND", "1");
@@ -598,8 +719,6 @@ struct X11Desktop
         return focus && focus->waylandClient() == server->client();
     }
 
-    bqs::Compositor compositor;
-    bqs::NestedWindow window;
     bqs::platform::XWaylandServer *server = nullptr;
 };
 
@@ -619,7 +738,8 @@ private Q_SLOTS:
     void keysReachEveryClientKeyboard_data();
     void keysReachEveryClientKeyboard();
     void copyOutlivesRepeatedSetSelection();
-    void dragReachesTarget();
+    void dragBetweenClients_data();
+    void dragBetweenClients();
     void clipboardCrossesToX11();
     void middleClickPastesWhatIsMarked();
     void kmsKeysReachLauncherSearch();
@@ -1161,45 +1281,209 @@ void MultiDisplayTest::copyOutlivesRepeatedSetSelection()
     QVERIFY(!pasting.devices[0].selection && !pasting.devices[1].selection);
 }
 
-//! The drag of a detached tab, which B.QS drives itself; see Compositor::handleMouseMove().
-void MultiDisplayTest::dragReachesTarget()
+void MultiDisplayTest::dragBetweenClients_data()
 {
-    bqs::Compositor compositor;
-    compositor.setSocketName(QStringLiteral("bqs-drag-%1").arg(QCoreApplication::applicationPid()).toUtf8());
-    compositor.setOutputSize({640, 480}, 60000);
-    compositor.initialize();
-    ClipboardClient dragging(&compositor), target(&compositor);
-    const auto dispatch = [&] { return dispatchClients(&compositor, {&dragging, &target}); };
-    QVERIFY(dragging.connect() && target.connect() && dispatch());
-    QVERIFY(dragging.setUp() && target.setUp() && dispatch());
-    bqs::DataDevice *device = compositor.dataDevice();
+    QTest::addColumn<int>("sourceVersion");
+    QTest::addColumn<int>("targetVersion");
+    QTest::newRow("actions") << 3 << 3;
+    QTest::newRow("old source") << 1 << 3;
+    QTest::newRow("old target") << 3 << 1;
+    QTest::newRow("both old") << 1 << 1;
+}
 
+//! Press in one window, release over another, with everything the two are told on the way.
+void MultiDisplayTest::dragBetweenClients()
+{
+    QFETCH(int, sourceVersion);
+    QFETCH(int, targetVersion);
+    const bool sourceActs = sourceVersion >= 3, targetActs = targetVersion >= 3;
+    NestedDesktop desktop;
+    bqs::Compositor &compositor = desktop.compositor;
+    compositor.initialize();
+    ClipboardClient source(&compositor, sourceVersion), target(&compositor, targetVersion);
+    const auto dispatch = [&] { return dispatchClients(&compositor, {&source, &target}); };
+    QVERIFY(source.connect() && target.connect() && dispatch());
+    QVERIFY(source.setUp() && target.setUp() && dispatch());
+    source.map(Qt::red);
+    target.map(Qt::blue);
+    const auto windows = [&] { return compositor.findChild<bqs::wm::WindowManager *>()->windowsInCreationOrder(); };
+    QTRY_COMPARE(dispatch() ? windows().size() : 0, 2);
+    bqs::wm::Window *from = windows().at(0), *to = windows().at(1);
+    from->setPosition({40, 60});
+    to->setPosition({340, 60});
+    // Or the first frame finds a place for them.
+    from->markPlaced();
+    to->markPlaced();
+    const QPoint start = from->clientRect().topLeft() + QPoint(20, 20), end = to->clientRect().topLeft();
+    const QPoint desk(300, 400);
+    auto &events = target.devices[0].events;
+    const auto begin = [&](ClipboardClient::Source &what, uint actions) {
+        source.offer(&what, {kTextType, "image/x-test"}, actions);
+        compositor.handleMousePress(start, Qt::LeftButton);
+        source.startDrag(what);
+        events.clear();
+        return dispatch() && what.cancelled == 0;
+    };
+    const auto release = [&](const QPoint &position) {
+        compositor.handleMouseRelease(position, Qt::LeftButton, Qt::NoButton);
+        return dispatch();
+    };
+    const auto key = [&](QEvent::Type type, Qt::Key key, Qt::KeyboardModifiers modifiers = {}) {
+        QKeyEvent event(type, key, modifiers, key == Qt::Key_Escape ? 9 : 50, 0, 0);
+        type == QEvent::KeyPress ? compositor.handleKeyPress(&event) : compositor.handleKeyRelease(&event);
+        return dispatch();
+    };
+    constexpr uint copy = bqs::CopyAction, move = bqs::MoveAction, ask = bqs::AskAction;
+
+    // The whole way: the source hears what the target thinks, and the target gets the data.
     ClipboardClient::Source tab("tab");
-    dragging.offer(&tab, {kTextType});
-    wl_data_device_start_drag(dragging.devices[0].proxy, tab.proxy, dragging.surface, nullptr, 0);
+    QVERIFY(begin(tab, copy | move));
+    QCOMPARE(source.pointerEvents, (QStringList{"enter", "press", "leave"}));
+    QVERIFY(events.isEmpty());
+    compositor.handleMouseMove(end + QPoint(10, 20));
+    compositor.handleMouseMove(end + QPoint(11, 21));
     QVERIFY(dispatch());
-    device->dragMove(target.serverSurface(), {10, 20});
-    device->dragMove(target.serverSurface(), {11, 21});
+    QCOMPARE(events, (QStringList{"enter 10,20", "motion 10,20", "motion 11,21"}));
+    QCOMPARE(target.devices[0].types[target.devices[0].drag], (QStringList{kTextType, "image/x-test"}));
+    QVERIFY(tab.events.isEmpty());
+    target.answerDrag(kTextType, copy | move, move);
     QVERIFY(dispatch());
-    QCOMPARE(target.devices[0].events, (QStringList{"enter 10,20", "motion 10,20", "motion 11,21"}));
+    // Who knows no actions copies.
+    const uint agreed = sourceActs && targetActs ? move : copy;
+    QCOMPARE(tab.events, sourceActs ? QStringList({QString("target ") + kTextType, QString("action %1").arg(agreed)})
+                                    : QStringList({QString("target ") + kTextType}));
+    QCOMPARE(target.dragAction, targetActs ? agreed : 0);
+    tab.events.clear();
+    if (sourceActs && targetActs) {
+        QVERIFY(key(QEvent::KeyPress, Qt::Key_Control));
+        QCOMPARE(target.dragAction, copy);
+        QVERIFY(key(QEvent::KeyRelease, Qt::Key_Control, Qt::ControlModifier));
+        QCOMPARE(target.dragAction, move);
+        QCOMPARE(tab.events, (QStringList{"action 1", "action 2"}));
+        tab.events.clear();
+    }
+    QVERIFY(release(end + QPoint(11, 21)));
+    QCOMPARE(events.mid(events.size() - 2), (QStringList{"drop", "leave"}));
+    QCOMPARE(tab.events, sourceActs ? QStringList{"dropped"} : QStringList());
     QCOMPARE(target.receive(target.devices[0].drag, kTextType, dispatch), "tab");
-    device->dragMove(nullptr, {});
-    device->dragMove(target.serverSurface(), {5, 5});
-    device->drop();
+    target.finishDrag();
     QVERIFY(dispatch());
-    QCOMPARE(target.devices[0].events.mid(3),
-             (QStringList{"leave", "enter 5,5", "motion 5,5", "drop", "leave"}));
+    QCOMPARE(tab.events, sourceActs ? (QStringList{"dropped", "finished"}) : QStringList());
     QCOMPARE(tab.cancelled, 0);
     QCOMPARE(target.devices[0].selection, nullptr);
+    // The pointer is the target's again, and nobody has seen the button go up.
+    QVERIFY(target.pointerEvents.contains("enter"));
+    QVERIFY(!source.pointerEvents.contains("release") && !target.pointerEvents.contains("release"));
 
-    // Dropped on nothing.
+    // In and out again: the source learns that nobody takes it any more. Then dropped on the desktop.
     ClipboardClient::Source lost("lost");
-    dragging.offer(&lost, {kTextType});
-    wl_data_device_start_drag(dragging.devices[0].proxy, lost.proxy, dragging.surface, nullptr, 0);
+    QVERIFY(begin(lost, copy));
+    compositor.handleMouseMove(end + QPoint(5, 5));
     QVERIFY(dispatch());
-    device->drop();
+    target.answerDrag(kTextType, copy, copy);
     QVERIFY(dispatch());
+    wl_data_offer *left = target.devices[0].drag;
+    compositor.handleMouseMove(desk);
+    QVERIFY(dispatch());
+    QCOMPARE(events.value(events.size() - 1), "leave");
+    QCOMPARE(lost.events.mid(sourceActs ? 2 : 1), sourceActs ? (QStringList{"target ", "action 0"}) : QStringList{"target "});
+    QCOMPARE(target.receive(left, kTextType, dispatch), "");
+    QVERIFY(release(desk));
     QCOMPARE(lost.cancelled, 1);
+
+    // Over a window that does not want it.
+    ClipboardClient::Source unwanted("unwanted");
+    QVERIFY(begin(unwanted, copy));
+    compositor.handleMouseMove(end + QPoint(5, 5));
+    QVERIFY(dispatch() && release(end + QPoint(5, 5)));
+    QCOMPARE(unwanted.cancelled, 1);
+    QVERIFY(!events.contains("drop"));
+
+    // Escape ends it, and the button that is still down is nobody's.
+    ClipboardClient::Source escaped("escaped");
+    QVERIFY(begin(escaped, copy));
+    compositor.handleMouseMove(end + QPoint(5, 5));
+    QVERIFY(dispatch());
+    target.answerDrag(kTextType, copy, copy);
+    QVERIFY(dispatch() && key(QEvent::KeyPress, Qt::Key_Escape) && key(QEvent::KeyRelease, Qt::Key_Escape));
+    QCOMPARE(escaped.cancelled, 1);
+    QCOMPARE(events.value(events.size() - 1), "leave");
+    source.pointerEvents.clear();
+    target.pointerEvents.clear();
+    QVERIFY(release(end + QPoint(5, 5)));
+    QVERIFY(!target.pointerEvents.contains("release"));
+    QVERIFY(!events.contains("drop"));
+
+    // The source goes away in the middle of it.
+    ClipboardClient::Source gone("gone");
+    QVERIFY(begin(gone, copy));
+    compositor.handleMouseMove(end + QPoint(5, 5));
+    QVERIFY(dispatch());
+    wl_data_source_destroy(gone.proxy);
+    QVERIFY(dispatch());
+    QCOMPARE(events.value(events.size() - 1), "leave");
+    QVERIFY(release(end + QPoint(5, 5)));
+
+    if (sourceActs && targetActs) {
+        // Shift asks for a move, and gets it although the target prefers a copy and repeats that after the drop.
+        ClipboardClient::Source moved("moved");
+        QVERIFY(begin(moved, copy | move));
+        compositor.handleMouseMove(end + QPoint(5, 5));
+        QVERIFY(dispatch());
+        target.answerDrag(kTextType, copy | move, copy);
+        QVERIFY(dispatch() && key(QEvent::KeyPress, Qt::Key_Shift) && release(end + QPoint(5, 5)));
+        target.answerDrag(kTextType, copy | move, copy);
+        QVERIFY(dispatch() && key(QEvent::KeyRelease, Qt::Key_Shift, Qt::ShiftModifier));
+        target.finishDrag();
+        QVERIFY(dispatch());
+        QCOMPARE(target.dragAction, move);
+        QCOMPARE(moved.events.mid(moved.events.size() - 3), (QStringList{"action 2", "dropped", "finished"}));
+
+        // "Ask": the user decides after the drop.
+        ClipboardClient::Source asked("asked");
+        QVERIFY(begin(asked, copy | move | ask));
+        compositor.handleMouseMove(end + QPoint(5, 5));
+        QVERIFY(dispatch());
+        target.answerDrag(kTextType, copy | move | ask, ask);
+        QVERIFY(dispatch() && release(end + QPoint(5, 5)));
+        QCOMPARE(target.dragAction, ask);
+        target.answerDrag(kTextType, copy | move, move);
+        target.finishDrag();
+        QVERIFY(dispatch());
+        QCOMPARE(asked.events.mid(asked.events.size() - 3), (QStringList{"dropped", "action 2", "finished"}));
+
+        // Or against it.
+        ClipboardClient::Source dismissed("dismissed");
+        QVERIFY(begin(dismissed, copy | ask));
+        compositor.handleMouseMove(end + QPoint(5, 5));
+        QVERIFY(dispatch());
+        target.answerDrag(kTextType, copy | ask, ask);
+        QVERIFY(dispatch() && release(end + QPoint(5, 5)));
+        wl_data_offer_destroy(target.devices[0].drag);
+        QVERIFY(dispatch());
+        QCOMPARE(dismissed.cancelled, 1);
+        QVERIFY(!dismissed.events.contains("finished"));
+    }
+
+    // Without the button there is nothing to drag with.
+    ClipboardClient::Source refused("refused");
+    source.offer(&refused, {kTextType}, copy);
+    source.startDrag(refused);
+    QVERIFY(dispatch());
+    QCOMPARE(refused.cancelled, 1);
+    compositor.handleMouseMove(end + QPoint(5, 5));
+    target.pointerEvents.clear();
+    compositor.handleMousePress(end + QPoint(5, 5), Qt::LeftButton);
+    QVERIFY(release(end + QPoint(5, 5)));
+    QCOMPARE(target.pointerEvents.mid(target.pointerEvents.size() - 2), (QStringList{"press", "release"}));
+
+    // B.QS exits while a target still has the data to come.
+    ClipboardClient::Source unfinished("unfinished");
+    QVERIFY(begin(unfinished, copy));
+    compositor.handleMouseMove(end + QPoint(5, 5));
+    QVERIFY(dispatch());
+    target.answerDrag(kTextType, copy, copy);
+    QVERIFY(dispatch() && release(end + QPoint(5, 5)));
 }
 
 /*

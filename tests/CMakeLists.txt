@@ -71,17 +71,19 @@ endif()
 pkg_check_modules(WaylandClient REQUIRED IMPORTED_TARGET wayland-client)
 pkg_get_variable(WAYLAND_PROTOCOLS_DIR wayland-protocols pkgdatadir)
 pkg_get_variable(WAYLAND_SCANNER wayland-scanner wayland_scanner)
-# The header alone: the marshalling code is the compositor's own copy.
-set(PRIMARY_SELECTION_HEADER "${CMAKE_CURRENT_BINARY_DIR}/primary-selection-client-protocol.h")
-add_custom_command(OUTPUT "${PRIMARY_SELECTION_HEADER}"
-    COMMAND "${WAYLAND_SCANNER}" client-header
-        "${WAYLAND_PROTOCOLS_DIR}/unstable/primary-selection/primary-selection-unstable-v1.xml"
-        "${PRIMARY_SELECTION_HEADER}"
-    VERBATIM
-)
+# The headers alone: the marshalling code is the compositor's own copy.
+foreach(protocol IN ITEMS unstable/primary-selection/primary-selection-unstable-v1 stable/xdg-shell/xdg-shell)
+    get_filename_component(header "${protocol}" NAME)
+    string(REPLACE "-unstable-v1" "" header "${CMAKE_CURRENT_BINARY_DIR}/${header}-client-protocol.h")
+    add_custom_command(OUTPUT "${header}"
+        COMMAND "${WAYLAND_SCANNER}" client-header "${WAYLAND_PROTOCOLS_DIR}/${protocol}.xml" "${header}"
+        VERBATIM
+    )
+    list(APPEND CLIENT_PROTOCOL_HEADERS "${header}")
+endforeach()
 qt_add_executable(tst_multidisplay
     tst_multidisplay.cpp
-    "${PRIMARY_SELECTION_HEADER}"
+    ${CLIENT_PROTOCOL_HEADERS}
 )
 target_include_directories(tst_multidisplay PRIVATE "${CMAKE_CURRENT_BINARY_DIR}")
 target_compile_definitions(tst_multidisplay PRIVATE QT_STATICPLUGIN)

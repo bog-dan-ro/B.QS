@@ -1,15 +1,13 @@
 #pragma once
 
+#include "compositor/Drag.hpp"
 #include "compositor/Selection.hpp"
-
-#include <QPointer>
 
 #include <QtWaylandCompositor/private/qwayland-server-wayland.h>
 
 #include <memory>
 
 class QWaylandCompositor;
-class QWaylandSurface;
 
 namespace bqs {
 
@@ -18,8 +16,9 @@ namespace bqs {
  *
  * This is wl_data_device in place of QtWayland's, which loses what a GTK 3
  * application copies (see Selection), talks to only one of a client's data
- * devices, and has no way to offer data that the compositor would have to fetch
- * first - which is what anything copied in an X11 application is.
+ * devices, knows nothing of copying and moving, and has no way to offer data
+ * that the compositor would have to fetch first - which is what anything copied
+ * in an X11 application is.
  */
 class DataDevice final : public Selection, public QtWaylandServer::wl_data_device
 {
@@ -30,10 +29,12 @@ public:
     explicit DataDevice(QWaylandCompositor *compositor);
     ~DataDevice() override;
 
-    //! Qt's QWaylandDrag, on this data device.
-    void dragMove(QWaylandSurface *target, const QPointF &position);
-    void drop();
-    void cancelDrag();
+    //! Tell the client of \a surface that \a drag is over it at \a position.
+    DragTarget *enterDrag(const Drag *drag, QWaylandSurface *surface, const QPointF &position);
+
+Q_SIGNALS:
+    //! A client wants to drag from \a origin. Refuse with Drag::cancel().
+    void dragRequested(Drag *drag, QWaylandSurface *origin);
 
 protected:
     void sendSelection(wl_client *client) override;
@@ -45,18 +46,15 @@ protected:
 
 private:
     class Manager;
+    class Target;
 
     void addClientDevice(wl_client *client, uint32_t id, int version);
     void sendSelection(Resource *resource);
-    void setDragFocus(QWaylandSurface *surface, const QPointF &position);
 
     QWaylandCompositor *m_compositor = nullptr;
     std::unique_ptr<Manager> m_manager;
-
-    QPointer<SelectionSource> m_dragSource;
-    wl_client *m_dragClient = nullptr;
-    QPointer<QWaylandSurface> m_dragFocus;
-    QList<Resource *> m_dragTargets;
+    //! Those that still use a device.
+    QList<Target *> m_targets;
 };
 
 } // namespace bqs

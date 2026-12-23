@@ -1,5 +1,7 @@
 #include "compositor/Compositor.hpp"
+#include "compositor/DataDevice.hpp"
 #include "compositor/SurfaceView.hpp"
+#include "platform/XWaylandServer.hpp"
 #include "platform/backend/NestedWindow.hpp"
 #include "shell/Shell.hpp"
 #include "shell/Desktop.hpp"
@@ -13,6 +15,7 @@
 #endif
 
 #include <QApplication>
+#include <QDeadlineTimer>
 #include <QDir>
 #include <QJsonArray>
 #include <QJsonDocument>
@@ -28,6 +31,7 @@
 #include <QAbstractButton>
 #include <QPushButton>
 #include <QSocketNotifier>
+#include <QStandardPaths>
 #include <QSurfaceFormat>
 #include <QTemporaryDir>
 #include <QTemporaryFile>
@@ -44,6 +48,11 @@
 #include <unistd.h>
 #include <wayland-client.h>
 #include <wayland-server-core.h>
+#include <xcb/xcb.h>
+
+#include <deque>
+#include <functional>
+#include <optional>
 
 Q_IMPORT_PLUGIN(BqsDmabufIntegrationPlugin)
 
@@ -143,6 +152,371 @@ int runProbe(QApplication &app)
     return app.exec();
 }
 
+constexpr char kTextType[] = "text/plain;charset=utf-8";
+
+using Dispatch = std::function<bool()>;
+
+//! A Wayland client that copies, pastes and is dragged to, in this process.
+class ClipboardClient final
+{
+public:
+    struct Source
+    {
+        explicit Source(const QByteArray &data) : data(data) {}
+        wl_data_source *proxy = nullptr;
+        QByteArray data;
+        int cancelled = 0;
+    };
+    struct Device
+    {
+        wl_data_device *proxy = nullptr;
+        wl_data_offer *selection = nullptr;
+        wl_data_offer *drag = nullptr;
+        QMap<wl_data_offer *, QStringList> types;
+        QStringList events;
+    };
+
+    explicit ClipboardClient(bqs::Compositor *compositor) : m_server(compositor) {}
+    ~ClipboardClient()
+    {
+        if (display)
+            wl_display_disconnect(display);
+        if (m_peer)
+            wl_client_destroy(m_peer);
+    }
+    Q_DISABLE_COPY(ClipboardClient)
+
+    //! Dispatch, then setUp().
+    bool connect()
+    {
+        int sockets[2];
+        if (socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, sockets) != 0)
+            return false;
+        m_peer = wl_client_create(m_server->display(), sockets[0]);
+        display = wl_display_connect_to_fd(sockets[1]);
+        if (!m_peer || !display)
+            return false;
+        static const wl_registry_listener listener{
+            [](void *data, wl_registry *registry, uint32_t name, const char *interface, uint32_t) {
+                auto *self = static_cast<ClipboardClient *>(data);
+                const auto bind = [&](auto *&global, const wl_interface *type, uint32_t version) {
+                    if (qstrcmp(interface, type->name) == 0)
+                        global = static_cast<std::remove_reference_t<decltype(global)>>(
+                                wl_registry_bind(registry, name, type, version));
+                };
+                bind(self->m_compositor, &wl_compositor_interface, 4);
+                bind(self->m_seat, &wl_seat_interface, 4);
+                bind(self->m_manager, &wl_data_device_manager_interface, 1);
+            },
+            [](void *, wl_registry *, uint32_t) {},
+        };
+        wl_registry_add_listener(wl_display_get_registry(display), &listener, this);
+        return true;
+    }
+
+    bool setUp()
+    {
+        if (!m_compositor || !m_seat || !m_manager)
+            return false;
+        addDevice();
+        surface = wl_compositor_create_surface(m_compositor);
+        return true;
+    }
+
+    void addDevice()
+    {
+        static const wl_data_offer_listener offerListener{
+            [](void *data, wl_data_offer *offer, const char *type) {
+                static_cast<Device *>(data)->types[offer].append(QString::fromUtf8(type));
+            },
+            [](void *, wl_data_offer *, uint32_t) {},
+            [](void *, wl_data_offer *, uint32_t) {},
+        };
+        static const auto at = [](wl_fixed_t x, wl_fixed_t y) {
+            return QStringLiteral(" %1,%2").arg(wl_fixed_to_int(x)).arg(wl_fixed_to_int(y));
+        };
+        static const wl_data_device_listener listener{
+            [](void *data, wl_data_device *, wl_data_offer *offer) {
+                wl_data_offer_add_listener(offer, &offerListener, data);
+            },
+            [](void *data, wl_data_device *, uint32_t, wl_surface *, wl_fixed_t x, wl_fixed_t y, wl_data_offer *offer) {
+                static_cast<Device *>(data)->events.append("enter" + at(x, y));
+                static_cast<Device *>(data)->drag = offer;
+            },
+            [](void *data, wl_data_device *) { static_cast<Device *>(data)->events.append("leave"); },
+            [](void *data, wl_data_device *, uint32_t, wl_fixed_t x, wl_fixed_t y) {
+                static_cast<Device *>(data)->events.append("motion" + at(x, y));
+            },
+            [](void *data, wl_data_device *) { static_cast<Device *>(data)->events.append("drop"); },
+            [](void *data, wl_data_device *, wl_data_offer *offer) { static_cast<Device *>(data)->selection = offer; },
+        };
+        Device &device = devices.emplace_back();
+        device.proxy = wl_data_device_manager_get_data_device(m_manager, m_seat);
+        wl_data_device_add_listener(device.proxy, &listener, &device);
+    }
+
+    QWaylandSurface *serverSurface() const
+    {
+        return QWaylandSurface::fromResource(
+                wl_client_get_object(m_peer, wl_proxy_get_id(reinterpret_cast<wl_proxy *>(surface))));
+    }
+    bool focus() const { return m_server->defaultSeat()->setKeyboardFocus(serverSurface()); }
+
+    void offer(Source *source, const QList<QByteArray> &types) const
+    {
+        static const wl_data_source_listener listener{
+            [](void *, wl_data_source *, const char *) {},
+            [](void *data, wl_data_source *, const char *, int32_t fd) {
+                // Room for all of it: nobody reads while this writes.
+                const QByteArray &bytes = static_cast<Source *>(data)->data;
+                fcntl(fd, F_SETPIPE_SZ, 1024 * 1024);
+                [[maybe_unused]] const auto written = ::write(fd, bytes.constData(), bytes.size());
+                ::close(fd);
+            },
+            // As GTK does: a cancelled source is of no more use.
+            [](void *data, wl_data_source *proxy) {
+                ++static_cast<Source *>(data)->cancelled;
+                wl_data_source_destroy(proxy);
+            },
+            [](void *, wl_data_source *) {},
+            [](void *, wl_data_source *) {},
+            [](void *, wl_data_source *, uint32_t) {},
+        };
+        source->proxy = wl_data_device_manager_create_data_source(m_manager);
+        wl_data_source_add_listener(source->proxy, &listener, source);
+        for (const QByteArray &type : types)
+            wl_data_source_offer(source->proxy, type);
+    }
+    void copy(const Source &source) const { wl_data_device_set_selection(devices.front().proxy, source.proxy, 0); }
+
+    QStringList types() const { return devices.front().types.value(devices.front().selection); }
+    QByteArray paste(const char *type, const Dispatch &dispatch) const
+    {
+        return types().contains(QLatin1String(type)) ? receive(devices.front().selection, type, dispatch)
+                                                     : "not offered";
+    }
+    static QByteArray receive(wl_data_offer *offer, const char *type, const Dispatch &dispatch)
+    {
+        int fds[2];
+        if (!offer || ::pipe2(fds, O_CLOEXEC) != 0)
+            return "no offer or pipe";
+        fcntl(fds[0], F_SETFL, O_NONBLOCK);
+        wl_data_offer_receive(offer, type, fds[1]);
+        ::close(fds[1]);
+        QByteArray result;
+        const auto closeFd = qScopeGuard([&] { ::close(fds[0]); });
+        for (QDeadlineTimer deadline(5000); !deadline.hasExpired() && dispatch();) {
+            char bytes[65536];
+            const auto count = ::read(fds[0], bytes, sizeof(bytes));
+            if (count == 0)
+                return result;
+            if (count > 0)
+                result.append(bytes, count);
+        }
+        return "never finished";
+    }
+
+    wl_display *display = nullptr;
+    wl_surface *surface = nullptr;
+    std::deque<Device> devices; // Its elements stay where they are.
+
+private:
+    bqs::Compositor *m_server;
+    wl_client *m_peer = nullptr;
+    wl_compositor *m_compositor = nullptr;
+    wl_seat *m_seat = nullptr;
+    wl_data_device_manager *m_manager = nullptr;
+};
+
+bool dispatchClients(bqs::Compositor *compositor, const QList<ClipboardClient *> &clients)
+{
+    for (int i = 0; i < 3; ++i) {
+        for (ClipboardClient *client : clients) {
+            if (client->display && wl_display_flush(client->display) < 0)
+                return false;
+        }
+        if (wl_event_loop_dispatch(wl_display_get_event_loop(compositor->display()), 0) < 0)
+            return false;
+        QCoreApplication::processEvents();
+        wl_display_flush_clients(compositor->display());
+        for (ClipboardClient *client : clients) {
+            pollfd fd{client->display ? wl_display_get_fd(client->display) : -1, POLLIN, 0};
+            if (client->display && poll(&fd, 1, 0) > 0 && wl_display_dispatch(client->display) < 0)
+                return false;
+        }
+    }
+    return true;
+}
+
+//! An X11 client that copies and pastes, by ICCCM and in pieces if need be.
+class X11Client final
+{
+public:
+    explicit X11Client(const QString &display) : m_connection(xcb_connect(display.toLatin1(), nullptr))
+    {
+        if (!isConnected())
+            return;
+        const xcb_screen_t *screen = xcb_setup_roots_iterator(xcb_get_setup(m_connection)).data;
+        m_window = xcb_generate_id(m_connection);
+        // Without a background it paints nothing, and B.QS never sees a window.
+        const uint32_t values[] = {screen->white_pixel, XCB_EVENT_MASK_PROPERTY_CHANGE};
+        xcb_create_window(m_connection, XCB_COPY_FROM_PARENT, m_window, screen->root, 0, 0, 200, 100, 0,
+                          XCB_WINDOW_CLASS_INPUT_OUTPUT, screen->root_visual,
+                          XCB_CW_BACK_PIXEL | XCB_CW_EVENT_MASK, values);
+    }
+    ~X11Client() { xcb_disconnect(m_connection); }
+    Q_DISABLE_COPY(X11Client)
+
+    bool isConnected() const { return !xcb_connection_has_error(m_connection); }
+    void map()
+    {
+        xcb_map_window(m_connection, m_window);
+        xcb_flush(m_connection);
+    }
+    void sync() { atom("SYNC"); }
+
+    xcb_atom_t atom(const QByteArray &name)
+    {
+        if (!m_atoms.contains(name)) {
+            auto *reply = xcb_intern_atom_reply(
+                    m_connection, xcb_intern_atom(m_connection, 0, name.size(), name.constData()), nullptr);
+            m_atoms.insert(name, reply ? reply->atom : xcb_atom_t(XCB_ATOM_NONE));
+            free(reply);
+        }
+        return m_atoms.value(name);
+    }
+    QByteArray atomBytes(const QByteArray &name)
+    {
+        const xcb_atom_t value = atom(name);
+        return QByteArray(reinterpret_cast<const char *>(&value), sizeof(value));
+    }
+
+    //! Own the selection with \a data by target; nothing gives it up.
+    void copy(const QMap<QByteArray, QByteArray> &data)
+    {
+        m_data = data;
+        xcb_set_selection_owner(m_connection, data.isEmpty() ? xcb_window_t(XCB_WINDOW_NONE) : m_window,
+                                atom("CLIPBOARD"), XCB_CURRENT_TIME);
+        xcb_flush(m_connection);
+    }
+
+    QByteArray convert(const QByteArray &target, const Dispatch &dispatch)
+    {
+        m_received.reset();
+        m_result.clear();
+        m_inPieces = false;
+        xcb_convert_selection(m_connection, m_window, atom("CLIPBOARD"), atom(target), atom("RESULT"),
+                              XCB_CURRENT_TIME);
+        xcb_flush(m_connection);
+        for (QDeadlineTimer deadline(5000); !deadline.hasExpired() && dispatch();) {
+            if (m_received)
+                return *m_received ? m_result : "refused";
+        }
+        return "never finished";
+    }
+
+    void dispatch()
+    {
+        while (xcb_generic_event_t *event = xcb_poll_for_event(m_connection)) {
+            const int type = event->response_type & 0x7f;
+            if (type == XCB_SELECTION_NOTIFY) {
+                if (reinterpret_cast<xcb_selection_notify_event_t *>(event)->property == XCB_ATOM_NONE)
+                    m_received = false;
+                else
+                    readResult();
+            } else if (type == XCB_SELECTION_REQUEST) {
+                serve(*reinterpret_cast<xcb_selection_request_event_t *>(event));
+            } else if (type == XCB_PROPERTY_NOTIFY) {
+                const auto *notify = reinterpret_cast<xcb_property_notify_event_t *>(event);
+                if (notify->state == XCB_PROPERTY_NEW_VALUE && notify->window == m_window && m_inPieces
+                    && notify->atom == atom("RESULT")) {
+                    readResult();
+                } else if (notify->state == XCB_PROPERTY_DELETE && m_pieces.contains(notify->window)) {
+                    sendPiece(notify->window);
+                }
+            }
+            free(event);
+        }
+        xcb_flush(m_connection);
+    }
+
+private:
+    struct Pieces
+    {
+        xcb_atom_t property, type;
+        QByteArray rest;
+    };
+
+    void readResult()
+    {
+        auto *reply = xcb_get_property_reply(m_connection,
+                                             xcb_get_property(m_connection, 1, m_window, atom("RESULT"),
+                                                              XCB_GET_PROPERTY_TYPE_ANY, 0, 1 << 24),
+                                             nullptr);
+        const auto freeReply = qScopeGuard([&] { free(reply); });
+        if (!m_inPieces && reply->type == atom("INCR")) {
+            m_inPieces = true;
+            return;
+        }
+        const int size = xcb_get_property_value_length(reply);
+        m_result.append(static_cast<const char *>(xcb_get_property_value(reply)), size);
+        if (!m_inPieces || size == 0)
+            m_received = true;
+    }
+
+    void serve(const xcb_selection_request_event_t &request)
+    {
+        const auto set = [&](xcb_atom_t type, int format, const QByteArray &data) {
+            xcb_change_property(m_connection, XCB_PROP_MODE_REPLACE, request.requestor, request.property, type, format,
+                                data.size() / (format / 8), data.constData());
+        };
+        bool answered = true;
+        const QByteArray target = m_atoms.key(request.target);
+        if (target == "TARGETS") {
+            QByteArray targets = atomBytes("TARGETS");
+            for (auto it = m_data.cbegin(); it != m_data.cend(); ++it)
+                targets += atomBytes(it.key());
+            set(XCB_ATOM_ATOM, 32, targets);
+        } else if (!m_data.contains(target)) {
+            answered = false;
+        } else if (m_data.value(target).size() < 50000) {
+            set(request.target, 8, m_data.value(target));
+        } else {
+            const uint32_t events = XCB_EVENT_MASK_PROPERTY_CHANGE;
+            xcb_change_window_attributes(m_connection, request.requestor, XCB_CW_EVENT_MASK, &events);
+            m_pieces.insert(request.requestor, {request.property, request.target, m_data.value(target)});
+            set(atom("INCR"), 32, QByteArray(4, '\0'));
+        }
+        xcb_selection_notify_event_t notify = {};
+        notify.response_type = XCB_SELECTION_NOTIFY;
+        notify.requestor = request.requestor;
+        notify.selection = request.selection;
+        notify.target = request.target;
+        notify.property = answered ? request.property : xcb_atom_t(XCB_ATOM_NONE);
+        xcb_send_event(m_connection, 0, request.requestor, 0, reinterpret_cast<const char *>(&notify));
+    }
+
+    void sendPiece(xcb_window_t requestor)
+    {
+        Pieces &pieces = m_pieces[requestor];
+        const QByteArray piece = pieces.rest.left(50000);
+        pieces.rest.remove(0, piece.size());
+        xcb_change_property(m_connection, XCB_PROP_MODE_REPLACE, requestor, pieces.property, pieces.type, 8,
+                            piece.size(), piece.constData());
+        if (piece.isEmpty())
+            m_pieces.remove(requestor);
+    }
+
+    xcb_connection_t *m_connection;
+    xcb_window_t m_window = XCB_WINDOW_NONE;
+    QHash<QByteArray, xcb_atom_t> m_atoms;
+    QMap<QByteArray, QByteArray> m_data;
+    QHash<xcb_window_t, Pieces> m_pieces;
+    std::optional<bool> m_received;
+    QByteArray m_result;
+    bool m_inPieces = false;
+};
+
 }
 
 class MultiDisplayTest final : public QObject
@@ -159,6 +533,8 @@ private Q_SLOTS:
     void keysReachEveryClientKeyboard_data();
     void keysReachEveryClientKeyboard();
     void copyOutlivesRepeatedSetSelection();
+    void dragReachesTarget();
+    void clipboardCrossesToX11();
     void kmsKeysReachLauncherSearch();
     void altTabWindowFocus_data();
     void altTabWindowFocus();
@@ -636,183 +1012,211 @@ void MultiDisplayTest::copyOutlivesRepeatedSetSelection()
     compositor.setSocketName(QStringLiteral("bqs-selection-%1").arg(QCoreApplication::applicationPid()).toUtf8());
     compositor.setOutputSize({640, 480}, 60000);
     compositor.initialize();
-
-    static constexpr char kText[] = "text/plain;charset=utf-8";
-    struct Source {
-        wl_data_source *proxy = nullptr;
-        QByteArray data;
-        int cancelled = 0;
-    };
-    struct Client {
-        wl_client *peer = nullptr;
-        wl_display *display = nullptr;
-        wl_compositor *compositor = nullptr;
-        wl_seat *seat = nullptr;
-        wl_data_device_manager *manager = nullptr;
-        wl_data_device *device = nullptr;
-        wl_surface *surface = nullptr;
-        wl_data_offer *selection = nullptr;
-        QMap<wl_data_offer *, QStringList> offers;
-    } copying, pasting;
-
-    static const wl_registry_listener registryListener{
-        [](void *data, wl_registry *registry, uint32_t name, const char *interface, uint32_t) {
-            auto &c = *static_cast<Client *>(data);
-            const QByteArrayView iface(interface);
-            if (iface == "wl_compositor")
-                c.compositor = static_cast<wl_compositor *>(wl_registry_bind(registry, name, &wl_compositor_interface, 4));
-            else if (iface == "wl_seat")
-                c.seat = static_cast<wl_seat *>(wl_registry_bind(registry, name, &wl_seat_interface, 4));
-            else if (iface == "wl_data_device_manager")
-                c.manager = static_cast<wl_data_device_manager *>(
-                        wl_registry_bind(registry, name, &wl_data_device_manager_interface, 1));
-        },
-        [](void *, wl_registry *, uint32_t) {},
-    };
-    static const wl_data_offer_listener offerListener{
-        [](void *data, wl_data_offer *offer, const char *type) {
-            static_cast<Client *>(data)->offers[offer].append(QString::fromUtf8(type));
-        },
-        [](void *, wl_data_offer *, uint32_t) {},
-        [](void *, wl_data_offer *, uint32_t) {},
-    };
-    static const wl_data_device_listener deviceListener{
-        [](void *data, wl_data_device *, wl_data_offer *offer) { wl_data_offer_add_listener(offer, &offerListener, data); },
-        [](void *, wl_data_device *, uint32_t, wl_surface *, wl_fixed_t, wl_fixed_t, wl_data_offer *) {},
-        [](void *, wl_data_device *) {},
-        [](void *, wl_data_device *, uint32_t, wl_fixed_t, wl_fixed_t) {},
-        [](void *, wl_data_device *) {},
-        [](void *data, wl_data_device *, wl_data_offer *offer) { static_cast<Client *>(data)->selection = offer; },
-    };
-    // As GTK does: a cancelled source is of no more use and is destroyed.
-    static const wl_data_source_listener sourceListener{
-        [](void *, wl_data_source *, const char *) {},
-        [](void *data, wl_data_source *, const char *, int32_t fd) {
-            const QByteArray &bytes = static_cast<Source *>(data)->data;
-            [[maybe_unused]] const auto written = ::write(fd, bytes.constData(), bytes.size());
-            ::close(fd);
-        },
-        [](void *data, wl_data_source *proxy) {
-            auto &source = *static_cast<Source *>(data);
-            ++source.cancelled;
-            source.proxy = nullptr;
-            wl_data_source_destroy(proxy);
-        },
-        [](void *, wl_data_source *) {},
-        [](void *, wl_data_source *) {},
-        [](void *, wl_data_source *, uint32_t) {},
-    };
-
-    const auto dispatch = [&] {
-        for (int i = 0; i < 3; ++i) {
-            for (Client *c : {&copying, &pasting}) {
-                if (c->display && wl_display_flush(c->display) < 0)
-                    return false;
-            }
-            if (wl_event_loop_dispatch(wl_display_get_event_loop(compositor.display()), 0) < 0)
-                return false;
-            QCoreApplication::processEvents();
-            wl_display_flush_clients(compositor.display());
-            for (Client *c : {&copying, &pasting}) {
-                pollfd fd{c->display ? wl_display_get_fd(c->display) : -1, POLLIN, 0};
-                if (c->display && poll(&fd, 1, 0) > 0 && wl_display_dispatch(c->display) < 0)
-                    return false;
-            }
-        }
-        return true;
-    };
-    const auto disconnectClients = qScopeGuard([&] {
-        for (Client *c : {&copying, &pasting}) {
-            if (c->display)
-                wl_display_disconnect(c->display);
-            if (c->peer)
-                wl_client_destroy(c->peer);
-        }
-    });
-    for (Client *c : {&copying, &pasting}) {
-        int sockets[2];
-        QCOMPARE(socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, sockets), 0);
-        c->peer = wl_client_create(compositor.display(), sockets[0]);
-        c->display = wl_display_connect_to_fd(sockets[1]);
-        QVERIFY(c->peer && c->display);
-        wl_registry_add_listener(wl_display_get_registry(c->display), &registryListener, c);
-        QVERIFY(dispatch());
-        QVERIFY(c->compositor && c->seat && c->manager);
-        c->device = wl_data_device_manager_get_data_device(c->manager, c->seat);
-        wl_data_device_add_listener(c->device, &deviceListener, c);
-        // Qt asks the focused keyboard whose client is to be told.
-        wl_seat_get_keyboard(c->seat);
-        c->surface = wl_compositor_create_surface(c->compositor);
-    }
-    QVERIFY(dispatch());
-    const auto focus = [&](const Client &c) {
-        auto *surface = QWaylandSurface::fromResource(
-                wl_client_get_object(c.peer, wl_proxy_get_id(reinterpret_cast<wl_proxy *>(c.surface))));
-        return surface && compositor.defaultSeat()->setKeyboardFocus(surface) && dispatch();
-    };
-    const auto offer = [&](Source &source, const QByteArray &data) {
-        source.data = data;
-        source.proxy = wl_data_device_manager_create_data_source(copying.manager);
-        wl_data_source_add_listener(source.proxy, &sourceListener, &source);
-        wl_data_source_offer(source.proxy, kText);
-        wl_data_device_set_selection(copying.device, source.proxy, 0);
-    };
-    const auto paste = [&]() -> QByteArray {
-        if (!pasting.selection || !pasting.offers.value(pasting.selection).contains(QLatin1String(kText)))
-            return "nothing offered";
-        int fds[2];
-        if (::pipe2(fds, O_CLOEXEC | O_NONBLOCK) != 0)
-            return "no pipe";
-        wl_data_offer_receive(pasting.selection, kText, fds[1]);
-        ::close(fds[1]);
-        const bool dispatched = dispatch() && dispatch();
-        char bytes[64];
-        const auto count = ::read(fds[0], bytes, sizeof(bytes));
-        ::close(fds[0]);
-        return dispatched && count > 0 ? QByteArray(bytes, count) : "nothing sent";
-    };
+    ClipboardClient copying(&compositor), pasting(&compositor);
+    const auto dispatch = [&] { return dispatchClients(&compositor, {&copying, &pasting}); };
+    QVERIFY(copying.connect() && pasting.connect() && dispatch());
+    QVERIFY(copying.setUp() && pasting.setUp() && dispatch());
+    const auto paste = [&] { return pasting.paste(kTextType, dispatch); };
 
     // The copy as GTK 3 makes it, both requests in one go.
-    Source first;
-    QVERIFY(focus(copying));
-    offer(first, "first");
+    ClipboardClient::Source first("first");
+    QVERIFY(copying.focus() && dispatch());
+    copying.offer(&first, {kTextType});
+    copying.copy(first);
     wl_data_source_offer(first.proxy, "SAVE_TARGETS");
-    wl_data_device_set_selection(copying.device, first.proxy, 0);
+    copying.copy(first);
     QVERIFY(dispatch());
     QCOMPARE(first.cancelled, 0);
-    QVERIFY(focus(pasting));
+    QVERIFY(pasting.focus() && dispatch());
     QCOMPARE(paste(), "first");
     QCOMPARE(paste(), "first");
 
-    // Again much later, and then Qt must still see what does change.
-    QVERIFY(focus(copying));
-    wl_data_device_set_selection(copying.device, first.proxy, 0);
+    // Again much later, and what does change must still count.
+    QVERIFY(copying.focus() && dispatch());
+    copying.copy(first);
     QVERIFY(dispatch());
     QCOMPARE(first.cancelled, 0);
-    Source second;
-    offer(second, "second");
+    ClipboardClient::Source second("second");
+    copying.offer(&second, {kTextType});
+    copying.copy(second);
     QVERIFY(dispatch());
     QCOMPARE(first.cancelled, 1);
     QCOMPARE(second.cancelled, 0);
-    QVERIFY(focus(pasting));
+    QVERIFY(pasting.focus() && dispatch());
     QCOMPARE(paste(), "second");
 
-    // A source that is gone is not the selection, whatever takes its place.
+    // Whoever has the keyboard learns that the source is gone.
     wl_data_source_destroy(second.proxy);
     QVERIFY(dispatch());
-    Source third;
-    offer(third, "third");
-    wl_data_device_set_selection(copying.device, third.proxy, 0);
+    QVERIFY(!pasting.devices[0].selection);
+    ClipboardClient::Source third("third");
+    copying.offer(&third, {kTextType});
+    copying.copy(third);
+    copying.copy(third);
     QVERIFY(dispatch());
     QCOMPARE(third.cancelled, 0);
     QCOMPARE(paste(), "third");
 
-    // Clearing cancels it, and the device is still Qt's to destroy.
-    wl_data_device_set_selection(copying.device, nullptr, 0);
+    // Every data device of the client, also one it makes only now.
+    pasting.addDevice();
+    QVERIFY(dispatch());
+    QVERIFY(pasting.devices[0].selection && pasting.devices[1].selection);
+    QVERIFY(copying.focus() && dispatch() && pasting.focus() && dispatch());
+    QVERIFY(pasting.devices[0].selection != pasting.devices[1].selection);
+
+    // Cleared behind its back: it is told when it gets the keyboard again.
+    QVERIFY(copying.focus() && dispatch());
+    wl_data_device_set_selection(copying.devices[0].proxy, nullptr, 0);
     QVERIFY(dispatch());
     QCOMPARE(third.cancelled, 1);
-    wl_data_device_destroy(copying.device);
+    QVERIFY(pasting.devices[0].selection);
+    QVERIFY(pasting.focus() && dispatch());
+    QVERIFY(!pasting.devices[0].selection && !pasting.devices[1].selection);
+}
+
+//! The drag of a detached tab, which B.QS drives itself; see Compositor::handleMouseMove().
+void MultiDisplayTest::dragReachesTarget()
+{
+    bqs::Compositor compositor;
+    compositor.setSocketName(QStringLiteral("bqs-drag-%1").arg(QCoreApplication::applicationPid()).toUtf8());
+    compositor.setOutputSize({640, 480}, 60000);
+    compositor.initialize();
+    ClipboardClient dragging(&compositor), target(&compositor);
+    const auto dispatch = [&] { return dispatchClients(&compositor, {&dragging, &target}); };
+    QVERIFY(dragging.connect() && target.connect() && dispatch());
+    QVERIFY(dragging.setUp() && target.setUp() && dispatch());
+    bqs::DataDevice *device = compositor.dataDevice();
+
+    ClipboardClient::Source tab("tab");
+    dragging.offer(&tab, {kTextType});
+    wl_data_device_start_drag(dragging.devices[0].proxy, tab.proxy, dragging.surface, nullptr, 0);
     QVERIFY(dispatch());
+    device->dragMove(target.serverSurface(), {10, 20});
+    device->dragMove(target.serverSurface(), {11, 21});
+    QVERIFY(dispatch());
+    QCOMPARE(target.devices[0].events, (QStringList{"enter 10,20", "motion 10,20", "motion 11,21"}));
+    QCOMPARE(target.receive(target.devices[0].drag, kTextType, dispatch), "tab");
+    device->dragMove(nullptr, {});
+    device->dragMove(target.serverSurface(), {5, 5});
+    device->drop();
+    QVERIFY(dispatch());
+    QCOMPARE(target.devices[0].events.mid(3),
+             (QStringList{"leave", "enter 5,5", "motion 5,5", "drop", "leave"}));
+    QCOMPARE(tab.cancelled, 0);
+    QCOMPARE(target.devices[0].selection, nullptr);
+
+    // Dropped on nothing.
+    ClipboardClient::Source lost("lost");
+    dragging.offer(&lost, {kTextType});
+    wl_data_device_start_drag(dragging.devices[0].proxy, lost.proxy, dragging.surface, nullptr, 0);
+    QVERIFY(dispatch());
+    device->drop();
+    QVERIFY(dispatch());
+    QCOMPARE(lost.cancelled, 1);
+}
+
+/*
+ * X11 and Wayland applications share the clipboard, whatever the size of the
+ * data, and X11 ones may look at it only while one of them has the keyboard.
+ */
+void MultiDisplayTest::clipboardCrossesToX11()
+{
+    if (QStandardPaths::findExecutable(QStringLiteral("Xwayland")).isEmpty())
+        QSKIP("Needs Xwayland");
+    // main() keeps it from the other tests, which have no use for it.
+    qunsetenv("BQS_NO_XWAYLAND");
+    const auto restore = qScopeGuard([] { qputenv("BQS_NO_XWAYLAND", "1"); });
+    bqs::Compositor compositor;
+    compositor.setSocketName(QStringLiteral("bqs-xclip-%1").arg(QCoreApplication::applicationPid()).toUtf8());
+    bqs::NestedWindow window(&compositor, QStringLiteral("Clip-1"));
+    const QWaylandOutputMode mode({640, 480}, 60000);
+    window.resize(mode.size());
+    compositor.addOutput({{QStringLiteral("Clip-1"), mode, {}, 96, true, true},
+                          QStringLiteral("Clipboard test"), {}, {mode}, true}, &window);
+    window.show();
+    compositor.initialize();
+    auto *server = compositor.findChild<bqs::platform::XWaylandServer *>();
+    QVERIFY(server);
+    QTRY_VERIFY_WITH_TIMEOUT(!server->display().isEmpty(), 20000);
+
+    ClipboardClient wayland(&compositor);
+    X11Client x11(server->display());
+    QVERIFY(x11.isConnected());
+    const auto dispatch = [&] {
+        x11.dispatch();
+        return dispatchClients(&compositor, {&wayland});
+    };
+    QVERIFY(wayland.connect() && dispatch());
+    QVERIFY(wayland.setUp() && dispatch());
+    x11.map();
+    const auto x11HasKeyboard = [&] {
+        const QWaylandSurface *focus = compositor.defaultSeat()->keyboardFocus();
+        return dispatch() && focus && focus->waylandClient() == server->client();
+    };
+    QTRY_VERIFY(x11HasKeyboard());
+    QWaylandSurface *x11Surface = compositor.defaultSeat()->keyboardFocus();
+
+    // Large enough for pieces both ways, and for neither end to be regular.
+    QByteArray large;
+    while (large.size() < 300000)
+        large += "line " + QByteArray::number(large.size()) + '\n';
+    const QByteArray text = QStringLiteral("caf\u00e9 \u2713").toUtf8();
+
+    // Each is told that it was cancelled when the next one takes over.
+    std::deque<ClipboardClient::Source> sources;
+    for (const QByteArray &data : {text, large, QByteArray(65536, 'x'), QByteArray()}) {
+        ClipboardClient::Source &source = sources.emplace_back(data);
+        wayland.offer(&source, {kTextType, "image/x-test"});
+        wayland.copy(source);
+        QTRY_VERIFY(dispatch() && x11.convert("TARGETS", dispatch).contains(x11.atomBytes("image/x-test")));
+        QVERIFY(x11.convert("TARGETS", dispatch).contains(x11.atomBytes("UTF8_STRING")));
+        QCOMPARE(x11.convert("UTF8_STRING", dispatch), data);
+        QCOMPARE(x11.convert("image/x-test", dispatch), data);
+        QCOMPARE(x11.convert("image/x-other", dispatch), "refused");
+    }
+    ClipboardClient::Source latin("caf\u00e9");
+    wayland.offer(&latin, {kTextType});
+    wayland.copy(latin);
+    QTRY_COMPARE(x11.convert("STRING", dispatch), "caf\xe9");
+
+    for (const auto &source : sources)
+        QCOMPARE(source.cancelled, 1);
+
+    // The keyboard goes to a Wayland client, and with it the right to look.
+    QVERIFY(wayland.focus() && dispatch());
+    QCOMPARE(x11.convert("UTF8_STRING", dispatch), "refused");
+    QCOMPARE(x11.convert("TARGETS", dispatch), "refused");
+
+    for (const QByteArray &data : {text, large, QByteArray(65536, 'x')}) {
+        x11.copy({{"UTF8_STRING", data}, {"image/x-test", data}});
+        const auto offered = [&] {
+            return dispatch() && wayland.types().contains(QStringLiteral("image/x-test"))
+                    && wayland.types().contains(QLatin1String(kTextType));
+        };
+        QTRY_VERIFY(offered());
+        QCOMPARE(wayland.paste(kTextType, dispatch), data);
+        QCOMPARE(wayland.paste("image/x-test", dispatch), data);
+        x11.copy({});
+        QTRY_VERIFY(dispatch() && !wayland.devices[0].selection);
+    }
+    QCOMPARE(latin.cancelled, 1);
+    x11.copy({{"STRING", "caf\xe9"}});
+    QTRY_VERIFY(dispatch() && wayland.devices[0].selection);
+    QCOMPARE(wayland.paste(kTextType, dispatch), "caf\u00e9");
+
+    // Both at once: the later one wins, and B.QS does not copy from itself.
+    ClipboardClient::Source winner("winner");
+    wayland.offer(&winner, {kTextType});
+    x11.copy({{"UTF8_STRING", "loser"}});
+    x11.sync();
+    wayland.copy(winner);
+    QVERIFY(compositor.defaultSeat()->setKeyboardFocus(x11Surface));
+    for (int i = 0; i < 50; ++i) {
+        QVERIFY(dispatch());
+        QTest::qWait(2);
+    }
+    QCOMPARE(winner.cancelled, 0);
+    QCOMPARE(x11.convert("UTF8_STRING", dispatch), "winner");
 }
 
 /*

@@ -1,6 +1,7 @@
 #include "compositor/XWaylandManager.hpp"
 
 #include "compositor/SurfaceView.hpp"
+#include "compositor/XClipboard.hpp"
 #include "platform/XWaylandServer.hpp"
 #include "wm/Window.hpp"
 #include "wm/WindowManager.hpp"
@@ -9,6 +10,7 @@
 #include <QSocketNotifier>
 #include <QWaylandClient>
 #include <QWaylandCompositor>
+#include <QWaylandSeat>
 #include <QWaylandSurface>
 
 #include <wayland-server-core.h>
@@ -229,13 +231,15 @@ void XShellSurface::updateSizeHints(const QSize &minimum, const QSize &maximum)
 }
 
 XWaylandManager::XWaylandManager(QWaylandCompositor *compositor, wm::WindowManager *windowManager,
-                                 platform::XWaylandServer *server, QObject *parent)
-    : QObject(parent), m_compositor(compositor), m_windowManager(windowManager), m_server(server)
+                                 DataDevice *dataDevice, platform::XWaylandServer *server, QObject *parent)
+    : QObject(parent), m_compositor(compositor), m_windowManager(windowManager), m_dataDevice(dataDevice),
+      m_server(server)
 {
 }
 
 XWaylandManager::~XWaylandManager()
 {
+    delete m_clipboard;
     qDeleteAll(m_windows);
     m_windows.clear();
     if (m_connection)
@@ -280,6 +284,10 @@ bool XWaylandManager::start()
     xcb_composite_redirect_subwindows(m_connection, m_root, XCB_COMPOSITE_REDIRECT_MANUAL);
 
     announceWindowManager();
+    m_clipboard = new XClipboard(m_connection, m_screen, m_dataDevice, [this] {
+        const QWaylandSurface *focus = m_compositor->defaultSeat()->keyboardFocus();
+        return focus && focus->waylandClient() == m_server->client();
+    }, this);
     xcb_flush(m_connection);
 
     auto *notifier = new QSocketNotifier(xcb_get_file_descriptor(m_connection), QSocketNotifier::Read, this);
@@ -373,6 +381,9 @@ void XWaylandManager::handleEvent(xcb_generic_event_t *event)
     if (debugEnabled())
         qInfo() << "XWM event" << (event->response_type & 0x7F);
 
+    if (m_clipboard)
+        m_clipboard->handleEvent(event);
+
     switch (event->response_type & 0x7F) {
     case 0: {
         const auto *error = reinterpret_cast<xcb_generic_error_t *>(event);
@@ -414,7 +425,9 @@ void XWaylandManager::handleEvent(xcb_generic_event_t *event)
 
 void XWaylandManager::handleCreateNotify(xcb_create_notify_event_t *event)
 {
-    if (event->window == m_wmCheckWindow)
+    // B.QS's own have nothing to manage: this one, and the clipboard's.
+    const xcb_setup_t *setup = xcb_get_setup(m_connection);
+    if ((event->window & ~setup->resource_id_mask) == setup->resource_id_base)
         return;
 
     auto *entry = new XWindow;

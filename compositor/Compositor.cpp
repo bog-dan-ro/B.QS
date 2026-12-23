@@ -1,4 +1,5 @@
 #include "compositor/Compositor.hpp"
+#include "compositor/DataDevice.hpp"
 #include "compositor/FractionalScale.hpp"
 
 #include "compositor/DmabufClientBuffer.hpp"
@@ -8,7 +9,6 @@
 #include "compositor/LinuxDmabuf.hpp"
 #include "compositor/PointerConstraints.hpp"
 #include "compositor/SeatKeyboard.hpp"
-#include "compositor/SelectionFilter.hpp"
 #include "compositor/SurfaceView.hpp"
 #include "compositor/Subsurface.hpp"
 #include "platform/BufferAge.hpp"
@@ -33,7 +33,6 @@
 #include <QGuiApplication>
 #include <QKeyEvent>
 #include <QRegion>
-#include <QWaylandDrag>
 #include <QWaylandOutput>
 #include <QWaylandOutputMode>
 #include <QWaylandSeat>
@@ -252,7 +251,7 @@ void Compositor::initialize()
     // while pointer lock suppresses the ordinary absolute cursor motion.
     m_pointerConstraints = std::make_unique<PointerConstraints>(this);
 
-    m_selectionFilter = std::make_unique<SelectionFilter>();
+    m_dataDevice = std::make_unique<DataDevice>(this);
 
     /*
      * QWaylandXdgPopupPrivate accepts xdg_popup.grab but its handler is still
@@ -271,10 +270,6 @@ void Compositor::initialize()
                 if (interface == "xdg_popup" && name == "grab") {
                     auto *compositor = static_cast<Compositor *>(data);
                     compositor->m_windowManager->registerPopupGrab(wl_resource_get_client(message->resource));
-                } else if (interface == "wl_data_device" && name == "set_selection") {
-                    auto *compositor = static_cast<Compositor *>(data);
-                    compositor->m_selectionFilter->aboutToSetSelection(
-                            message->resource, reinterpret_cast<wl_resource *>(message->arguments[0].o));
                 } else if (interface == "xdg_surface" && name == "set_window_geometry"
                            && message->arguments[2].i > 0 && message->arguments[3].i > 0) {
                     if (auto *xdg = QWaylandXdgSurface::fromResource(message->resource))
@@ -1111,23 +1106,20 @@ void Compositor::handleMouseRelease(const QPoint &position, Qt::MouseButton butt
     m_pointerPosition = position;
 
     if (m_dragToplevel) {
-        QWaylandDrag *drag = defaultSeat() ? defaultSeat()->drag() : nullptr;
-        if (drag) {
-            const auto target = m_windowManager->hitTest(position);
-            SurfaceView *view = target.view;
-            QWaylandSurface *targetSurface = view ? view->surface() : nullptr;
-            QWaylandSurface *dragSurface = (m_dragToplevel && m_dragToplevel->xdgSurface())
-                    ? m_dragToplevel->xdgSurface()->surface() : nullptr;
-            if (targetSurface && targetSurface != dragSurface
-                && (!target.window || target.window->view()->surface() != dragSurface)) {
-                QPoint surfacePos = view->mapToSurface(position);
-                drag->dragMove(targetSurface, surfacePos);
-                drag->drop();
-            } else {
-                if (m_xdgToplevelDragManager && m_xdgToplevelDragManager->activeDrag())
-                    m_xdgToplevelDragManager->activeDrag()->completeDropOnDesktop();
-                drag->cancelDrag();
-            }
+        const auto target = m_windowManager->hitTest(position);
+        SurfaceView *view = target.view;
+        QWaylandSurface *targetSurface = view ? view->surface() : nullptr;
+        QWaylandSurface *dragSurface = (m_dragToplevel && m_dragToplevel->xdgSurface())
+                ? m_dragToplevel->xdgSurface()->surface() : nullptr;
+        if (targetSurface && targetSurface != dragSurface
+            && (!target.window || target.window->view()->surface() != dragSurface)) {
+            QPoint surfacePos = view->mapToSurface(position);
+            m_dataDevice->dragMove(targetSurface, surfacePos);
+            m_dataDevice->drop();
+        } else {
+            if (m_xdgToplevelDragManager && m_xdgToplevelDragManager->activeDrag())
+                m_xdgToplevelDragManager->activeDrag()->completeDropOnDesktop();
+            m_dataDevice->cancelDrag();
         }
         m_dragToplevel = nullptr;
         m_pointerGrab = nullptr;
@@ -1179,18 +1171,15 @@ void Compositor::handleMouseMove(const QPoint &position)
             emit renderRequested();
         }
 
-        QWaylandDrag *drag = defaultSeat() ? defaultSeat()->drag() : nullptr;
-        if (drag) {
-            const auto target = m_windowManager->hitTest(position);
-            SurfaceView *view = target.view;
-            QWaylandSurface *targetSurface = view ? view->surface() : nullptr;
-            if (targetSurface && targetSurface != dragSurface
-                && (!target.window || target.window->view()->surface() != dragSurface)) {
-                QPoint surfacePos = view->mapToSurface(position);
-                drag->dragMove(targetSurface, surfacePos);
-            } else {
-                drag->dragMove(nullptr, {});
-            }
+        const auto target = m_windowManager->hitTest(position);
+        SurfaceView *view = target.view;
+        QWaylandSurface *targetSurface = view ? view->surface() : nullptr;
+        if (targetSurface && targetSurface != dragSurface
+            && (!target.window || target.window->view()->surface() != dragSurface)) {
+            QPoint surfacePos = view->mapToSurface(position);
+            m_dataDevice->dragMove(targetSurface, surfacePos);
+        } else {
+            m_dataDevice->dragMove(nullptr, {});
         }
         return;
     }
@@ -1448,7 +1437,7 @@ void Compositor::startXWayland()
 
     m_xwaylandServer = new platform::XWaylandServer(this, this);
     connect(m_xwaylandServer, &platform::XWaylandServer::ready, this, [this] {
-        m_xwaylandManager = new XWaylandManager(this, m_windowManager, m_xwaylandServer, this);
+        m_xwaylandManager = new XWaylandManager(this, m_windowManager, m_dataDevice.get(), m_xwaylandServer, this);
         if (!m_xwaylandManager->start()) {
             delete m_xwaylandManager;
             m_xwaylandManager = nullptr;

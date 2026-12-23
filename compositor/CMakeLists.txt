@@ -24,6 +24,8 @@ target_link_libraries(bqs_surface_view
 qt_add_library(bqs_compositor STATIC
     Compositor.cpp
     Compositor.hpp
+    DataDevice.cpp
+    DataDevice.hpp
     FractionalScale.cpp
     FractionalScale.hpp
     DmabufClientBuffer.cpp
@@ -36,8 +38,8 @@ qt_add_library(bqs_compositor STATIC
     PointerConstraints.hpp
     SeatKeyboard.cpp
     SeatKeyboard.hpp
-    SelectionFilter.cpp
-    SelectionFilter.hpp
+    XClipboard.cpp
+    XClipboard.hpp
     XWaylandManager.cpp
     XWaylandManager.hpp
     XdgShellSurface.cpp

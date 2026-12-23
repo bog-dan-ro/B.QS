@@ -34,8 +34,8 @@ class Gl13Renderer;
 class FractionalScaleManager;
 class LinuxDmabuf;
 class PointerConstraints;
+class DataDevice;
 class SeatKeyboard;
-class SelectionFilter;
 class SurfaceView;
 class XWaylandManager;
 class XdgToplevelDragManager;
@@ -115,6 +115,7 @@ public:
     void initialize();
 
     platform::DisplayManager *displayManager() const { return m_displayManager; }
+    DataDevice *dataDevice() const { return m_dataDevice.get(); }
     void addOutput(const platform::Display &display, QWindow *window = nullptr);
     void removeOutput(const QString &id);
     void renderOutput(Gl13Renderer *renderer, const QString &id);
@@ -226,7 +227,7 @@ private:
     QWaylandXdgDecorationManagerV1 *m_xdgDecoration = nullptr;
     LinuxDmabuf *m_linuxDmabuf = nullptr;
     std::unique_ptr<PointerConstraints> m_pointerConstraints;
-    std::unique_ptr<SelectionFilter> m_selectionFilter;
+    std::unique_ptr<DataDevice> m_dataDevice;
     XdgToplevelDragManager *m_xdgToplevelDragManager = nullptr;
     QPointer<QWaylandXdgToplevel> m_dragToplevel;
     QPoint m_dragOffset;

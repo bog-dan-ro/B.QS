@@ -3,6 +3,7 @@
 
 #include <QtWaylandCompositor/private/qwaylandcompositor_p.h>
 #include <QtWaylandCompositor/private/qwaylandsurface_p.h>
+#include <QtWaylandCompositor/private/qwldatadevicemanager_p.h>
 #include <wayland-server-protocol.h>
 
 #include <algorithm>
@@ -355,6 +356,8 @@ class SubsurfaceCompositorPrivate final : public QWaylandCompositorPrivate
 public:
     using QWaylandCompositorPrivate::QWaylandCompositorPrivate;
 
+    void removeDataDeviceManager() { delete std::exchange(data_device_manager, nullptr); }
+
 protected:
     QWaylandSurface *createDefaultSurface() override { return new Surface; }
 
@@ -403,6 +406,11 @@ protected:
 QWaylandCompositorPrivate &createSubsurfaceCompositorPrivate(QWaylandCompositor *compositor)
 {
     return *new SubsurfaceCompositorPrivate(compositor);
+}
+
+void removeQtDataDeviceManager(QWaylandCompositor *compositor)
+{
+    static_cast<SubsurfaceCompositorPrivate *>(QWaylandCompositorPrivate::get(compositor))->removeDataDeviceManager();
 }
 
 SurfaceState *SurfaceView::subsurfaceStateFor(QWaylandSurface *surface)

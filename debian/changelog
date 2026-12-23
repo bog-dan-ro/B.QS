@@ -1,3 +1,14 @@
+bqs (0.2.23-1) unstable; urgency=medium
+
+  * Scroll Firefox faster: a repainted part of a surface is drawn as a quad
+    of its own size, instead of the whole surface cut off by the scissor.
+  * Draw windows made of subsurface tiles without redundant work: only what
+    the opaque surfaces above leave exposed, and only the damaged pixels a
+    cropped buffer shows are uploaded.
+  * Clear only where the desktop shows.
+
+ -- BogDan Vatra <bogdan@kde.org>  Wed, 23 Dec 2026 20:41:13 +0200
+
 bqs (0.2.22-1) unstable; urgency=medium
 
   * Keep what a GTK 3 application copies on the clipboard: text copied in

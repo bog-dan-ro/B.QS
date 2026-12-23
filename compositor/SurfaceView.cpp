@@ -100,6 +100,8 @@ void SurfaceView::updateSubsurfaceBounds()
 
 SurfaceView *SurfaceView::inputViewAt(const QPoint &outputPosition)
 {
+    if (m_inputTransparent)
+        return nullptr;
     const auto tree = subsurfaceTree();
     if (tree.isEmpty())
         return acceptsInputAt(outputPosition) ? this : nullptr;

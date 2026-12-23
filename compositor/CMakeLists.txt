@@ -44,8 +44,12 @@ qt_add_library(bqs_compositor STATIC
     SeatKeyboard.hpp
     Selection.cpp
     Selection.hpp
+    XDrag.cpp
+    XDrag.hpp
     XSelection.cpp
     XSelection.hpp
+    XTransfer.cpp
+    XTransfer.hpp
     XWaylandManager.cpp
     XWaylandManager.hpp
     XdgShellSurface.cpp

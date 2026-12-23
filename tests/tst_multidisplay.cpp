@@ -53,8 +53,11 @@
 #include <wayland-server-core.h>
 #include <xcb/xcb.h>
 
+#include <algorithm>
+#include <array>
 #include <deque>
 #include <functional>
+#include <memory>
 #include <optional>
 
 Q_IMPORT_PLUGIN(BqsDmabufIntegrationPlugin)
@@ -307,7 +310,9 @@ public:
             [](void *data, wl_data_offer *offer, const char *type) {
                 static_cast<Device *>(data)->types[offer].append(QString::fromUtf8(type));
             },
-            [](void *, wl_data_offer *, uint32_t) {},
+            [](void *data, wl_data_offer *, uint32_t actions) {
+                static_cast<Device *>(data)->client->sourceActions = actions;
+            },
             [](void *data, wl_data_offer *, uint32_t action) {
                 static_cast<Device *>(data)->client->dragAction = action;
             },
@@ -317,6 +322,8 @@ public:
         };
         static const wl_data_device_listener listener{
             [](void *data, wl_data_device *, wl_data_offer *offer) {
+                // An earlier one may have had the same address.
+                static_cast<Device *>(data)->types.remove(offer);
                 wl_data_offer_add_listener(offer, &offerListener, data);
             },
             [](void *data, wl_data_device *, uint32_t, wl_surface *, wl_fixed_t x, wl_fixed_t y, wl_data_offer *offer) {
@@ -411,6 +418,8 @@ public:
     QStringList pointerEvents;
     //! What a drop on this client would do.
     uint dragAction = 0;
+    //! What the source of the drag over this client allows.
+    uint sourceActions = 0;
 
 private:
     static void saw(void *client, const char *event)
@@ -540,6 +549,16 @@ public:
         xcb_flush(m_connection);
     }
     void sync() { atom("SYNC"); }
+    void unmap()
+    {
+        xcb_unmap_window(m_connection, m_window);
+        xcb_flush(m_connection);
+    }
+    void destroyWindow()
+    {
+        xcb_destroy_window(m_connection, m_window);
+        xcb_flush(m_connection);
+    }
 
     xcb_atom_t atom(const QByteArray &name)
     {
@@ -581,11 +600,110 @@ public:
         return "never finished";
     }
 
+    //! Take drops, by XDND. The answers are in answer, and what happens in dragEvents.
+    void acceptDrops()
+    {
+        const uint32_t version = 5;
+        xcb_change_property(m_connection, XCB_PROP_MODE_REPLACE, m_window, atom("XdndAware"), XCB_ATOM_ATOM, 32, 1,
+                            &version);
+        xcb_flush(m_connection);
+    }
+    void finishDrop(const QByteArray &action)
+    {
+        send(m_dragSource, "XdndFinished", {m_window, !action.isEmpty(), action.isEmpty() ? 0 : atom(action)});
+    }
+
+    //! Drag \a data like a toolkit does, with a picture right under the pointer.
+    void startDrag(const QMap<QByteArray, QByteArray> &data)
+    {
+        const xcb_screen_t *screen = xcb_setup_roots_iterator(xcb_get_setup(m_connection)).data;
+        m_icon = xcb_generate_id(m_connection);
+        const uint32_t values[] = {screen->black_pixel, 1};
+        xcb_create_window(m_connection, XCB_COPY_FROM_PARENT, m_icon, screen->root, 0, 0, 16, 16, 0,
+                          XCB_WINDOW_CLASS_INPUT_OUTPUT, screen->root_visual,
+                          XCB_CW_BACK_PIXEL | XCB_CW_OVERRIDE_REDIRECT, values);
+        const xcb_atom_t type = atom("_NET_WM_WINDOW_TYPE_DND");
+        xcb_change_property(m_connection, XCB_PROP_MODE_REPLACE, m_icon, atom("_NET_WM_WINDOW_TYPE"), XCB_ATOM_ATOM,
+                            32, 1, &type);
+        xcb_map_window(m_connection, m_icon);
+        m_dragTypes.clear();
+        for (auto it = data.cbegin(); it != data.cend(); ++it) {
+            const xcb_atom_t target = atom(it.key());
+            if (it.key() != "DELETE")
+                m_dragTypes.append(target);
+        }
+        xcb_change_property(m_connection, XCB_PROP_MODE_REPLACE, m_window, atom("XdndTypeList"), XCB_ATOM_ATOM, 32,
+                            m_dragTypes.size(), m_dragTypes.constData());
+        const xcb_atom_t actions[] = {atom("XdndActionCopy"), atom("XdndActionMove")};
+        xcb_change_property(m_connection, XCB_PROP_MODE_REPLACE, m_window, atom("XdndActionList"), XCB_ATOM_ATOM, 32,
+                            data.contains("DELETE") ? 2 : 1, actions);
+        m_target = XCB_WINDOW_NONE;
+        dragEvents.clear();
+        copy(data, "XdndSelection");
+    }
+    //! Look for the window at \a position as they do: the topmost that takes drops, but not the picture.
+    void moveDrag(const QPoint &position, const QByteArray &action)
+    {
+        const xcb_window_t root = xcb_setup_roots_iterator(xcb_get_setup(m_connection)).data->root;
+        const uint32_t place[] = {uint32_t(position.x()), uint32_t(position.y())};
+        xcb_configure_window(m_connection, m_icon, XCB_CONFIG_WINDOW_X | XCB_CONFIG_WINDOW_Y, place);
+        auto *tree = xcb_query_tree_reply(m_connection, xcb_query_tree(m_connection, root), nullptr);
+        const auto freeTree = qScopeGuard([&] { free(tree); });
+        xcb_window_t found = XCB_WINDOW_NONE;
+        for (int i = xcb_query_tree_children_length(tree) - 1; i >= 0 && !found; --i) {
+            const xcb_window_t child = xcb_query_tree_children(tree)[i];
+            auto *attributes = xcb_get_window_attributes_reply(
+                    m_connection, xcb_get_window_attributes(m_connection, child), nullptr);
+            auto *geometry = xcb_get_geometry_reply(m_connection, xcb_get_geometry(m_connection, child), nullptr);
+            if (child != m_icon && attributes && attributes->map_state == XCB_MAP_STATE_VIEWABLE && geometry
+                && QRect(geometry->x, geometry->y, geometry->width, geometry->height).contains(position)) {
+                found = child;
+            }
+            free(attributes);
+            free(geometry);
+        }
+        if (found != m_target) {
+            leaveDrag();
+            m_target = found;
+            Message enter{m_window, 5u << 24 | (m_dragTypes.size() > 3 ? 1u : 0u)};
+            std::copy_n(m_dragTypes.cbegin(), std::min<qsizetype>(3, m_dragTypes.size()), enter.begin() + 2);
+            send(m_target, "XdndEnter", enter);
+        }
+        send(m_target, "XdndPosition", {m_window, 0, uint32_t(position.x()) << 16 | uint32_t(position.y()),
+                                        XCB_CURRENT_TIME, atom(action)});
+    }
+    void leaveDrag()
+    {
+        if (m_target)
+            send(m_target, "XdndLeave", {m_window});
+        m_target = XCB_WINDOW_NONE;
+        m_accepted = false;
+    }
+    //! The button is up.
+    void dropDrag()
+    {
+        if (m_accepted)
+            send(m_target, "XdndDrop", {m_window, 0, XCB_CURRENT_TIME});
+        else
+            leaveDrag();
+        xcb_destroy_window(m_connection, m_icon);
+        xcb_flush(m_connection);
+    }
+    bool isOver(const X11Client &other) const { return m_target == other.m_window; }
+
+    QStringList dragEvents;
+    //! What the source of the drag over its window allows.
+    QByteArrayList dragActions;
+    //! What it does with what is dropped here, or nothing if it does not want it.
+    QByteArray answer;
+
     void dispatch()
     {
         while (xcb_generic_event_t *event = xcb_poll_for_event(m_connection)) {
             const int type = event->response_type & 0x7f;
-            if (type == XCB_SELECTION_NOTIFY) {
+            if (type == XCB_CLIENT_MESSAGE) {
+                handleDrag(*reinterpret_cast<xcb_client_message_event_t *>(event));
+            } else if (type == XCB_SELECTION_NOTIFY) {
                 if (reinterpret_cast<xcb_selection_notify_event_t *>(event)->property == XCB_ATOM_NONE)
                     m_received = false;
                 else
@@ -612,6 +730,56 @@ private:
         xcb_atom_t property, type;
         QByteArray rest;
     };
+
+    using Message = std::array<uint32_t, 5>;
+    void send(xcb_window_t window, const QByteArray &type, const Message &data)
+    {
+        xcb_client_message_event_t event = {};
+        event.response_type = XCB_CLIENT_MESSAGE;
+        event.format = 32;
+        event.window = window;
+        event.type = atom(type);
+        std::copy(data.begin(), data.end(), event.data.data32);
+        xcb_send_event(m_connection, 0, window, 0, reinterpret_cast<const char *>(&event));
+        xcb_flush(m_connection);
+    }
+    void handleDrag(const xcb_client_message_event_t &event)
+    {
+        const uint32_t *data = event.data.data32;
+        if (event.type == atom("XdndEnter")) {
+            m_dragSource = data[0];
+            dragEvents.append("enter");
+        } else if (event.type == atom("XdndPosition")) {
+            dragActions.clear();
+            auto *reply = xcb_get_property_reply(m_connection,
+                                                 xcb_get_property(m_connection, 0, m_dragSource, atom("XdndActionList"),
+                                                                  XCB_ATOM_ATOM, 0, 16), nullptr);
+            for (int i = 0; reply && i < xcb_get_property_value_length(reply) / 4; ++i)
+                dragActions.append(atomName(static_cast<const xcb_atom_t *>(xcb_get_property_value(reply))[i]).mid(10));
+            free(reply);
+            dragEvents.append(QStringLiteral("at %1,%2 %3").arg(data[2] >> 16).arg(data[2] & 0xffff)
+                                      .arg(QString::fromLatin1(atomName(data[4]).mid(10))));
+            send(m_dragSource, "XdndStatus", {m_window, !answer.isEmpty(), 0, 0, answer.isEmpty() ? 0 : atom(answer)});
+        } else if (event.type == atom("XdndLeave")) {
+            dragEvents.append("leave");
+        } else if (event.type == atom("XdndDrop")) {
+            dragEvents.append("drop");
+        } else if (event.type == atom("XdndStatus")) {
+            m_accepted = data[1] & 1;
+            dragEvents.append(m_accepted ? QString::fromLatin1(atomName(data[4]).mid(10)) : QStringLiteral("no"));
+        } else if (event.type == atom("XdndFinished")) {
+            dragEvents.append(data[1] & 1 ? QString::fromLatin1("finished " + atomName(data[2]).mid(10))
+                                          : QStringLiteral("failed"));
+        }
+    }
+    QByteArray atomName(xcb_atom_t value)
+    {
+        auto *reply = xcb_get_atom_name_reply(m_connection, xcb_get_atom_name(m_connection, value), nullptr);
+        const QByteArray name = reply ? QByteArray(xcb_get_atom_name_name(reply), xcb_get_atom_name_name_length(reply))
+                                      : QByteArray();
+        free(reply);
+        return name;
+    }
 
     void readResult()
     {
@@ -645,6 +813,9 @@ private:
             set(XCB_ATOM_ATOM, 32, targets);
         } else if (!m_data.contains(target)) {
             answered = false;
+        } else if (target == "DELETE") {
+            dragEvents.append("delete");
+            set(atom("NULL"), 32, {});
         } else if (m_data.value(target).size() < 50000) {
             set(request.target, 8, m_data.value(target));
         } else {
@@ -681,6 +852,11 @@ private:
     std::optional<bool> m_received;
     QByteArray m_result;
     bool m_inPieces = false;
+    xcb_window_t m_dragSource = XCB_WINDOW_NONE;
+    xcb_window_t m_icon = XCB_WINDOW_NONE;
+    xcb_window_t m_target = XCB_WINDOW_NONE;
+    QList<xcb_atom_t> m_dragTypes;
+    bool m_accepted = false;
 };
 
 //! B.QS on one display, not initialized yet.
@@ -742,6 +918,7 @@ private Q_SLOTS:
     void dragBetweenClients();
     void clipboardCrossesToX11();
     void middleClickPastesWhatIsMarked();
+    void dragCrossesToX11();
     void kmsKeysReachLauncherSearch();
     void altTabWindowFocus_data();
     void altTabWindowFocus();
@@ -1626,6 +1803,275 @@ void MultiDisplayTest::middleClickPastesWhatIsMarked()
  * still see letters, capitals and modifiers, or the launcher cannot be
  * searched and Super+D does nothing (both seen on the blade).
  */
+/*
+ * Drags cross between X11 and Wayland windows, either way, and an X11 client
+ * finds the X11 window that B.QS shows at the pointer, whatever the server's order.
+ */
+void MultiDisplayTest::dragCrossesToX11()
+{
+    if (!X11Desktop::isPossible())
+        QSKIP("Needs Xwayland");
+    X11Desktop desktop;
+    bqs::Compositor &compositor = desktop.compositor;
+    QTRY_VERIFY_WITH_TIMEOUT(desktop.hasX11(), 20000);
+    ClipboardClient wayland(&compositor);
+    auto x11 = std::make_unique<X11Client>(desktop.server->display());
+    auto other = std::make_unique<X11Client>(desktop.server->display());
+    QVERIFY(x11->isConnected() && other->isConnected());
+    const auto dispatch = [&] {
+        x11->dispatch();
+        if (other)
+            other->dispatch();
+        return dispatchClients(&compositor, {&wayland});
+    };
+    QVERIFY(wayland.connect() && dispatch());
+    QVERIFY(wayland.setUp() && dispatch());
+
+    auto *manager = compositor.findChild<bqs::wm::WindowManager *>();
+    QList<bqs::wm::Window *> windows;
+    const auto isNew = [&] { return dispatch() && manager->windowsInCreationOrder().size() > windows.size(); };
+    const auto place = [&](const QPoint &position) {
+        windows = manager->windowsInCreationOrder();
+        windows.last()->setPosition(position);
+        windows.last()->markPlaced();
+    };
+    wayland.map(Qt::blue);
+    QTRY_VERIFY(isNew());
+    place({40, 60});
+    x11->acceptDrops();
+    x11->map();
+    QTRY_VERIFY(isNew());
+    place({340, 60});
+    other->acceptDrops();
+    other->map();
+    QTRY_VERIFY(isNew());
+    place({340, 260});
+    const auto settle = [&] {
+        for (int i = 0; i < 25 && dispatch(); ++i)
+            QTest::qWait(2);
+        return dispatch();
+    };
+    QVERIFY(settle());
+    const QPoint inWayland = windows[0]->clientRect().topLeft() + QPoint(20, 20);
+    const QPoint inX11 = windows[1]->clientRect().topLeft() + QPoint(30, 40);
+    const QPoint inOther = windows[2]->clientRect().topLeft() + QPoint(30, 40);
+    const QPoint desk(300, 420);
+    const auto at = [](const QPoint &position, const char *action) {
+        return QStringLiteral("at %1,%2 %3").arg(position.x()).arg(position.y()).arg(QLatin1String(action));
+    };
+    const auto key = [&](QEvent::Type type, Qt::Key key, Qt::KeyboardModifiers modifiers = {}) {
+        QKeyEvent event(type, key, modifiers, 50, 0, 0);
+        type == QEvent::KeyPress ? compositor.handleKeyPress(&event) : compositor.handleKeyRelease(&event);
+    };
+    constexpr uint copy = bqs::CopyAction, move = bqs::MoveAction;
+    const QByteArray copies = "XdndActionCopy", moves = "XdndActionMove";
+    QByteArray large;
+    while (large.size() < 200000)
+        large += "line " + QByteArray::number(large.size()) + '\n';
+
+    // From Wayland to X11.
+    const auto begin = [&](ClipboardClient::Source &what, uint actions) {
+        wayland.offer(&what, {kTextType, "image/x-test"}, actions);
+        compositor.handleMousePress(inWayland, Qt::LeftButton);
+        wayland.startDrag(what);
+        x11->dragEvents.clear();
+        return dispatch() && what.cancelled == 0;
+    };
+    const auto release = [&](const QPoint &position) {
+        compositor.handleMouseRelease(position, Qt::LeftButton, Qt::NoButton);
+        return dispatch();
+    };
+    const auto dropped = [&](const char *type) { return x11->convert(type, dispatch, "XdndSelection"); };
+    for (const QByteArray &data : {QByteArray("small"), large}) {
+        ClipboardClient::Source what(data);
+        x11->answer = copies;
+        QVERIFY(begin(what, copy | move));
+        QCOMPARE(dropped("UTF8_STRING"), "refused");
+        compositor.handleMouseMove(inX11);
+        QTRY_VERIFY(dispatch() && what.events.contains("action 1"));
+        QCOMPARE(x11->dragEvents, (QStringList{"enter", at(inX11, "Copy")}));
+        QCOMPARE(what.events.value(0), QString("target ") + kTextType);
+        QCOMPARE(x11->dragActions, (QByteArrayList{"Copy", "Move"}));
+        QVERIFY(dropped("TARGETS").contains(x11->atomBytes("image/x-test")));
+        QVERIFY(release(inX11 + QPoint(1, 1)));
+        QTRY_COMPARE(dispatch() ? x11->dragEvents.value(x11->dragEvents.size() - 1) : QString(), "drop");
+        QCOMPARE(x11->dragEvents.value(x11->dragEvents.size() - 2), at(inX11 + QPoint(1, 1), "Copy"));
+        QCOMPARE(dropped("UTF8_STRING"), data);
+        QCOMPARE(what.events.value(what.events.size() - 1), "dropped");
+        x11->finishDrop(copies);
+        QTRY_COMPARE(dispatch() ? what.events.value(what.events.size() - 1) : QString(), "finished");
+        QTRY_COMPARE(dropped("UTF8_STRING"), "refused");
+    }
+
+    // Shift asks for a move. The original only goes if that is what became of it.
+    for (const QByteArray &done : {moves, copies, QByteArray()}) {
+        ClipboardClient::Source what("moved");
+        x11->answer = moves;
+        QVERIFY(begin(what, copy | move));
+        compositor.handleMouseMove(inX11);
+        QTRY_VERIFY(dispatch() && what.events.contains("action 2"));
+        key(QEvent::KeyPress, Qt::Key_Shift);
+        QTRY_VERIFY(dispatch() && x11->dragEvents.contains(at(inX11, "Move")));
+        QCOMPARE(x11->dragActions, QByteArrayList{"Move"});
+        QVERIFY(release(inX11));
+        key(QEvent::KeyRelease, Qt::Key_Shift, Qt::ShiftModifier);
+        QTRY_VERIFY(dispatch() && x11->dragEvents.contains("drop"));
+        x11->finishDrop(done);
+        if (done == moves)
+            QTRY_VERIFY(dispatch() && what.events.contains("finished"));
+        else
+            QTRY_COMPARE(dispatch() ? what.cancelled : 0, 1);
+    }
+
+    // Past it, to one that does not want it, and to the desktop.
+    x11->answer = copies;
+    for (const QPoint &end : {inOther, desk}) {
+        ClipboardClient::Source what("lost");
+        QVERIFY(begin(what, copy));
+        compositor.handleMouseMove(inX11);
+        QTRY_VERIFY(dispatch() && what.events.contains("action 1"));
+        compositor.handleMouseMove(end);
+        QTRY_VERIFY(dispatch() && x11->dragEvents.contains("leave"));
+        QVERIFY(settle() && release(end));
+        QCOMPARE(what.cancelled, 1);
+        QCOMPARE(dropped("UTF8_STRING"), "refused");
+        QVERIFY(!other->dragEvents.contains("drop"));
+    }
+
+    // From X11 to Wayland. \a take is what the Wayland client makes of it.
+    auto &events = wayland.devices[0].events;
+    const QMap<QByteArray, QByteArray> data{{"UTF8_STRING", large}, {"image/x-test", "image"}, {"DELETE", {}},
+                                            {"image/x-more", "more"}, {"text/uri-list", "file:///"}};
+    const auto beginX11 = [&](const QPoint &end, const QByteArray &action) {
+        events.clear();
+        wayland.pointerEvents.clear();
+        compositor.handleMousePress(inX11, Qt::LeftButton);
+        x11->startDrag(data);
+        if (!settle())
+            return false;
+        compositor.handleMouseMove(end);
+        if (!settle())
+            return false;
+        x11->moveDrag(end, action);
+        return settle();
+    };
+    const auto releaseX11 = [&](const QPoint &position) {
+        const bool done = release(position);
+        x11->dropDrag();
+        return done && dispatch();
+    };
+    for (const uint action : {copy, move}) {
+        const char *name = action == copy ? "Copy" : "Move";
+        QVERIFY(beginX11(inWayland, action == copy ? copies : moves));
+        QCOMPARE(events.value(0), "enter 20,20");
+        QCOMPARE(wayland.devices[0].types[wayland.devices[0].drag].size(), 5);
+        QCOMPARE(x11->dragEvents.value(0), "no");
+        wayland.answerDrag(kTextType, copy | move, copy);
+        QTRY_COMPARE(dispatch() ? x11->dragEvents.value(x11->dragEvents.size() - 1) : QString(), name);
+        QCOMPARE(wayland.dragAction, action);
+        QCOMPARE(wayland.sourceActions, copy | move);
+        QVERIFY(release(inWayland));
+        // Until the X11 client drops it, a drag is over the window, and no pointer.
+        QVERIFY(settle() && !events.contains("drop") && !wayland.pointerEvents.contains("enter"));
+        x11->dropDrag();
+        QTRY_VERIFY(dispatch() && events.contains("drop"));
+        QTRY_VERIFY(dispatch() && wayland.pointerEvents.contains("enter"));
+        QCOMPARE(wayland.receive(wayland.devices[0].drag, kTextType, dispatch), large);
+        QCOMPARE(wayland.receive(wayland.devices[0].drag, "image/x-more", dispatch), "more");
+        QVERIFY(!x11->dragEvents.contains("delete"));
+        wayland.finishDrag();
+        QTRY_COMPARE(dispatch() ? x11->dragEvents.value(x11->dragEvents.size() - 1) : QString(),
+                     QStringLiteral("finished ") + name);
+        QCOMPARE(x11->dragEvents.contains("delete"), action == move);
+    }
+
+    // The Wayland client does not want it, or not after all, or there is none.
+    QVERIFY(beginX11(inWayland, copies) && releaseX11(inWayland));
+    QTRY_COMPARE(dispatch() ? events.value(events.size() - 1) : QString(), "leave");
+    QVERIFY(!events.contains("drop"));
+    QTRY_VERIFY(dispatch() && wayland.pointerEvents.contains("enter"));
+    QVERIFY(beginX11(inWayland, copies));
+    wayland.answerDrag(kTextType, copy, copy);
+    QTRY_VERIFY(dispatch() && x11->dragEvents.contains("Copy"));
+    QVERIFY(releaseX11(inWayland));
+    QTRY_VERIFY(dispatch() && events.contains("drop"));
+    wl_data_offer_destroy(wayland.devices[0].drag);
+    QTRY_COMPARE(dispatch() ? x11->dragEvents.value(x11->dragEvents.size() - 1) : QString(), "failed");
+    QVERIFY(beginX11(desk, copies) && releaseX11(desk));
+    QCOMPARE(x11->dragEvents, QStringList{"no"});
+    QVERIFY(events.isEmpty());
+
+    // It gives up, with the button still down: the pointer is free as soon as that is up.
+    QVERIFY(beginX11(inWayland, copies));
+    x11->leaveDrag();
+    QTRY_COMPARE(dispatch() ? events.value(events.size() - 1) : QString(), "leave");
+    QVERIFY(release(inWayland));
+    QVERIFY(wayland.pointerEvents.contains("enter"));
+    x11->dropDrag();
+
+    // It forgets about it: B.QS does not wait for ever, and answers who comes late.
+    QVERIFY(beginX11(inWayland, copies) && release(inWayland));
+    QTRY_COMPARE(dispatch() ? events.value(events.size() - 1) : QString(), "leave");
+    QTRY_VERIFY(dispatch() && wayland.pointerEvents.contains("enter"));
+    x11->dragEvents.clear();
+    x11->moveDrag(desk, copies);
+    x11->dropDrag();
+    QVERIFY(settle());
+
+    // Between X11 windows B.QS only sees to it that the one it shows is found.
+    windows[2]->setPosition(windows[1]->clientRect().topLeft());
+    QVERIFY(settle());
+    const QPoint inBoth = windows[1]->clientRect().topLeft() + QPoint(100, 50);
+    for (bqs::wm::Window *top : {windows[1], windows[2], windows[1]}) {
+        manager->raise(top);
+        compositor.handleMousePress(inBoth, Qt::LeftButton);
+        X11Client &client = top == windows[1] ? *x11 : *other;
+        client.startDrag(data);
+        QVERIFY(settle());
+        compositor.handleMouseMove(inBoth + QPoint(5, 5));
+        QVERIFY(settle());
+        client.moveDrag(inBoth + QPoint(5, 5), copies);
+        QVERIFY(client.isOver(client));
+        QVERIFY(settle() && release(inBoth + QPoint(5, 5)));
+        client.dropDrag();
+        QVERIFY(settle() && events.value(events.size() - 1) == "leave");
+    }
+
+    // A client goes away: the target after the drop, the source before it.
+    other.reset();
+    QVERIFY(settle());
+    ClipboardClient::Source orphan("orphan");
+    QVERIFY(begin(orphan, copy));
+    compositor.handleMouseMove(inX11);
+    QTRY_VERIFY(dispatch() && orphan.events.contains("action 1"));
+    QVERIFY(release(inX11));
+    QTRY_VERIFY(dispatch() && x11->dragEvents.contains("drop"));
+    x11 = std::make_unique<X11Client>(desktop.server->display());
+    QTRY_COMPARE(dispatch() ? orphan.cancelled : 0, 1);
+    x11->map();
+    windows = manager->windowsInCreationOrder();
+    QTRY_VERIFY(isNew());
+    place({340, 60});
+    QVERIFY(settle());
+    QVERIFY(beginX11(inWayland, copies));
+    QCOMPARE(events.value(0), "enter 20,20");
+    x11 = std::make_unique<X11Client>(desktop.server->display());
+    QTRY_COMPARE(dispatch() ? events.value(events.size() - 1) : QString(), "leave");
+    QVERIFY(release(inWayland));
+
+    // B.QS exits while a Wayland client still has the data to come.
+    x11->map();
+    windows = manager->windowsInCreationOrder();
+    QTRY_VERIFY(isNew());
+    place({340, 60});
+    QVERIFY(settle());
+    QVERIFY(beginX11(inWayland, copies));
+    wayland.answerDrag(kTextType, copy, copy);
+    QTRY_VERIFY(dispatch() && x11->dragEvents.contains("Copy"));
+    QVERIFY(releaseX11(inWayland));
+    QTRY_VERIFY(dispatch() && events.contains("drop"));
+}
+
 void MultiDisplayTest::kmsKeysReachLauncherSearch()
 {
     bqs::Compositor compositor;

@@ -52,6 +52,8 @@ public:
     //! After this it takes the data, and says finished() when it has it.
     virtual void drop() = 0;
     virtual void setAction(uint action) = 0;
+    //! The source and the user leave it \a actions, and would rather have \a action.
+    virtual void suggest(uint action, uint actions) { Q_UNUSED(action); Q_UNUSED(actions); }
 
     //! The type it would take, empty for none.
     virtual QString mimeType() const = 0;
@@ -95,6 +97,8 @@ public:
     void move(const QPointF &position);
     //! Shift asks for a move and Control for a copy.
     void setModifiers(Qt::KeyboardModifiers modifiers);
+    //! The user wants it to be \a action, if both sides can do that.
+    void want(uint action);
 
     //! Drop it where it is. False if nobody there takes it; then it is not over yet.
     bool drop();

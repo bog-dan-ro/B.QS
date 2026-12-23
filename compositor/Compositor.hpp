@@ -184,10 +184,14 @@ private:
     void handleToplevelCreated(QWaylandXdgToplevel *toplevel, QWaylandXdgSurface *xdgSurface);
     void handlePopupCreated(QWaylandXdgPopup *popup, QWaylandXdgSurface *xdgSurface);
     void forwardPointerMove(const QPoint &position);
+    void finishPointerGrab(const QPoint &position, Qt::MouseButton button, Qt::MouseButtons buttons);
+    bool mayDrag(const Drag *drag) const;
     void startDrag(Drag *drag);
     void moveDrag(const QPoint &position);
     void dropDrag();
     void updateDragModifiers(const QKeyEvent *event, bool pressed);
+    void startX11Drag(Drag *drag);
+    void moveX11Drag(const QPoint &position);
     SeatKeyboard *seatKeyboard() const;
     void updateKeyboardState(QKeyEvent *event, bool pressed);
     void consumeKeyPress(const QKeyEvent *event);
@@ -238,6 +242,10 @@ private:
     XdgToplevelDragManager *m_xdgToplevelDragManager = nullptr;
     //! What the pointer drags at the moment.
     QPointer<Drag> m_drag;
+    //! The same, but of an X11 client, which has the pointer all the while.
+    QPointer<Drag> m_x11Drag;
+    //! That, once the button is released, until the client says whether it drops it.
+    QPointer<Drag> m_x11Drop;
     //! The button that holds it, or m_pointerGrab.
     Qt::MouseButton m_grabButton = Qt::NoButton;
     //! The window that goes with a drag, a tab torn off for example.

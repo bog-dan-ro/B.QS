@@ -6,6 +6,16 @@
 
 namespace bqs {
 
+namespace {
+
+//! The first of \a actions, in the order of the bits.
+uint firstAction(uint actions)
+{
+    return actions & (~actions + 1);
+}
+
+} // namespace
+
 Drag::Drag(DragSource *source, wl_client *client, QWaylandSurface *icon, QObject *parent)
     : QObject(parent), m_source(source), m_client(client), m_icon(icon)
 {
@@ -49,8 +59,13 @@ void Drag::move(const QPointF &position)
 
 void Drag::setModifiers(Qt::KeyboardModifiers modifiers)
 {
-    m_wantedAction = modifiers.testFlag(Qt::ShiftModifier) ? MoveAction
-                   : modifiers.testFlag(Qt::ControlModifier) ? CopyAction : NoAction;
+    want(modifiers.testFlag(Qt::ShiftModifier) ? MoveAction
+         : modifiers.testFlag(Qt::ControlModifier) ? CopyAction : NoAction);
+}
+
+void Drag::want(uint action)
+{
+    m_wantedAction = action;
     if (!m_ended)
         update();
 }
@@ -76,8 +91,13 @@ void Drag::update()
 
     if (m_ended && !m_asking)
         return;
+    if (m_target && !m_ended) {
+        const uint wanted = m_source->actions() & m_wantedAction;
+        const uint actions = wanted ? wanted : m_source->actions();
+        m_target->suggest(firstAction(actions), actions);
+    }
     const uint possible = m_target ? m_source->actions() & m_target->actions() : uint(NoAction);
-    uint action = possible & (~possible + 1);
+    uint action = firstAction(possible);
     if (!m_ended && (possible & m_wantedAction))
         action = m_wantedAction;
     else if (m_target && (possible & m_target->preferredAction()))

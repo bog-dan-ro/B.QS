@@ -46,6 +46,8 @@ public:
     QRect subsurfaceBounds() const { return m_subsurfaceBounds; }
     void updateSubsurfaceBounds();
     SurfaceView *inputViewAt(const QPoint &outputPosition);
+    //! The pointer goes through to what is below, whatever the surface says.
+    void setInputTransparent(bool transparent) { m_inputTransparent = transparent; }
 
     QPoint mapToSurface(const QPoint &outputPosition) const;
     bool hasContent() const;
@@ -113,6 +115,7 @@ private:
     QPointer<QWaylandSurface> m_subsurfaceParent;
     QPoint m_subsurfacePosition;
     QRect m_subsurfaceBounds;
+    bool m_inputTransparent = false;
     QRect m_windowGeometry;
     QPoint m_windowPosition;
     bool m_subsurfaceBufferUnchanged = false;

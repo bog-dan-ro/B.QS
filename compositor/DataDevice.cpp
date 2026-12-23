@@ -164,6 +164,13 @@ public:
             device->send_enter(resource->handle, serial, surface->resource(), wl_fixed_from_double(position.x()),
                                wl_fixed_from_double(position.y()), offer ? offer->resource()->handle : nullptr);
         }
+        // Only a source from X11 has others later on.
+        if (DragSource *source = drag->source()) {
+            connect(source, &DragSource::actionsChanged, this, [this, source] {
+                for (DragOffer *offer : std::as_const(m_offers))
+                    offer->setSourceActions(source->actions());
+            });
+        }
     }
 
     ~Target() override
@@ -216,11 +223,15 @@ private:
         DragOffer(Target *target, DragSource *source, DataDevice *device, DataDevice::Resource *resource)
             : Offer(source, device, resource), m_target(target)
         {
-            if (hasActions())
-                send_source_actions(source->actions());
+            setSourceActions(source->actions());
         }
 
         const Answer &answer() const { return m_answer; }
+        void setSourceActions(uint actions)
+        {
+            if (hasActions())
+                send_source_actions(actions);
+        }
         void setAction(uint action)
         {
             if (hasActions())

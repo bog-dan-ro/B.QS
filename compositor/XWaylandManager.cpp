@@ -1,6 +1,8 @@
 #include "compositor/XWaylandManager.hpp"
 
 #include "compositor/SurfaceView.hpp"
+#include "compositor/Drag.hpp"
+#include "compositor/XDrag.hpp"
 #include "compositor/XSelection.hpp"
 #include "platform/XWaylandServer.hpp"
 #include "wm/Window.hpp"
@@ -241,6 +243,7 @@ XWaylandManager::XWaylandManager(QWaylandCompositor *compositor, wm::WindowManag
 XWaylandManager::~XWaylandManager()
 {
     qDeleteAll(m_selections);
+    delete m_drag;
     qDeleteAll(m_windows);
     m_windows.clear();
     if (m_connection)
@@ -291,6 +294,9 @@ bool XWaylandManager::start()
     };
     m_selections = {new XSelection(m_connection, m_screen, "CLIPBOARD", m_clipboard, x11HasKeyboard, this),
                     new XSelection(m_connection, m_screen, "PRIMARY", m_primarySelection, x11HasKeyboard, this)};
+    m_drag = new XDrag(m_connection, m_screen, m_server->client(), this);
+    connect(m_drag, &XDrag::dragRequested, this, &XWaylandManager::dragRequested);
+    connect(m_drag, &XDrag::changed, this, &XWaylandManager::x11DragChanged);
     xcb_flush(m_connection);
 
     auto *notifier = new QSocketNotifier(xcb_get_file_descriptor(m_connection), QSocketNotifier::Read, this);
@@ -317,6 +323,32 @@ QWaylandSurface *XWaylandManager::surfaceForWindow(xcb_window_t window) const
 {
     XWindow *entry = m_windows.value(window);
     return entry ? entry->surface.data() : nullptr;
+}
+
+const XWaylandManager::XWindow *XWaylandManager::windowForSurface(const QWaylandSurface *surface) const
+{
+    for (const XWindow *entry : m_windows) {
+        if (surface && entry->surface == surface)
+            return entry;
+    }
+    return nullptr;
+}
+
+DragTarget *XWaylandManager::enterDrag(Drag *drag, QWaylandSurface *surface)
+{
+    const XWindow *entry = windowForSurface(surface);
+    return entry ? m_drag->enter(drag->source(), entry->window, entry->geometry.topLeft()) : nullptr;
+}
+
+QWaylandSurface *XWaylandManager::moveX11Drag(QWaylandSurface *surface)
+{
+    const XWindow *entry = windowForSurface(surface);
+    return m_drag->move(entry ? entry->window : xcb_window_t(XCB_WINDOW_NONE)) ? surface : nullptr;
+}
+
+void XWaylandManager::releaseX11Drag()
+{
+    m_drag->release();
 }
 
 bool XWaylandManager::initializeAtoms()
@@ -386,6 +418,7 @@ void XWaylandManager::handleEvent(xcb_generic_event_t *event)
 
     for (XSelection *selection : std::as_const(m_selections))
         selection->handleEvent(event);
+    m_drag->handleEvent(event);
 
     switch (event->response_type & 0x7F) {
     case 0: {
@@ -745,6 +778,7 @@ void XWaylandManager::readProtocols(XWindow *entry)
 void XWaylandManager::readWindowType(XWindow *entry)
 {
     entry->decorate = !entry->overrideRedirect;
+    entry->dragIcon = false;
 
     const xcb_get_property_cookie_t cookie =
             xcb_get_property(m_connection, 0, entry->window, m_atoms[NetWmWindowType], XCB_ATOM_ATOM, 0, 64);
@@ -756,6 +790,7 @@ void XWaylandManager::readWindowType(XWindow *entry)
     const int count = xcb_get_property_value_length(reply) / int(sizeof(xcb_atom_t));
     for (int index = 0; index < count; ++index) {
         const xcb_atom_t type = atoms[index];
+        entry->dragIcon = entry->dragIcon || type == m_atoms[NetWmWindowTypeDnd];
         // Menus, toolbars, tooltips, dock and the like place themselves or carry no frame.
         if (type == m_atoms[NetWmWindowTypeToolbar] || type == m_atoms[NetWmWindowTypeDock]
             || type == m_atoms[NetWmWindowTypeMenu] || type == m_atoms[NetWmWindowTypeDropdownMenu]
@@ -768,6 +803,8 @@ void XWaylandManager::readWindowType(XWindow *entry)
     }
     free(reply);
 
+    if (entry->unmanagedView)
+        entry->unmanagedView->setInputTransparent(entry->dragIcon);
     if (entry->shellSurface)
         entry->shellSurface->updateDecorated(entry->decorate);
 }
@@ -867,6 +904,7 @@ void XWaylandManager::present(XWindow *entry)
     if (entry->overrideRedirect) {
         // Placed by the client, drawn above the window stack, never decorated.
         entry->unmanagedView = m_windowManager->addUnmanagedSurface(entry->surface, entry->geometry.topLeft());
+        entry->unmanagedView->setInputTransparent(entry->dragIcon);
         return;
     }
 

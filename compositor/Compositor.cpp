@@ -166,6 +166,10 @@ Compositor::~Compositor()
 {
     if (m_protocolLogger)
         wl_protocol_logger_destroy(m_protocolLogger);
+    // Before the data device, which a drag of an X11 client may still have a target of. The
+    // server goes first: without its window manager it would reset itself, and abort at that.
+    delete m_xwaylandServer;
+    delete m_xwaylandManager;
 }
 
 void Compositor::setWindow(QWindow *window)
@@ -1082,6 +1086,8 @@ void Compositor::handleMousePress(const QPoint &position, Qt::MouseButton button
     // Another button makes no difference to a drag.
     if (m_drag)
         return;
+    if (m_x11Drop)
+        m_x11Drop->cancel();
     if (m_windowManager->dismissPopupGrabAt(position, m_shell->coversPoint(position))) {
         m_pointerConsumed = true;
         m_pointerGrab = nullptr;
@@ -1135,6 +1141,14 @@ void Compositor::handleMouseRelease(const QPoint &position, Qt::MouseButton butt
         return;
     }
 
+    if (m_x11Drag && button == m_grabButton) {
+        moveX11Drag(position);
+        m_x11Drop = std::exchange(m_x11Drag, nullptr);
+        m_xwaylandManager->releaseX11Drag();
+        finishPointerGrab(position, button, buttons);
+        return;
+    }
+
     // A decoration drag keeps the pointer grab even when its last position is
     // over the Deskbar or a menu. End it before the shell can consume release.
     const bool handledByWindowManager = m_windowManager->isInteracting()
@@ -1155,6 +1169,11 @@ void Compositor::handleMouseRelease(const QPoint &position, Qt::MouseButton butt
         return;
     }
 
+    finishPointerGrab(position, button, buttons);
+}
+
+void Compositor::finishPointerGrab(const QPoint &position, Qt::MouseButton button, Qt::MouseButtons buttons)
+{
     forwardPointerMove(position);
     defaultSeat()->sendMouseReleaseEvent(button);
 
@@ -1173,6 +1192,11 @@ void Compositor::handleMouseMove(const QPoint &position)
         moveDrag(position);
         return;
     }
+    if (m_x11Drag) {
+        moveX11Drag(position);
+        forwardPointerMove(position);
+        return;
+    }
 
     if (m_windowManager->pointerMove(position))
         return;
@@ -1180,6 +1204,14 @@ void Compositor::handleMouseMove(const QPoint &position)
         return;
 
     forwardPointerMove(position);
+}
+
+//! True if the client of \a drag has the pointer, for as long as a button is down.
+bool Compositor::mayDrag(const Drag *drag) const
+{
+    const QWaylandSurface *grabbed = m_pointerGrab ? m_pointerGrab->surface() : nullptr;
+    return !m_drag && !m_x11Drag && !m_windowManager->isInteracting() && grabbed
+            && grabbed->waylandClient() == drag->client();
 }
 
 /*!
@@ -1190,8 +1222,7 @@ void Compositor::handleMouseMove(const QPoint &position)
  */
 void Compositor::startDrag(Drag *drag)
 {
-    const QWaylandSurface *grabbed = m_pointerGrab ? m_pointerGrab->surface() : nullptr;
-    if (m_drag || m_windowManager->isInteracting() || !grabbed || grabbed->waylandClient() != drag->client()) {
+    if (!mayDrag(drag)) {
         drag->cancel();
         return;
     }
@@ -1234,9 +1265,50 @@ void Compositor::moveDrag(const QPoint &position)
     if (surface && !m_drag->concerns(surface->waylandClient()))
         surface = nullptr;
     const QPoint local = surface ? view->mapToSurface(position) : QPoint();
-    if (surface != m_drag->surface())
-        m_drag->enter(surface, surface ? m_dataDevice->enterDrag(m_drag, surface, local) : nullptr);
+    if (surface != m_drag->surface()) {
+        DragTarget *target = nullptr;
+        if (surface && m_xwaylandServer && surface->waylandClient() == m_xwaylandServer->client())
+            target = m_xwaylandManager ? m_xwaylandManager->enterDrag(m_drag, surface) : nullptr;
+        else if (surface)
+            target = m_dataDevice->enterDrag(m_drag, surface, local);
+        m_drag->enter(surface, target);
+    }
     m_drag->move(local);
+}
+
+/*!
+ * Watch \a drag, if the X11 client that began it has the pointer.
+ *
+ * Unlike with a Wayland client it keeps the pointer: it finds X11 windows by
+ * itself, draws the picture, and knows Escape and the modifiers.
+ */
+void Compositor::startX11Drag(Drag *drag)
+{
+    if (!mayDrag(drag)) {
+        drag->cancel();
+        return;
+    }
+    m_x11Drag = drag;
+    connect(drag, &Drag::ended, this, [this, drag] {
+        if (m_x11Drag == drag)
+            m_x11Drag = nullptr;
+        if (m_x11Drop != drag)
+            return;
+        m_x11Drop = nullptr;
+        if (!m_pointerGrab)
+            handleMouseMove(m_pointerPosition);
+    });
+    moveX11Drag(m_pointerPosition);
+}
+
+void Compositor::moveX11Drag(const QPoint &position)
+{
+    SurfaceView *view = m_shell->coversPoint(position) ? nullptr : m_windowManager->hitTest(position).view;
+    QWaylandSurface *surface = m_xwaylandManager->moveX11Drag(view ? view->surface() : nullptr);
+    const QPoint local = surface ? view->mapToSurface(position) : QPoint();
+    if (surface != m_x11Drag->surface())
+        m_x11Drag->enter(surface, surface ? m_dataDevice->enterDrag(m_x11Drag, surface, local) : nullptr);
+    m_x11Drag->move(local);
 }
 
 void Compositor::dropDrag()
@@ -1526,6 +1598,11 @@ void Compositor::startXWayland()
     connect(m_xwaylandServer, &platform::XWaylandServer::ready, this, [this] {
         m_xwaylandManager = new XWaylandManager(this, m_windowManager, m_dataDevice.get(), m_primarySelection.get(),
                                                 m_xwaylandServer, this);
+        connect(m_xwaylandManager, &XWaylandManager::dragRequested, this, &Compositor::startX11Drag);
+        connect(m_xwaylandManager, &XWaylandManager::x11DragChanged, this, [this] {
+            if (m_x11Drag)
+                moveX11Drag(m_pointerPosition);
+        });
         if (!m_xwaylandManager->start()) {
             delete m_xwaylandManager;
             m_xwaylandManager = nullptr;
@@ -1565,6 +1642,9 @@ void Compositor::handlePopupCreated(QWaylandXdgPopup *popup, QWaylandXdgSurface 
 void Compositor::forwardPointerMove(const QPoint &position)
 {
     SurfaceView *view = m_pointerGrab ? m_pointerGrab.data() : m_windowManager->hitTest(position).view;
+    // The surface below still has a drag over it, and gets the pointer back after that.
+    if (!m_pointerGrab && m_x11Drop)
+        view = nullptr;
 
     // A locked pointer does not move: its client steers by relative motion alone, and a
     // wl_pointer.motion carrying the frozen position ahead of a button makes it compute

@@ -13,8 +13,11 @@ class QWaylandSurface;
 
 namespace bqs {
 
+class Drag;
+class DragTarget;
 class Selection;
 class SurfaceView;
+class XDrag;
 class XSelection;
 
 namespace platform {
@@ -104,12 +107,24 @@ public:
 
     QWaylandSurface *surfaceForWindow(xcb_window_t window) const;
 
+    //! What \a drag, from a Wayland client, has in \a surface; null if it takes no drops.
+    DragTarget *enterDrag(Drag *drag, QWaylandSurface *surface);
+    //! The drag of an X11 client is over \a surface, or none. Returns it if it is for that, and not X11, to take it.
+    QWaylandSurface *moveX11Drag(QWaylandSurface *surface);
+    void releaseX11Drag();
+
     //! X11 calls the shell surfaces need.
     void resizeWindow(xcb_window_t window, const QPoint &position, const QSize &size);
     void focusWindow(xcb_window_t window);
     void closeWindow(xcb_window_t window);
     void setMaximizedState(xcb_window_t window, bool maximized);
     void setMinimizedState(xcb_window_t window, bool minimized);
+
+Q_SIGNALS:
+    //! An X11 client has begun \a drag; cancel() it if it does not have the pointer.
+    void dragRequested(Drag *drag);
+    //! Where the pointer is, moveX11Drag() has another answer now.
+    void x11DragChanged();
 
 private:
     enum Atom {
@@ -165,6 +180,8 @@ private:
         QPointer<SurfaceView> unmanagedView;
         QPointer<wm::Window> managedWindow;
         bool overrideRedirect = false;
+        //! The picture an X11 client drags along, right under the pointer.
+        bool dragIcon = false;
         bool mapped = false;
         bool decorate = true;
         bool modal = false;
@@ -173,6 +190,7 @@ private:
         bool supportsTakeFocus = false;
     };
 
+    const XWindow *windowForSurface(const QWaylandSurface *surface) const;
     bool initializeAtoms();
     void announceWindowManager();
     void processEvents();
@@ -208,6 +226,7 @@ private:
     Selection *m_primarySelection = nullptr;
     platform::XWaylandServer *m_server = nullptr;
     QList<XSelection *> m_selections;
+    XDrag *m_drag = nullptr;
 
     xcb_connection_t *m_connection = nullptr;
     xcb_screen_t *m_screen = nullptr;

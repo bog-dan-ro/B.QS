@@ -978,8 +978,11 @@ bool Compositor::renderFrame(Gl13Renderer *renderer, const QString &id, bool all
         covered |= opaque;
     }
 
+    // Wallpaper and icons live below clients. Only exposed, damaged pixels may
+    // sample the cached image; the exclusive fullscreen path covers all others.
+    const QRegion desktopDamage = exclusive ? QRegion() : (repaint & outputRect) - covered;
     renderer->beginFrame(logicalSize, devicePixelRatio, m_shell->desktopColor(), repaint,
-                         exclusive == nullptr, outputRect.topLeft(), configuration.mode.size());
+                         desktopDamage, outputRect.topLeft(), configuration.mode.size());
 
     if (exclusive) {
         // Said once, because the difference between "fullscreen" and "the
@@ -1012,9 +1015,6 @@ bool Compositor::renderFrame(Gl13Renderer *renderer, const QString &id, bool all
         return true;
     }
 
-    // Wallpaper and icons live below clients. Only exposed, damaged pixels may
-    // sample the cached image; the exclusive fullscreen path returned above.
-    const QRegion desktopDamage = (repaint & outputRect) - covered;
     if (!desktopDamage.isEmpty()) {
         if (auto *desktop = m_shell->desktopView(outputRect)) {
             const QImage &image = desktop->backingImage(devicePixelRatio);

@@ -146,7 +146,7 @@ void Gl13Renderer::noteBufferAge(int age)
 }
 
 void Gl13Renderer::beginFrame(const QSize &logicalSize, qreal devicePixelRatio, const QColor &clearColor,
-                              const QRegion &repaint, bool clearBackdrop, const QPoint &origin,
+                              const QRegion &repaint, const QRegion &backdrop, const QPoint &origin,
                               const QSize &pixelSize)
 {
     if (!m_initialized)
@@ -177,16 +177,17 @@ void Gl13Renderer::beginFrame(const QSize &logicalSize, qreal devicePixelRatio, 
      * buffer already held, which looks like the display alternating between a
      * good frame and a stripped one.
      */
-    if (!clearBackdrop) {
+    const QRegion exposed = m_repaint & backdrop;
+    if (exposed.isEmpty()) {
         // The caller covers every repainted pixel itself.
     } else if (m_clearWithQuad) {
-        ColoredRectList backdrop;
-        for (const QRect &rect : m_repaint)
-            backdrop.append({ rect, clearColor });
-        drawSolidRects(backdrop);
+        ColoredRectList rects;
+        for (const QRect &rect : exposed)
+            rects.append({ rect, clearColor });
+        drawSolidRects(rects);
     } else {
         glClearColor(clearColor.redF(), clearColor.greenF(), clearColor.blueF(), 1.0F);
-        for (const QRect &rect : m_repaint) {
+        for (const QRect &rect : exposed) {
             setScissor(rect);
             glClear(GL_COLOR_BUFFER_BIT);
         }

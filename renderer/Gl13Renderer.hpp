@@ -62,13 +62,12 @@ public:
      * output coordinates. An empty region draws nothing.
      */
     /*!
-     * \a clearBackdrop false when the caller will cover every repainted pixel
-     * itself -- a fullscreen client.  The backdrop clear is not free on this
-     * hardware: a colour clear arms the fast-clear tag plane, which the first
-     * draw then has to materialize.
+     * \a backdrop is the part of it that shows the desktop, which is cleared
+     * to \a clearColor. The caller covers every other repainted pixel itself:
+     * a clear is one more fill of the same pixels on this hardware.
      */
     void beginFrame(const QSize &logicalSize, qreal devicePixelRatio, const QColor &clearColor,
-                    const QRegion &repaint, bool clearBackdrop = true, const QPoint &origin = {},
+                    const QRegion &repaint, const QRegion &backdrop, const QPoint &origin = {},
                     const QSize &pixelSize = {});
     void endFrame();
     /*!

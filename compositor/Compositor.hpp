@@ -35,6 +35,7 @@ class FractionalScaleManager;
 class LinuxDmabuf;
 class PointerConstraints;
 class SeatKeyboard;
+class SelectionFilter;
 class SurfaceView;
 class XWaylandManager;
 class XdgToplevelDragManager;
@@ -225,6 +226,7 @@ private:
     QWaylandXdgDecorationManagerV1 *m_xdgDecoration = nullptr;
     LinuxDmabuf *m_linuxDmabuf = nullptr;
     std::unique_ptr<PointerConstraints> m_pointerConstraints;
+    std::unique_ptr<SelectionFilter> m_selectionFilter;
     XdgToplevelDragManager *m_xdgToplevelDragManager = nullptr;
     QPointer<QWaylandXdgToplevel> m_dragToplevel;
     QPoint m_dragOffset;

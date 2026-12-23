@@ -8,6 +8,7 @@
 #include "compositor/LinuxDmabuf.hpp"
 #include "compositor/PointerConstraints.hpp"
 #include "compositor/SeatKeyboard.hpp"
+#include "compositor/SelectionFilter.hpp"
 #include "compositor/SurfaceView.hpp"
 #include "compositor/Subsurface.hpp"
 #include "platform/BufferAge.hpp"
@@ -251,6 +252,8 @@ void Compositor::initialize()
     // while pointer lock suppresses the ordinary absolute cursor motion.
     m_pointerConstraints = std::make_unique<PointerConstraints>(this);
 
+    m_selectionFilter = std::make_unique<SelectionFilter>();
+
     /*
      * QWaylandXdgPopupPrivate accepts xdg_popup.grab but its handler is still
      * unimplemented in Qt 6.10, and the public popup API does not expose the
@@ -268,6 +271,10 @@ void Compositor::initialize()
                 if (interface == "xdg_popup" && name == "grab") {
                     auto *compositor = static_cast<Compositor *>(data);
                     compositor->m_windowManager->registerPopupGrab(wl_resource_get_client(message->resource));
+                } else if (interface == "wl_data_device" && name == "set_selection") {
+                    auto *compositor = static_cast<Compositor *>(data);
+                    compositor->m_selectionFilter->aboutToSetSelection(
+                            message->resource, reinterpret_cast<wl_resource *>(message->arguments[0].o));
                 } else if (interface == "xdg_surface" && name == "set_window_geometry"
                            && message->arguments[2].i > 0 && message->arguments[3].i > 0) {
                     if (auto *xdg = QWaylandXdgSurface::fromResource(message->resource))

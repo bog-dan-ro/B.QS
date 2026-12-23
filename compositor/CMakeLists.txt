@@ -36,6 +36,8 @@ qt_add_library(bqs_compositor STATIC
     PointerConstraints.hpp
     SeatKeyboard.cpp
     SeatKeyboard.hpp
+    SelectionFilter.cpp
+    SelectionFilter.hpp
     XWaylandManager.cpp
     XWaylandManager.hpp
     XdgShellSurface.cpp

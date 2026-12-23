@@ -38,6 +38,7 @@
 #include <QWaylandSeat>
 #include <QWaylandSurface>
 #include <qpa/qwindowsysteminterface.h>
+#include <fcntl.h>
 #include <poll.h>
 #include <sys/socket.h>
 #include <unistd.h>
@@ -157,6 +158,7 @@ private Q_SLOTS:
     void wallpaperOnBothDisplays();
     void keysReachEveryClientKeyboard_data();
     void keysReachEveryClientKeyboard();
+    void copyOutlivesRepeatedSetSelection();
     void kmsKeysReachLauncherSearch();
     void altTabWindowFocus_data();
     void altTabWindowFocus();
@@ -620,6 +622,196 @@ void MultiDisplayTest::keysReachEveryClientKeyboard()
     wl_keyboard_release(first.proxy);
     wl_keyboard_release(second.proxy);
     wl_surface_destroy(surface);
+    QVERIFY(dispatch());
+}
+
+/*
+ * GTK 3 sets the selection twice for one copy, with the same source. QtWayland
+ * cancelled that source as if another had replaced it, GTK destroyed it, and
+ * what NetSurf or Firefox had copied was gone before it could be pasted.
+ */
+void MultiDisplayTest::copyOutlivesRepeatedSetSelection()
+{
+    bqs::Compositor compositor;
+    compositor.setSocketName(QStringLiteral("bqs-selection-%1").arg(QCoreApplication::applicationPid()).toUtf8());
+    compositor.setOutputSize({640, 480}, 60000);
+    compositor.initialize();
+
+    static constexpr char kText[] = "text/plain;charset=utf-8";
+    struct Source {
+        wl_data_source *proxy = nullptr;
+        QByteArray data;
+        int cancelled = 0;
+    };
+    struct Client {
+        wl_client *peer = nullptr;
+        wl_display *display = nullptr;
+        wl_compositor *compositor = nullptr;
+        wl_seat *seat = nullptr;
+        wl_data_device_manager *manager = nullptr;
+        wl_data_device *device = nullptr;
+        wl_surface *surface = nullptr;
+        wl_data_offer *selection = nullptr;
+        QMap<wl_data_offer *, QStringList> offers;
+    } copying, pasting;
+
+    static const wl_registry_listener registryListener{
+        [](void *data, wl_registry *registry, uint32_t name, const char *interface, uint32_t) {
+            auto &c = *static_cast<Client *>(data);
+            const QByteArrayView iface(interface);
+            if (iface == "wl_compositor")
+                c.compositor = static_cast<wl_compositor *>(wl_registry_bind(registry, name, &wl_compositor_interface, 4));
+            else if (iface == "wl_seat")
+                c.seat = static_cast<wl_seat *>(wl_registry_bind(registry, name, &wl_seat_interface, 4));
+            else if (iface == "wl_data_device_manager")
+                c.manager = static_cast<wl_data_device_manager *>(
+                        wl_registry_bind(registry, name, &wl_data_device_manager_interface, 1));
+        },
+        [](void *, wl_registry *, uint32_t) {},
+    };
+    static const wl_data_offer_listener offerListener{
+        [](void *data, wl_data_offer *offer, const char *type) {
+            static_cast<Client *>(data)->offers[offer].append(QString::fromUtf8(type));
+        },
+        [](void *, wl_data_offer *, uint32_t) {},
+        [](void *, wl_data_offer *, uint32_t) {},
+    };
+    static const wl_data_device_listener deviceListener{
+        [](void *data, wl_data_device *, wl_data_offer *offer) { wl_data_offer_add_listener(offer, &offerListener, data); },
+        [](void *, wl_data_device *, uint32_t, wl_surface *, wl_fixed_t, wl_fixed_t, wl_data_offer *) {},
+        [](void *, wl_data_device *) {},
+        [](void *, wl_data_device *, uint32_t, wl_fixed_t, wl_fixed_t) {},
+        [](void *, wl_data_device *) {},
+        [](void *data, wl_data_device *, wl_data_offer *offer) { static_cast<Client *>(data)->selection = offer; },
+    };
+    // As GTK does: a cancelled source is of no more use and is destroyed.
+    static const wl_data_source_listener sourceListener{
+        [](void *, wl_data_source *, const char *) {},
+        [](void *data, wl_data_source *, const char *, int32_t fd) {
+            const QByteArray &bytes = static_cast<Source *>(data)->data;
+            [[maybe_unused]] const auto written = ::write(fd, bytes.constData(), bytes.size());
+            ::close(fd);
+        },
+        [](void *data, wl_data_source *proxy) {
+            auto &source = *static_cast<Source *>(data);
+            ++source.cancelled;
+            source.proxy = nullptr;
+            wl_data_source_destroy(proxy);
+        },
+        [](void *, wl_data_source *) {},
+        [](void *, wl_data_source *) {},
+        [](void *, wl_data_source *, uint32_t) {},
+    };
+
+    const auto dispatch = [&] {
+        for (int i = 0; i < 3; ++i) {
+            for (Client *c : {&copying, &pasting}) {
+                if (c->display && wl_display_flush(c->display) < 0)
+                    return false;
+            }
+            if (wl_event_loop_dispatch(wl_display_get_event_loop(compositor.display()), 0) < 0)
+                return false;
+            QCoreApplication::processEvents();
+            wl_display_flush_clients(compositor.display());
+            for (Client *c : {&copying, &pasting}) {
+                pollfd fd{c->display ? wl_display_get_fd(c->display) : -1, POLLIN, 0};
+                if (c->display && poll(&fd, 1, 0) > 0 && wl_display_dispatch(c->display) < 0)
+                    return false;
+            }
+        }
+        return true;
+    };
+    const auto disconnectClients = qScopeGuard([&] {
+        for (Client *c : {&copying, &pasting}) {
+            if (c->display)
+                wl_display_disconnect(c->display);
+            if (c->peer)
+                wl_client_destroy(c->peer);
+        }
+    });
+    for (Client *c : {&copying, &pasting}) {
+        int sockets[2];
+        QCOMPARE(socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, sockets), 0);
+        c->peer = wl_client_create(compositor.display(), sockets[0]);
+        c->display = wl_display_connect_to_fd(sockets[1]);
+        QVERIFY(c->peer && c->display);
+        wl_registry_add_listener(wl_display_get_registry(c->display), &registryListener, c);
+        QVERIFY(dispatch());
+        QVERIFY(c->compositor && c->seat && c->manager);
+        c->device = wl_data_device_manager_get_data_device(c->manager, c->seat);
+        wl_data_device_add_listener(c->device, &deviceListener, c);
+        // Qt asks the focused keyboard whose client is to be told.
+        wl_seat_get_keyboard(c->seat);
+        c->surface = wl_compositor_create_surface(c->compositor);
+    }
+    QVERIFY(dispatch());
+    const auto focus = [&](const Client &c) {
+        auto *surface = QWaylandSurface::fromResource(
+                wl_client_get_object(c.peer, wl_proxy_get_id(reinterpret_cast<wl_proxy *>(c.surface))));
+        return surface && compositor.defaultSeat()->setKeyboardFocus(surface) && dispatch();
+    };
+    const auto offer = [&](Source &source, const QByteArray &data) {
+        source.data = data;
+        source.proxy = wl_data_device_manager_create_data_source(copying.manager);
+        wl_data_source_add_listener(source.proxy, &sourceListener, &source);
+        wl_data_source_offer(source.proxy, kText);
+        wl_data_device_set_selection(copying.device, source.proxy, 0);
+    };
+    const auto paste = [&]() -> QByteArray {
+        if (!pasting.selection || !pasting.offers.value(pasting.selection).contains(QLatin1String(kText)))
+            return "nothing offered";
+        int fds[2];
+        if (::pipe2(fds, O_CLOEXEC | O_NONBLOCK) != 0)
+            return "no pipe";
+        wl_data_offer_receive(pasting.selection, kText, fds[1]);
+        ::close(fds[1]);
+        const bool dispatched = dispatch() && dispatch();
+        char bytes[64];
+        const auto count = ::read(fds[0], bytes, sizeof(bytes));
+        ::close(fds[0]);
+        return dispatched && count > 0 ? QByteArray(bytes, count) : "nothing sent";
+    };
+
+    // The copy as GTK 3 makes it, both requests in one go.
+    Source first;
+    QVERIFY(focus(copying));
+    offer(first, "first");
+    wl_data_source_offer(first.proxy, "SAVE_TARGETS");
+    wl_data_device_set_selection(copying.device, first.proxy, 0);
+    QVERIFY(dispatch());
+    QCOMPARE(first.cancelled, 0);
+    QVERIFY(focus(pasting));
+    QCOMPARE(paste(), "first");
+    QCOMPARE(paste(), "first");
+
+    // Again much later, and then Qt must still see what does change.
+    QVERIFY(focus(copying));
+    wl_data_device_set_selection(copying.device, first.proxy, 0);
+    QVERIFY(dispatch());
+    QCOMPARE(first.cancelled, 0);
+    Source second;
+    offer(second, "second");
+    QVERIFY(dispatch());
+    QCOMPARE(first.cancelled, 1);
+    QCOMPARE(second.cancelled, 0);
+    QVERIFY(focus(pasting));
+    QCOMPARE(paste(), "second");
+
+    // A source that is gone is not the selection, whatever takes its place.
+    wl_data_source_destroy(second.proxy);
+    QVERIFY(dispatch());
+    Source third;
+    offer(third, "third");
+    wl_data_device_set_selection(copying.device, third.proxy, 0);
+    QVERIFY(dispatch());
+    QCOMPARE(third.cancelled, 0);
+    QCOMPARE(paste(), "third");
+
+    // Clearing cancels it, and the device is still Qt's to destroy.
+    wl_data_device_set_selection(copying.device, nullptr, 0);
+    QVERIFY(dispatch());
+    QCOMPARE(third.cancelled, 1);
+    wl_data_device_destroy(copying.device);
     QVERIFY(dispatch());
 }
 

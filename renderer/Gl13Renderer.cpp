@@ -675,6 +675,49 @@ void Gl13Renderer::drawTexturedQuad(const Texture &texture, const QRect &rect, c
     const GLfloat topV = texture.originTopLeft ? near : far;
     const GLfloat bottomV = texture.originTopLeft ? far : near;
 
+    /*
+     * The XVR-1200 fills the whole quad and only then drops what the scissor
+     * cuts off, so a tile repainted in five rectangles costs five tiles. Where
+     * texels and pixels line up, draw each rectangle as a quad of its own size.
+     */
+    const qreal ratio = std::round(m_devicePixelRatio);
+    if (ratio >= 1.0 && qFuzzyCompare(m_devicePixelRatio, ratio)
+        && content.size() == QSizeF(rect.size()) * ratio
+        && content.topLeft() == QPointF(content.topLeft().toPoint())) {
+        QRect bounds;
+        for (const QRect &scissor : scissors)
+            bounds |= scissor & rect;
+        if (bounds.isEmpty())
+            return;
+        setScissor(bounds);
+        const auto texU = [&](int x) {
+            return GLfloat((content.left() + (x - rect.left()) * ratio) / divisor.width());
+        };
+        const auto texV = [&](int y) {
+            const qreal down = (y - rect.top()) * ratio;
+            return GLfloat((texture.originTopLeft ? content.top() + down : content.bottom() - down)
+                           / divisor.height());
+        };
+        glBegin(GL_QUADS);
+        for (const QRect &scissor : scissors) {
+            const QRect part = scissor & rect;
+            if (part.isEmpty())
+                continue;
+            const int x2 = part.right() + 1;
+            const int y2 = part.bottom() + 1;
+            glTexCoord2f(texU(part.left()), texV(part.top()));
+            glVertex2f(part.left(), part.top());
+            glTexCoord2f(texU(x2), texV(part.top()));
+            glVertex2f(x2, part.top());
+            glTexCoord2f(texU(x2), texV(y2));
+            glVertex2f(x2, y2);
+            glTexCoord2f(texU(part.left()), texV(y2));
+            glVertex2f(part.left(), y2);
+        }
+        glEnd();
+        return;
+    }
+
     for (const QRect &scissor : scissors) {
         setScissor(scissor);
         glBegin(GL_QUADS);
